@@ -54,3 +54,9 @@ describe('isContextOverflowError', () => {
     assert.equal(isContextOverflowError(undefined), false);
   });
 });
+
+it('recognizes the canonical context overflow code without treating auth errors as overflow', () => {
+  assert.equal(isContextOverflowError('{"code":"context_length_exceeded"}'), true);
+  assert.equal(isContextOverflowError('CONTEXT_LENGTH_EXCEEDED'), true);
+  assert.equal(isContextOverflowError('{"code":"invalid_api_key"}'), false);
+});
