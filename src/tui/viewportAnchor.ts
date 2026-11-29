@@ -38,7 +38,7 @@ function safeMarkers(markers: readonly ReadingMarker[] | null | undefined): Safe
   return markers.flatMap((marker, originalIndex): SafeMarker[] => {
     if (!marker || !Number.isFinite(marker.row) || marker.row < 0) return [];
     return [{ id: marker.id, row: finiteRow(marker.row), originalIndex }];
-  });
+  }).sort((a, b) => a.row - b.row);
 }
 
 /** Capture the first currently visible frame and relative position within it. */
