@@ -45,6 +45,9 @@ export class TaskBuffer {
         catch {
             serialized = JSON.stringify({ ts: Date.now(), error: 'unserializable_step_data' });
         }
+        if (typeof serialized !== 'string') {
+            serialized = JSON.stringify({ ts: Date.now(), error: 'unserializable_step_data' });
+        }
         const MAX_STEP_JSON_BYTES = 512 * 1024;
         if (Buffer.byteLength(serialized, 'utf8') > MAX_STEP_JSON_BYTES) {
             serialized = JSON.stringify({ ts: Date.now(), truncated: true, preview: serialized.slice(0, 4096) });
