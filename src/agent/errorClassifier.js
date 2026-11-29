@@ -45,7 +45,8 @@ export function classifyAgentError(error) {
         return 'fatal';
     }
     // Honor structured HTTP status codes and transport error codes directly
-    const status = typeof errObj?.status === 'number' ? errObj.status : null;
+    const rawStatus = errObj?.status;
+    const status = typeof rawStatus === 'number' ? rawStatus : (typeof rawStatus === 'string' && /^[1-5]\d{2}$/.test(rawStatus) ? Number(rawStatus) : null);
     const isContextOverflowMsg = msg.includes('context_length_exceeded') ||
         msg.includes('maximum context length') ||
         msg.includes('prompt is too long') ||
