@@ -39,6 +39,7 @@ export function encodeLspMessage(payload) {
 }
 function parseContentLength(headerText) {
     const lines = headerText.split('\r\n');
+    let length = null;
     for (const line of lines) {
         const colon = line.indexOf(':');
         if (colon <= 0)
@@ -46,6 +47,8 @@ function parseContentLength(headerText) {
         const name = line.slice(0, colon).trim().toLowerCase();
         if (name !== 'content-length')
             continue;
+        if (length !== null)
+            return null;
         const rawValue = line.slice(colon + 1).trim();
         if (!/^\d{1,10}$/.test(rawValue))
             return null;
@@ -53,9 +56,9 @@ function parseContentLength(headerText) {
         if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > MAX_LSP_FRAME_BYTES) {
             return null;
         }
-        return parsed;
+        length = parsed;
     }
-    return null;
+    return length;
 }
 export class LspMessageParser {
     buffer = Buffer.alloc(0);

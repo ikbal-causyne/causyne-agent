@@ -55,20 +55,22 @@ export function encodeLspMessage(payload: Record<string, unknown>): Buffer {
 
 function parseContentLength(headerText: string): number | null {
   const lines = headerText.split('\r\n');
+  let length: number | null = null;
   for (const line of lines) {
     const colon = line.indexOf(':');
     if (colon <= 0) continue;
     const name = line.slice(0, colon).trim().toLowerCase();
     if (name !== 'content-length') continue;
+    if (length !== null) return null;
     const rawValue = line.slice(colon + 1).trim();
     if (!/^\d{1,10}$/.test(rawValue)) return null;
     const parsed = Number.parseInt(rawValue, 10);
     if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > MAX_LSP_FRAME_BYTES) {
       return null;
     }
-    return parsed;
+    length = parsed;
   }
-  return null;
+  return length;
 }
 
 export class LspMessageParser {
