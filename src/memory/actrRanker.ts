@@ -71,6 +71,7 @@ export function rankObservationsByStrength(
   nowMs: number = Date.now(),
   config: ActrStrengthConfig = {}
 ): EpisodicObservation[] {
+  count = Number.isFinite(count) ? Math.floor(count) : 0;
   if (count <= 0 || pool.length === 0) return [];
 
   const sortedByRecency = [...pool].sort((a, b) => {

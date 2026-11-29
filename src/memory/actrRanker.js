@@ -43,6 +43,7 @@ export function computeObservationStrength(createdAtEpochMs, reinforcedAtEpochsM
  * by newer createdAtEpochMs).
  */
 export function rankObservationsByStrength(pool, count, nowMs = Date.now(), config = {}) {
+    count = Number.isFinite(count) ? Math.floor(count) : 0;
     if (count <= 0 || pool.length === 0)
         return [];
     const sortedByRecency = [...pool].sort((a, b) => {
