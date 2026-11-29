@@ -75,9 +75,10 @@ export function rankObservationsByStrength(
   count = Number.isFinite(count) ? Math.floor(count) : 0;
   if (count <= 0 || pool.length === 0) return [];
 
+  const recency = (value: number): number => Number.isFinite(value) ? value : -Infinity;
   const sortedByRecency = [...pool].sort((a, b) => {
-    if (b.createdAtEpochMs !== a.createdAtEpochMs) {
-      return b.createdAtEpochMs - a.createdAtEpochMs;
+    if (recency(b.createdAtEpochMs) !== recency(a.createdAtEpochMs)) {
+      return recency(b.createdAtEpochMs) - recency(a.createdAtEpochMs);
     }
     return b.id - a.id;
   });
@@ -101,8 +102,8 @@ export function rankObservationsByStrength(
 
   scored.sort((a, b) => {
     if (b.score !== a.score) return b.score - a.score;
-    if (b.obs.createdAtEpochMs !== a.obs.createdAtEpochMs) {
-      return b.obs.createdAtEpochMs - a.obs.createdAtEpochMs;
+    if (recency(b.obs.createdAtEpochMs) !== recency(a.obs.createdAtEpochMs)) {
+      return recency(b.obs.createdAtEpochMs) - recency(a.obs.createdAtEpochMs);
     }
     return b.obs.id - a.obs.id;
   });
