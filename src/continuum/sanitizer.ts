@@ -53,8 +53,12 @@ export function cleanAssistantText(text: unknown, maxChars = 2000): string {
   if (limit === 1) {
     return chars[0] ?? '';
   }
-  const half = Math.floor(limit / 2);
-  return `${chars.slice(0, half).join('')}\n\n... [output condensed for context efficiency] ...\n\n${chars.slice(-half).join('')}`;
+  const fullMarker = '\n\n... [output condensed for context efficiency] ...\n\n';
+  const marker = limit > fullMarker.length + 1 ? fullMarker : '…';
+  const remaining = limit - marker.length;
+  const head = Math.ceil(remaining / 2);
+  const tail = remaining - head;
+  return chars.slice(0, head).join('') + marker + (tail > 0 ? chars.slice(-tail).join('') : '');
 }
 
 /** Extract a clean, meaningful title from the first user request. */
