@@ -78,6 +78,7 @@ export class WorkspaceFileIndex {
   dispose(): void {
     this.disposed = true;
     this.generation++;
+    this.building = null;
     this.listeners.clear();
   }
 
