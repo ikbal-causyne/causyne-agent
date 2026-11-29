@@ -29,7 +29,7 @@ export class SessionCachePressure {
         return Math.round(memory.rss / (1024 * 1024));
     }
     calculateThresholdMb(totalSystemMemoryMb) {
-        const totalMb = totalSystemMemoryMb ?? Math.round(os.totalmem() / (1024 * 1024));
+        const totalMb = totalSystemMemoryMb !== undefined && Number.isFinite(totalSystemMemoryMb) && totalSystemMemoryMb >= 0 ? totalSystemMemoryMb : Math.round(os.totalmem() / (1024 * 1024));
         const calculatedBudget = Math.round(totalMb * this.config.autoBudgetFraction);
         return Math.max(this.config.autoBudgetFloorMb, calculatedBudget);
     }
