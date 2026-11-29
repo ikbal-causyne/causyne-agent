@@ -62,7 +62,7 @@ export function normalizeTitleForExactMatch(title: string): string {
 export function tokenizeForDedup(text: string): string[] {
   const raw = String(text || '')
     .toLowerCase()
-    .split(/[^a-z0-9_./-]+/g);
+    .split(/[^\p{L}\p{N}\p{M}_./-]+/gu);
   const tokens: string[] = [];
   for (const part of raw) {
     const cleaned = part.replace(/^[._/-]+|[._/-]+$/g, '');
