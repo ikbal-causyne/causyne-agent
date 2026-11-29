@@ -1,14 +1,21 @@
 /** Validate canonical arguments before execution, without inventing missing values. */
 export function validateToolArguments(value, schema) {
+    return validateAtDepth(value, schema, 0);
+}
+function validateAtDepth(value, schema, initialDepth) {
     const errors = [];
     const visit = (item, node, at, depth) => {
-        if (depth > 32 || errors.length >= 12)
+        if (errors.length >= 12)
             return;
+        if (depth > 32) {
+            errors.push(`${at} exceeds maximum schema depth`);
+            return;
+        }
         for (const keyword of ['anyOf', 'oneOf']) {
             const variants = node[keyword];
             if (Array.isArray(variants) && variants.length > 0) {
                 const matches = variants.filter(variant => variant && typeof variant === 'object'
-                    && validateToolArguments(item, variant).length === 0).length;
+                    && validateAtDepth(item, variant, depth + 1).length === 0).length;
                 if (matches === 0 || (keyword === 'oneOf' && matches !== 1)) {
                     errors.push(`${at} does not satisfy ${keyword}`);
                     return;
@@ -51,6 +58,6 @@ export function validateToolArguments(value, schema) {
         }
     };
     if (schema)
-        visit(value, schema, 'arguments', 0);
+        visit(value, schema, 'arguments', initialDepth);
     return errors;
 }

@@ -2,14 +2,22 @@ import type { ParameterSchema } from './toolSelfRepair.js';
 
 /** Validate canonical arguments before execution, without inventing missing values. */
 export function validateToolArguments(value: unknown, schema?: ParameterSchema): string[] {
+  return validateAtDepth(value, schema, 0);
+}
+
+function validateAtDepth(value: unknown, schema: ParameterSchema | undefined, initialDepth: number): string[] {
   const errors: string[] = [];
   const visit = (item: unknown, node: ParameterSchema, at: string, depth: number): void => {
-    if (depth > 32 || errors.length >= 12) return;
+    if (errors.length >= 12) return;
+    if (depth > 32) {
+      errors.push(`${at} exceeds maximum schema depth`);
+      return;
+    }
     for (const keyword of ['anyOf', 'oneOf'] as const) {
       const variants = node[keyword];
       if (Array.isArray(variants) && variants.length > 0) {
         const matches = variants.filter(variant => variant && typeof variant === 'object'
-          && validateToolArguments(item, variant as ParameterSchema).length === 0).length;
+          && validateAtDepth(item, variant as ParameterSchema, depth + 1).length === 0).length;
         if (matches === 0 || (keyword === 'oneOf' && matches !== 1)) {
           errors.push(`${at} does not satisfy ${keyword}`);
           return;
@@ -45,6 +53,6 @@ export function validateToolArguments(value: unknown, schema?: ParameterSchema):
       item.forEach((entry, index) => visit(entry, node.items!, `${at}[${index}]`, depth + 1));
     }
   };
-  if (schema) visit(value, schema, 'arguments', 0);
+  if (schema) visit(value, schema, 'arguments', initialDepth);
   return errors;
 }
