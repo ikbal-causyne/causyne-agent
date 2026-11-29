@@ -9,3 +9,12 @@ test('memory ranking honors a finite nonnegative integer limit', () => {
   assert.equal(rankObservationsByStrength(pool, 5, 100).length, 5);
   assert.equal(rankObservationsByStrength(pool, 20, 100).length, 10);
 });
+
+test('invalid ACT-R settings fall back to defaults and invalid creation timestamps contribute no score', () => {
+  const now = 10_000;
+  const normal = computeObservationStrength(1_000, [2_000], now);
+  assert.equal(computeObservationStrength(1_000, [2_000], now, { decay: NaN, reinforcementAlpha: -1, timeUnitMs: 0, minTimeUnits: Infinity }), normal);
+  assert.equal(computeObservationStrength(NaN, [], now), 0);
+  assert.ok(computeObservationStrength(NaN, [2_000], now) > 0);
+  assert.ok(Number.isFinite(computeObservationStrength(1_000, [NaN], NaN)));
+});
