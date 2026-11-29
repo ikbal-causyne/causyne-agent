@@ -79,7 +79,7 @@ const MAX_ATOMIC_PASTE_BYTES = 2 * 1024 * 1024;
 
 export function shouldTreatAsAtomicPaste(raw: Buffer | Uint8Array | string | null | undefined, decoder?: DecoderLike | null): boolean {
   if (raw == null) return false;
-  if (typeof raw === 'string' ? raw.length > MAX_ATOMIC_PASTE_BYTES : raw.byteLength > MAX_ATOMIC_PASTE_BYTES) return false;
+  if (typeof raw === 'string' ? Buffer.byteLength(raw, 'utf8') > MAX_ATOMIC_PASTE_BYTES : raw.byteLength > MAX_ATOMIC_PASTE_BYTES) return false;
   let text: string;
   if (typeof raw === 'string') text = raw;
   else {
