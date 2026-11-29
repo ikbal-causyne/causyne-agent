@@ -15,3 +15,17 @@ test('task buffer truncates oversized UTF-8 output rather than counting UTF-16 u
     assert.equal((await buffer.getBuffer(id))[1].output, 'small');
   } finally { await buffer.clearBuffer(id); }
 });
+
+test('task buffer returns empty when cleared between stat and read', async (t) => {
+  const buffer = new TaskBuffer();
+  const id = 'minor-read-race';
+  await buffer.appendOutput(id, { output: 'ready' });
+  const target = buffer.getBufferPath(id);
+  const original = fs.readFileSync;
+  const fake = t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (file === target) throw Object.assign(new Error('removed'), { code: 'ENOENT' });
+    return original(file, ...args);
+  });
+  try { assert.deepEqual(await buffer.getBuffer(id), []); }
+  finally { fake.mock.restore(); await buffer.clearBuffer(id); }
+});
