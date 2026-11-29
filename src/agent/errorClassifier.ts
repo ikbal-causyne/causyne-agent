@@ -74,6 +74,7 @@ export function classifyAgentError(error: unknown): AgentErrorClass {
     msg.includes('free usage limit') ||
     msg.includes('subscribe to opencode') ||
     msg.includes('opencode.ai/go') ||
+    errObj?.code === 'insufficient_quota' ||
     msg.includes('insufficient_quota') ||
     msg.includes('credit balance is too low')
   ) {
@@ -91,7 +92,7 @@ export function classifyAgentError(error: unknown): AgentErrorClass {
     msg.includes('exceeds the context window') ||
     msg.includes('request too large') ||
     msg.includes('payload too large');
-  if (status === 413 || isContextOverflowMsg) return 'context_overflow';
+  if (status === 413 || errObj?.code === 'context_length_exceeded' || isContextOverflowMsg) return 'context_overflow';
   if (status === 429) return 'rate_limit';
   if (status === 401 || status === 403) return 'auth_error';
   if (status === 400 || status === 404 || status === 422) return 'invalid_request_error';

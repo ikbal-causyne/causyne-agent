@@ -39,6 +39,7 @@ export function classifyAgentError(error) {
     if (msg.includes('free usage limit') ||
         msg.includes('subscribe to opencode') ||
         msg.includes('opencode.ai/go') ||
+        errObj?.code === 'insufficient_quota' ||
         msg.includes('insufficient_quota') ||
         msg.includes('credit balance is too low')) {
         return 'fatal';
@@ -53,7 +54,7 @@ export function classifyAgentError(error) {
         msg.includes('exceeds the context window') ||
         msg.includes('request too large') ||
         msg.includes('payload too large');
-    if (status === 413 || isContextOverflowMsg)
+    if (status === 413 || errObj?.code === 'context_length_exceeded' || isContextOverflowMsg)
         return 'context_overflow';
     if (status === 429)
         return 'rate_limit';
