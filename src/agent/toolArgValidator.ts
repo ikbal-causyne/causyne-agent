@@ -112,7 +112,7 @@ export function validateAndNormalizeToolArgs(
   if (toolName === 'task_bg' || toolName === 'task.bg') {
     const act = typeof record.action === 'string' ? record.action.trim().toLowerCase() : '';
     if (!act) return 'Missing required "action" argument for task_bg';
-    if (act === 'start' && (typeof record.command !== 'string' || !record.command.trim())) {
+    if (act === 'start' && (typeof record.command !== 'string' || !record.command.trim() || record.command.includes('\0'))) {
       return 'Missing required "command" argument for task_bg start';
     }
     if ((act === 'output' || act === 'wait' || act === 'stop' || act === 'status') && (typeof record.taskId !== 'string' || !record.taskId.trim())) {
@@ -127,7 +127,7 @@ export function validateAndNormalizeToolArgs(
     }
   }
   if (toolName === 'fs_edit') {
-    if (typeof record.path !== 'string' || !record.path.trim()) {
+    if (typeof record.path !== 'string' || !record.path.trim() || record.path.includes('\0')) {
       return 'Missing required "path" argument for fs_edit';
     }
     if (!Array.isArray(record.edits) || record.edits.length === 0) {
@@ -135,7 +135,7 @@ export function validateAndNormalizeToolArgs(
     }
   }
   if (toolName === 'MultiEdit') {
-    if (typeof record.file_path !== 'string' || !record.file_path.trim()) {
+    if (typeof record.file_path !== 'string' || !record.file_path.trim() || record.file_path.includes('\0')) {
       return 'Missing required "file_path" argument for MultiEdit';
     }
     if (!Array.isArray(record.edits) || record.edits.length === 0) {
