@@ -116,7 +116,7 @@ export function exploreStateMachine<TState = any, TAction = any>(
       }
       transitions++;
       if (next === null || next === undefined) continue;
-      const trace = current.trace.concat(action);
+      const trace = [...current.trace, action];
       const nextNode = { state: next, trace };
       const failure = failed(nextNode);
       if (failure) return failure;
