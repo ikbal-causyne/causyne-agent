@@ -45,6 +45,8 @@ function validateAtDepth(value, schema, initialDepth) {
         if (item !== null && typeof item === 'object' && !Array.isArray(item)) {
             const record = item;
             for (const required of node.required || []) {
+                if (errors.length >= 12)
+                    break;
                 if (!Object.hasOwn(record, required) || record[required] === undefined)
                     errors.push(`${at}.${required} is required`);
             }
