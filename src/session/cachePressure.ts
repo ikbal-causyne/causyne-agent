@@ -107,7 +107,13 @@ export class SessionCachePressure {
       .filter(s => !s.isPinned && !protectedIds.has(s.id))
       .reverse(); // Oldest first
 
-    const toEvict = candidates.slice(0, this.config.maxEvictionsPerPass);
+    const pinnedIds = new Set(sessions.filter(s => s.isPinned).map(s => s.id));
+    const seen = new Set<string>();
+    const toEvict = candidates.filter(s => {
+      if (pinnedIds.has(s.id) || seen.has(s.id)) return false;
+      seen.add(s.id);
+      return true;
+    }).slice(0, this.config.maxEvictionsPerPass);
     const evictedSessionIds = toEvict.map(s => s.id);
     const reclaimedBytes = toEvict.reduce((sum, s) => sum + s.estimatedBytes, 0);
 
