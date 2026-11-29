@@ -32,6 +32,7 @@ export function recordFileObserved(filePath, stat) {
         if (oldest !== undefined)
             observedFiles.delete(oldest);
     }
+    observedFiles.delete(key);
     observedFiles.set(key, {
         mtimeMs: meta.mtimeMs,
         size: meta.size,
