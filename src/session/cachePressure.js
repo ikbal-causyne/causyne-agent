@@ -73,7 +73,7 @@ export class SessionCachePressure {
             return true;
         }).slice(0, this.config.maxEvictionsPerPass);
         const evictedSessionIds = toEvict.map(s => s.id);
-        const reclaimedBytes = toEvict.reduce((sum, s) => sum + s.estimatedBytes, 0);
+        const reclaimedBytes = toEvict.reduce((sum, s) => sum + (Number.isFinite(s.estimatedBytes) ? Math.max(0, s.estimatedBytes) : 0), 0);
         return {
             underPressure,
             rssMb,
