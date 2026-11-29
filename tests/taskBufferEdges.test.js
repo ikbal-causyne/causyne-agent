@@ -29,3 +29,14 @@ test('task buffer returns empty when cleared between stat and read', async (t) =
   try { assert.deepEqual(await buffer.getBuffer(id), []); }
   finally { fake.mock.restore(); await buffer.clearBuffer(id); }
 });
+
+test('task buffer records a recoverable error when toJSON returns undefined', async () => {
+  const buffer = new TaskBuffer();
+  const id = 'minor-json-result';
+  try {
+    await buffer.appendOutput(id, { toJSON: () => undefined });
+    const [entry] = await buffer.getBuffer(id);
+    assert.equal(entry.error, 'unserializable_step_data');
+    assert.equal(typeof entry.ts, 'number');
+  } finally { await buffer.clearBuffer(id); }
+});
