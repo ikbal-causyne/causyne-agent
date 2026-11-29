@@ -79,9 +79,9 @@ export function validateAndNormalizeToolArgs(toolName, args, workspaceRoot = pro
     if (toolName === 'tool_search') {
         const q = typeof record.query === 'string'
             ? record.query.trim()
-            : (Array.isArray(record.query) ? record.query.map(String).join(' ').trim() : '');
+            : (Array.isArray(record.query) ? record.query.filter(entry => typeof entry === 'string').join(' ').trim() : '');
         const p = typeof record.pack === 'string' ? record.pack.trim() : '';
-        const n = Array.isArray(record.names) && record.names.length > 0;
+        const n = Array.isArray(record.names) && record.names.some(entry => typeof entry === 'string' && entry.trim().length > 0);
         if (!q && !p && !n) {
             return 'Missing required "query" or "pack" argument';
         }
