@@ -6,16 +6,16 @@ export function cleanUserText(text) {
         return '';
     let str = String(text);
     str = str.replace(/<\/?USER_REQUEST>/gi, '');
-    if (str.includes('<ADDITIONAL_METADATA>')) {
+    if (/<ADDITIONAL_METADATA>/i.test(str)) {
         str = str.split(/<ADDITIONAL_METADATA>/i)[0] || '';
     }
-    if (str.includes('<environment_context>')) {
+    if (/<environment_context>/i.test(str)) {
         const parts = str.split(/<\/environment_context>/i);
         if (parts.length > 1) {
             str = parts.slice(1).join('\n');
         }
     }
-    if (str.includes('<causyne_universal_skills>')) {
+    if (/<causyne_universal_skills>/i.test(str)) {
         const parts = str.split(/<\/causyne_universal_skills>/i);
         if (parts.length > 1) {
             str = parts.slice(1).join('\n');
