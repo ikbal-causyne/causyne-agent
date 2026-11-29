@@ -108,3 +108,16 @@ test('cache pressure normalizes invalid settings without changing explicit zero 
   const custom = new SessionCachePressure({ autoBudgetFraction: 2, autoBudgetFloorMb: 0, maxEvictionsPerPass: 0, protectRecent: 2.9 });
   assert.deepEqual(custom.getConfig(), { autoBudgetFraction: 1, autoBudgetFloorMb: 0, maxEvictionsPerPass: 0, protectRecent: 2 });
 });
+
+test('duplicate session records cannot bypass pinning or inflate reclaimed bytes', () => {
+  const pressure = new SessionCachePressure({ protectRecent: 0, maxEvictionsPerPass: 5 });
+  const sessions: SessionMemoryRecord[] = [
+    { id: 'pinned', lastActiveAt: 10, estimatedBytes: 500, isPinned: true },
+    { id: 'pinned', lastActiveAt: 1, estimatedBytes: 500 },
+    { id: 'cold', lastActiveAt: 2, estimatedBytes: 100 },
+    { id: 'cold', lastActiveAt: 3, estimatedBytes: 100 }
+  ];
+  const result = pressure.evaluateEvictions(sessions, true);
+  assert.deepEqual(result.evictedSessionIds, ['cold']);
+  assert.equal(result.reclaimedBytes, 100);
+});
