@@ -41,8 +41,7 @@ export function normalizeHistoricalExternalAction(ext: HistoricalExternalAction 
   const toolName = typeof ext?.name === 'string' && ext.name.trim() ? ext.name.trim() : 'tool';
   const detail = typeof ext?.detail === 'string' ? ext.detail.trim() : '';
   const status = typeof ext?.status === 'string' ? ext.status.toLowerCase().trim() : '';
-  const isFailed = status === 'failed' || status === 'error';
-  const success = !isFailed;
+  const success = ['completed', 'success', 'succeeded', 'done'].includes(status) && !ext?.error;
 
   const rawParams = ext?.parameters && typeof ext.parameters === 'object' && !Array.isArray(ext.parameters)
     ? { ...ext.parameters }
@@ -61,7 +60,7 @@ export function normalizeHistoricalExternalAction(ext: HistoricalExternalAction 
   const result: { success: boolean; output: string; error?: string | undefined } = {
     success,
     output: '',
-    ...(isFailed ? { error: typeof ext?.error === 'string' && ext.error ? ext.error : (detail || 'failed') } : {})
+    ...(!success ? { error: typeof ext?.error === 'string' && ext.error ? ext.error : (status === 'failed' || status === 'error' ? (detail || 'failed') : 'Outcome not confirmed') } : {})
   };
 
   return { toolName, args, result };
