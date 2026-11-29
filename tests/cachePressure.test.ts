@@ -101,3 +101,10 @@ test('SessionCachePressure evaluateEvictions caps at maxEvictionsPerPass', () =>
   assert.equal(result.evictedSessionIds.length, 2);
   assert.deepEqual(result.evictedSessionIds, ['sess_cold_4', 'sess_cold_3']);
 });
+
+test('cache pressure normalizes invalid settings without changing explicit zero limits', () => {
+  const pressure = new SessionCachePressure({ autoBudgetFraction: NaN, autoBudgetFloorMb: -1, maxEvictionsPerPass: Infinity, protectRecent: -2 });
+  assert.deepEqual(pressure.getConfig(), new SessionCachePressure().getConfig());
+  const custom = new SessionCachePressure({ autoBudgetFraction: 2, autoBudgetFloorMb: 0, maxEvictionsPerPass: 0, protectRecent: 2.9 });
+  assert.deepEqual(custom.getConfig(), { autoBudgetFraction: 1, autoBudgetFloorMb: 0, maxEvictionsPerPass: 0, protectRecent: 2 });
+});
