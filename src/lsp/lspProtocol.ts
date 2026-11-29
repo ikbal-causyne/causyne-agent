@@ -27,17 +27,21 @@ export interface LspRpcMessage {
   } | undefined;
 }
 
-function stripForbiddenKeys(value: unknown, depth = 0): unknown {
-  if (depth > 32 || value === null || typeof value !== 'object') return value;
-  if (Array.isArray(value)) {
-    return value.map((item) => stripForbiddenKeys(item, depth + 1));
+function stripForbiddenKeys(value: unknown): unknown {
+  if (value === null || typeof value !== 'object') return value;
+  const pending: object[] = [value];
+  while (pending.length > 0) {
+    const current = pending.pop()! as Record<string, unknown>;
+    for (const key of Object.keys(current)) {
+      if (FORBIDDEN_KEYS.has(key)) {
+        delete current[key];
+        continue;
+      }
+      const child = current[key];
+      if (child !== null && typeof child === 'object') pending.push(child);
+    }
   }
-  const out: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
-  for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
-    if (FORBIDDEN_KEYS.has(key)) continue;
-    out[key] = stripForbiddenKeys(val, depth + 1);
-  }
-  return Object.assign({}, out);
+  return value;
 }
 
 export function encodeLspMessage(payload: Record<string, unknown>): Buffer {

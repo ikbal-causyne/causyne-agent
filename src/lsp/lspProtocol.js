@@ -11,19 +11,23 @@ export const MAX_LSP_FRAME_BYTES = 16 * 1024 * 1024;
 const MAX_HEADER_BYTES = 16 * 1024;
 const HEADER_SEPARATOR = Buffer.from('\r\n\r\n', 'ascii');
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-function stripForbiddenKeys(value, depth = 0) {
-    if (depth > 32 || value === null || typeof value !== 'object')
+function stripForbiddenKeys(value) {
+    if (value === null || typeof value !== 'object')
         return value;
-    if (Array.isArray(value)) {
-        return value.map((item) => stripForbiddenKeys(item, depth + 1));
+    const pending = [value];
+    while (pending.length > 0) {
+        const current = pending.pop();
+        for (const key of Object.keys(current)) {
+            if (FORBIDDEN_KEYS.has(key)) {
+                delete current[key];
+                continue;
+            }
+            const child = current[key];
+            if (child !== null && typeof child === 'object')
+                pending.push(child);
+        }
     }
-    const out = Object.create(null);
-    for (const [key, val] of Object.entries(value)) {
-        if (FORBIDDEN_KEYS.has(key))
-            continue;
-        out[key] = stripForbiddenKeys(val, depth + 1);
-    }
-    return Object.assign({}, out);
+    return value;
 }
 export function encodeLspMessage(payload) {
     const body = Buffer.from(JSON.stringify(payload), 'utf8');
