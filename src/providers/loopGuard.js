@@ -13,6 +13,7 @@ const CONTEXT_OVERFLOW_PHRASES = [
     'prompt is too long',
     'too many tokens',
     'context length exceeded',
+    'context_length_exceeded',
     'maximum context length',
     'input is too long',
     'token limit exceeded',
