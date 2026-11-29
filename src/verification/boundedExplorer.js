@@ -110,11 +110,11 @@ export function exploreStateMachine(options) {
             if (next === null || next === undefined)
                 continue;
             const trace = [...current.trace, action];
-            const nextNode = { state: next, trace };
+            const nextNode = { state: checkedState(next), trace };
             const failure = failed(nextNode);
             if (failure)
                 return failure;
-            const identity = key(checkedState(next));
+            const identity = key(checkedState(nextNode.state));
             if (isThenable(identity)) {
                 throw new TypeError('Async stateKey is not supported');
             }
