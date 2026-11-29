@@ -19,12 +19,13 @@ const DEFAULT_MIN_TIME_UNITS = 0.05;
  * Compute the ACT-R base-level activation strength for an observation.
  */
 export function computeObservationStrength(createdAtEpochMs, reinforcedAtEpochsMs, nowMs = Date.now(), config = {}) {
-    const decay = config.decay ?? DEFAULT_DECAY;
-    const alpha = config.reinforcementAlpha ?? DEFAULT_ALPHA;
-    const timeUnitMs = config.timeUnitMs ?? DEFAULT_TIME_UNIT_MS;
-    const minUnits = config.minTimeUnits ?? DEFAULT_MIN_TIME_UNITS;
+    const decay = config.decay !== undefined && Number.isFinite(config.decay) && config.decay >= 0 ? config.decay : DEFAULT_DECAY;
+    const alpha = config.reinforcementAlpha !== undefined && Number.isFinite(config.reinforcementAlpha) && config.reinforcementAlpha >= 0 ? config.reinforcementAlpha : DEFAULT_ALPHA;
+    const timeUnitMs = config.timeUnitMs !== undefined && Number.isFinite(config.timeUnitMs) && config.timeUnitMs > 0 ? config.timeUnitMs : DEFAULT_TIME_UNIT_MS;
+    const minUnits = config.minTimeUnits !== undefined && Number.isFinite(config.minTimeUnits) && config.minTimeUnits > 0 ? config.minTimeUnits : DEFAULT_MIN_TIME_UNITS;
+    nowMs = Number.isFinite(nowMs) ? nowMs : Date.now();
     const ageUnits = Math.max(minUnits, (nowMs - createdAtEpochMs) / timeUnitMs);
-    let sumPower = Math.pow(ageUnits, -decay);
+    let sumPower = Number.isFinite(createdAtEpochMs) ? Math.pow(ageUnits, -decay) : 0;
     for (const rEpoch of reinforcedAtEpochsMs) {
         if (!Number.isFinite(rEpoch))
             continue;
