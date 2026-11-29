@@ -124,11 +124,13 @@ export function atomicWriteFileSync(
   const randomSuffix = `${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
   const tempPath = path.join(dir, `.${path.basename(resolved)}.${randomSuffix}.tmp`);
 
+  let ownsTemp = false;
   try {
     const payload = typeof content === 'string'
       ? Buffer.from(content, options.encoding ?? 'utf8')
       : content;
     const fd = fs.openSync(tempPath, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY, mode);
+    ownsTemp = true;
     try {
       let offset = 0;
       while (offset < payload.length) {
@@ -143,7 +145,7 @@ export function atomicWriteFileSync(
     atomicRenameSync(tempPath, resolved);
   } catch (err) {
     try {
-      if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
+      if (ownsTemp && fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
     } catch {
       // Ignore cleanup error
     }
