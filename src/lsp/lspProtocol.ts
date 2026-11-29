@@ -89,7 +89,7 @@ export class LspMessageParser {
     while (this.buffer.length > 0) {
       const sepIdx = this.buffer.indexOf(HEADER_SEPARATOR);
       if (sepIdx === -1) {
-        if (this.buffer.length > MAX_HEADER_BYTES) {
+        if (this.buffer.length > MAX_HEADER_BYTES + HEADER_SEPARATOR.length - 1) {
           this.reset();
           throw new Error('LSP header exceeded maximum allowed size without terminator.');
         }
