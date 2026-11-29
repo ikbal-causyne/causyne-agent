@@ -1,13 +1,20 @@
 import { isDeepStrictEqual } from 'node:util';
 /** Validate canonical arguments before execution, without inventing missing values. */
 export function validateToolArguments(value, schema) {
-    return validateAtDepth(value, schema, 0);
+    const budget = { remaining: 10_000, exhausted: false };
+    const result = validateAtDepth(value, schema, 0, budget);
+    return budget.exhausted ? ['arguments exceeds maximum validation work'] : result;
 }
-function validateAtDepth(value, schema, initialDepth) {
+function validateAtDepth(value, schema, initialDepth, budget) {
     const errors = [];
     const visit = (item, node, at, depth) => {
         if (errors.length >= 12)
             return;
+        if (budget.remaining <= 0) {
+            budget.exhausted = true;
+            return;
+        }
+        budget.remaining--;
         if (depth > 32) {
             errors.push(`${at} exceeds maximum schema depth`);
             return;
@@ -15,8 +22,18 @@ function validateAtDepth(value, schema, initialDepth) {
         for (const keyword of ['anyOf', 'oneOf']) {
             const variants = node[keyword];
             if (Array.isArray(variants) && variants.length > 0) {
-                const matches = variants.filter(variant => variant && typeof variant === 'object'
-                    && validateAtDepth(item, variant, depth + 1).length === 0).length;
+                let matches = 0;
+                for (const variant of variants) {
+                    if (budget.exhausted)
+                        break;
+                    if (variant && typeof variant === 'object' && validateAtDepth(item, variant, depth + 1, budget).length === 0) {
+                        matches++;
+                        if (keyword === 'anyOf' || matches > 1)
+                            break;
+                    }
+                }
+                if (budget.exhausted)
+                    return;
                 if (matches === 0 || (keyword === 'oneOf' && matches !== 1)) {
                     errors.push(`${at} does not satisfy ${keyword}`);
                     return;
