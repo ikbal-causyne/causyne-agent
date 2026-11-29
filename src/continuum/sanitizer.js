@@ -62,5 +62,6 @@ export function deriveSessionTitle(firstPrompt, fallback = 'Untitled Session') {
     const clean = cleanUserText(firstPrompt).replace(/\s+/g, ' ').trim();
     if (!clean)
         return fallback;
-    return clean.length > 60 ? `${clean.slice(0, 57)}…` : clean;
+    const characters = Array.from(clean);
+    return characters.length > 60 ? `${characters.slice(0, 57).join('')}…` : clean;
 }
