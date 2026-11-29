@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 /** Validate canonical arguments before execution, without inventing missing values. */
 export function validateToolArguments(value, schema) {
     return validateAtDepth(value, schema, 0);
@@ -39,7 +40,7 @@ function validateAtDepth(value, schema, initialDepth) {
             errors.push(`${at} must be ${types.join(' or ')}`);
             return;
         }
-        if (Array.isArray(node.enum) && !node.enum.some(entry => JSON.stringify(entry) === JSON.stringify(item))) {
+        if (Array.isArray(node.enum) && !node.enum.some(entry => entry === item || isDeepStrictEqual(entry, item))) {
             errors.push(`${at} must be one of ${JSON.stringify(node.enum)}`);
         }
         if (item !== null && typeof item === 'object' && !Array.isArray(item)) {

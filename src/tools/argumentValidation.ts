@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { ParameterSchema } from './toolSelfRepair.js';
 
 /** Validate canonical arguments before execution, without inventing missing values. */
@@ -37,7 +38,7 @@ function validateAtDepth(value: unknown, schema: ParameterSchema | undefined, in
       }
     };
     if (types.length && !types.some(hasType)) { errors.push(`${at} must be ${types.join(' or ')}`); return; }
-    if (Array.isArray(node.enum) && !node.enum.some(entry => JSON.stringify(entry) === JSON.stringify(item))) {
+    if (Array.isArray(node.enum) && !node.enum.some(entry => entry === item || isDeepStrictEqual(entry, item))) {
       errors.push(`${at} must be one of ${JSON.stringify(node.enum)}`);
     }
     if (item !== null && typeof item === 'object' && !Array.isArray(item)) {
