@@ -41,11 +41,13 @@ export class SessionCachePressure {
   private config: CachePressureConfig;
 
   constructor(customConfig?: Partial<CachePressureConfig>) {
+    const nonnegative: (value: number | undefined, fallback: number) => number = (value, fallback) => value !== undefined && Number.isFinite(value) && value >= 0 ? value : fallback;
+    const count: (value: number | undefined, fallback: number) => number = (value, fallback) => Math.floor(nonnegative(value, fallback));
     this.config = {
-      autoBudgetFraction: customConfig?.autoBudgetFraction ?? 0.65,
-      autoBudgetFloorMb: customConfig?.autoBudgetFloorMb ?? 512,
-      maxEvictionsPerPass: customConfig?.maxEvictionsPerPass ?? 16,
-      protectRecent: customConfig?.protectRecent ?? 8,
+      autoBudgetFraction: Math.min(1, nonnegative(customConfig?.autoBudgetFraction, 0.65)),
+      autoBudgetFloorMb: nonnegative(customConfig?.autoBudgetFloorMb, 512),
+      maxEvictionsPerPass: count(customConfig?.maxEvictionsPerPass, 16),
+      protectRecent: count(customConfig?.protectRecent, 8),
     };
   }
 
