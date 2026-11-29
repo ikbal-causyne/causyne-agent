@@ -63,7 +63,15 @@ export class TaskBuffer {
         const MAX_BUFFER_FILE_BYTES = 8 * 1024 * 1024;
         if (!stat.isFile() || stat.size > MAX_BUFFER_FILE_BYTES)
             return [];
-        const content = fs.readFileSync(file, 'utf8');
+        let content;
+        try {
+            content = fs.readFileSync(file, 'utf8');
+        }
+        catch (err) {
+            if (err?.code === 'ENOENT')
+                return [];
+            throw err;
+        }
         const entries = [];
         for (const line of content.split('\n')) {
             const trimmed = line.trim();
