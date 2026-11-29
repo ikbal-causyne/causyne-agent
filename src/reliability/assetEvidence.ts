@@ -77,7 +77,8 @@ export async function inspectRequestedImageAssets({ prompt, workspaceRoot, webAr
   let refsSeen = 0;
   let localValid = 0;
   for (const sourceFile of candidates) {
-    const body = await fs.readFile(sourceFile, 'utf8');
+    const body = await fs.readFile(sourceFile, 'utf8').catch(() => null);
+    if (body === null) continue;
     for (const ref of extractImageReferences(body)) {
       refsSeen++;
       if (/^(?:https?:|data:|\/\/|blob:)/i.test(ref)) continue;
