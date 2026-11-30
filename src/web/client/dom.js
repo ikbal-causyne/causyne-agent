@@ -247,16 +247,103 @@ export function announceAlert(msg) {
     if (dom.ariaAlertEl)
         dom.ariaAlertEl.textContent = msg;
 }
+const SVG_NS = 'http://www.w3.org/2000/svg';
+function svgEl(tag, attrs) {
+    const el = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs)) {
+        el.setAttribute(k, v);
+    }
+    return el;
+}
+export function createActionSvg(name) {
+    const filled = name === 'thumbsUpFilled' || name === 'thumbsDownFilled';
+    const svg = svgEl('svg', {
+        viewBox: '0 0 24 24',
+        width: '15',
+        height: '15',
+        fill: filled ? 'currentColor' : 'none',
+        stroke: 'currentColor',
+        'stroke-width': filled ? '1.2' : '1.75',
+        'stroke-linecap': 'round',
+        'stroke-linejoin': 'round',
+        'aria-hidden': 'true'
+    });
+    if (name === 'copy') {
+        svg.appendChild(svgEl('rect', { x: '9', y: '9', width: '13', height: '13', rx: '2.2' }));
+        svg.appendChild(svgEl('path', { d: 'M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1' }));
+    }
+    else if (name === 'check') {
+        svg.appendChild(svgEl('polyline', { points: '20 6 9 17 4 12' }));
+    }
+    else if (name === 'thumbsUp' || name === 'thumbsUpFilled') {
+        svg.appendChild(svgEl('path', {
+            d: 'M7 10v11H4a1.5 1.5 0 0 1-1.5-1.5v-8A1.5 1.5 0 0 1 4 10h3Zm0 0 3.7-6.8a1.9 1.9 0 0 1 3.3 1.2V10h5.2a2 2 0 0 1 1.95 2.43l-1.35 6A2.2 2.2 0 0 1 17.65 20H7'
+        }));
+    }
+    else if (name === 'thumbsDown' || name === 'thumbsDownFilled') {
+        svg.appendChild(svgEl('path', {
+            d: 'M17 14V3h3a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 20 14h-3Zm0 0-3.7 6.8a1.9 1.9 0 0 1-3.3-1.2V14H4.8a2 2 0 0 1-1.95-2.43l1.35-6A2.2 2.2 0 0 1 6.35 4H17'
+        }));
+    }
+    else if (name === 'fork') {
+        svg.appendChild(svgEl('circle', { cx: '6', cy: '6', r: '2.5' }));
+        svg.appendChild(svgEl('circle', { cx: '18', cy: '6', r: '2.5' }));
+        svg.appendChild(svgEl('circle', { cx: '6', cy: '18', r: '2.5' }));
+        svg.appendChild(svgEl('path', { d: 'M6 8.5v7' }));
+        svg.appendChild(svgEl('path', { d: 'M18 8.5v1a4 4 0 0 1-4 4H6' }));
+    }
+    else if (name === 'retry') {
+        svg.appendChild(svgEl('path', { d: 'M3 12a9 9 0 1 0 3-6.7L3 8' }));
+        svg.appendChild(svgEl('polyline', { points: '3 3 3 8 8 8' }));
+    }
+    else if (name === 'canvas') {
+        svg.appendChild(svgEl('rect', { x: '3', y: '4', width: '18', height: '16', rx: '2' }));
+        svg.appendChild(svgEl('line', { x1: '14', y1: '4', x2: '14', y2: '20' }));
+    }
+    else if (name === 'edit') {
+        svg.appendChild(svgEl('path', { d: 'M12 20h9' }));
+        svg.appendChild(svgEl('path', { d: 'M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z' }));
+    }
+    return svg;
+}
+const copyResetTimers = new WeakMap();
 export function copyText(text, btn) {
-    const done = () => {
+    const showCopied = () => {
         if (!btn)
             return;
+        const existingTimer = copyResetTimers.get(btn);
+        if (existingTimer)
+            window.clearTimeout(existingTimer);
+        if (btn.dataset.iconAction === 'copy') {
+            const prevTitle = btn.getAttribute('title') || 'Copy';
+            const prevAria = btn.getAttribute('aria-label') || 'Copy';
+            btn.textContent = '';
+            btn.appendChild(createActionSvg('check'));
+            btn.classList.add('is-copied');
+            btn.setAttribute('title', 'Copied');
+            btn.setAttribute('aria-label', 'Copied');
+            const timer = window.setTimeout(() => {
+                btn.textContent = '';
+                btn.appendChild(createActionSvg('copy'));
+                btn.classList.remove('is-copied');
+                btn.setAttribute('title', prevTitle);
+                btn.setAttribute('aria-label', prevAria);
+            }, 1500);
+            copyResetTimers.set(btn, timer);
+            return;
+        }
         const prev = btn.textContent;
         btn.textContent = 'Copied';
-        setTimeout(() => { btn.textContent = prev; }, 1400);
+        const timer = window.setTimeout(() => { btn.textContent = prev; }, 1400);
+        copyResetTimers.set(btn, timer);
     };
     if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text).then(done).catch(() => { });
+        navigator.clipboard.writeText(text).then(showCopied).catch(() => {
+            showCopied();
+        });
+    }
+    else {
+        showCopied();
     }
 }
 export function cloneCausyneMark(extraClass) {
