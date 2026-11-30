@@ -10,10 +10,11 @@ import {
   getSession,
   saveSessionMessages
 } from '../src/sessionJournal.js';
+import { cleanUserText } from '../src/continuum/sanitizer.js';
 import { getSessionFeedback } from '../src/web/server/messageFeedback.js';
 import { extractSessionDisplayMessages } from '../src/web/server/sessionTranscript.js';
 import { startSkybridgeServer } from '../src/web/skybridgeServer.js';
-import { parseMarkdownBlocks } from '../src/web/client/markdownParse.js';
+import { parseMarkdownBlocks, toSafeExternalHref } from '../src/web/client/markdownParse.js';
 
 function rawHttpRequest(options: {
   port: number;
@@ -321,5 +322,42 @@ describe('Chat UX Redesign, Incremental Markdown & Session Fork/Feedback APIs', 
     assert.match(agentCss, /\.msg-action-icon-btn/);
     assert.ok(!shellCss.includes('.turn-live-mark'));
     assert.ok(!shellCss.includes('scale(1.03)'));
+  });
+
+  test('Markdown blocks handle tables, blockquotes, nested lists, safe links, and sanitizer preserves Unicode with nested tags', () => {
+    const doc = [
+      '> Line 1',
+      '> Line 2',
+      '',
+      '| Name | Role |',
+      '| ---- | ---- |',
+      '| Alex | Dev  |',
+      '',
+      '3. Third ordered item',
+      '  - Nested child item',
+      '4. Fourth ordered item'
+    ].join('\n');
+    const blocks = parseMarkdownBlocks(doc);
+    assert.equal(blocks[0]?.kind, 'blockquote');
+    assert.equal(blocks[1]?.kind, 'table');
+    if (blocks[1]?.kind === 'table') {
+      assert.deepEqual(blocks[1].headers, ['Name', 'Role']);
+      assert.deepEqual(blocks[1].rows, [['Alex', 'Dev']]);
+    }
+    assert.equal(blocks[2]?.kind, 'list');
+    if (blocks[2]?.kind === 'list') {
+      assert.equal(blocks[2].ordered, true);
+      assert.equal(blocks[2].start, 3);
+      assert.equal(blocks[2].items[0]?.children.length, 1);
+    }
+
+    assert.equal(toSafeExternalHref('javascript:alert(1)'), null);
+    assert.equal(toSafeExternalHref('data:text/html,hi'), null);
+    assert.equal(toSafeExternalHref('https://causyne.com/docs'), 'https://causyne.com/docs');
+
+    assert.equal(
+      cleanUserText('İstanbul <user_<USER_REQUEST>request>修复代码</USER_REQUEST>'),
+      'İstanbul 修复代码'
+    );
   });
 });
