@@ -81,6 +81,9 @@ export interface SessionDisplayMessage {
   reasoning?: string | undefined;
   steps?: SessionDisplayStep[] | undefined;
   blocks?: SessionDisplayBlock[] | undefined;
+  displayIndex?: number | undefined;
+  sourceMessageIndex?: number | undefined;
+  feedback?: 'up' | 'down' | undefined;
 }
 
 export interface SessionActiveRun {
