@@ -100,10 +100,12 @@ import {
 } from './composer.js';
 import {
   configureSessionsCallbacks,
+  forkConversation,
   loadSessions,
   renderSessionList,
   saveCurrentSessionWorkspace,
-  startFreshChat
+  startFreshChat,
+  submitMessageFeedback
 } from './sessions.js';
 import {
   attachToActiveSessionStream,
@@ -175,7 +177,9 @@ function wireModuleCallbacks(): void {
     openBrowserUrl,
     openBrowserArtifact,
     openSettingsForUpgrade: () => openSettingsModal('billing'),
-    submitPrompt
+    submitPrompt,
+    forkConversation,
+    submitFeedback: submitMessageFeedback
   });
   configureComposerCallbacks({
     submitPrompt,

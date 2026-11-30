@@ -14,7 +14,7 @@ import { applyPermissionPresetUi, bindPermissionPresetEvents, closePermissionCon
 import { bindSettingsModalEvents, configureSettingsModalCallbacks, loadDoctorReport, openSettingsModal } from './settingsModal.js';
 import { appendUserTurn, configureTurnViewCallbacks, createAssistantTurn } from './turnView.js';
 import { attachWorkspaceFile, bindComposerEvents, configureComposerCallbacks } from './composer.js';
-import { configureSessionsCallbacks, loadSessions, renderSessionList, saveCurrentSessionWorkspace, startFreshChat } from './sessions.js';
+import { configureSessionsCallbacks, forkConversation, loadSessions, renderSessionList, saveCurrentSessionWorkspace, startFreshChat, submitMessageFeedback } from './sessions.js';
 import { attachToActiveSessionStream, stopActiveRun, submitPrompt } from './chatStream.js';
 function wireModuleCallbacks() {
     configureMarkdownCallbacks({
@@ -81,7 +81,9 @@ function wireModuleCallbacks() {
         openBrowserUrl,
         openBrowserArtifact,
         openSettingsForUpgrade: () => openSettingsModal('billing'),
-        submitPrompt
+        submitPrompt,
+        forkConversation,
+        submitFeedback: submitMessageFeedback
     });
     configureComposerCallbacks({
         submitPrompt,
