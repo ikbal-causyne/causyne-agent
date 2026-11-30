@@ -1,4 +1,4 @@
-import { dom } from './dom.js';
+import { announceStatus, dom } from './dom.js';
 import {
   apiUrl,
   authHeaders,
@@ -16,7 +16,7 @@ import { refreshLiveBrowserState, setBrowserEngine, startLiveBrowserStream } fro
 import { loadCliOverview } from './cliPanel.js';
 import { appendUserTurn, createAssistantTurn, resetThreadSpacer } from './turnView.js';
 import { loadPermissionPresets, syncPermissionPresetLock } from './permissionPresetsUi.js';
-import type { RestoredBlock, RestoredStep, SessionSummary } from './types.js';
+import type { FeedbackRating, RestoredMessage, SessionSummary } from './types.js';
 
 export interface SessionsCallbacks {
   attachToActiveSessionStream(sessionId: string, promptForRetry: string, runSeq: number): Promise<void>;
@@ -268,14 +268,50 @@ interface SessionDetailResponse {
     title?: string;
     running?: boolean;
     activeRun?: { prompt?: string } | null;
-    messages?: Array<{
-      role: 'user' | 'assistant';
-      content?: string;
-      reasoning?: string;
-      steps?: RestoredStep[];
-      blocks?: RestoredBlock[];
-    }>;
+    messages?: RestoredMessage[];
   };
+}
+
+export async function forkConversation(
+  sessionId: string,
+  upToMessageIndex?: number | null
+): Promise<void> {
+  if (!sessionId) return;
+  const payload: Record<string, unknown> = {};
+  if (typeof upToMessageIndex === 'number' && Number.isInteger(upToMessageIndex) && upToMessageIndex >= 0) {
+    payload.upToMessageIndex = upToMessageIndex;
+  }
+  const res = await fetch(apiUrl(`/api/sessions/${encodeURIComponent(sessionId)}/fork`), {
+    method: 'POST',
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payload)
+  }).catch(() => null);
+  if (!res || !res.ok) return;
+  const data = await res.json().catch(() => null) as { session?: { id?: string } } | null;
+  const forkedId = data?.session?.id;
+  if (!forkedId) return;
+  await loadSessions();
+  await loadSessionTranscript(forkedId);
+  announceStatus('Conversation forked into a new branch.');
+}
+
+export async function submitMessageFeedback(
+  sessionId: string,
+  messageIndex: number,
+  rating: FeedbackRating
+): Promise<FeedbackRating> {
+  if (!sessionId || !Number.isInteger(messageIndex) || messageIndex < 0) return rating;
+  const res = await fetch(apiUrl(`/api/sessions/${encodeURIComponent(sessionId)}/feedback`), {
+    method: 'POST',
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ messageIndex, rating })
+  }).catch(() => null);
+  if (!res || !res.ok) return rating;
+  const data = await res.json().catch(() => null) as { rating?: FeedbackRating } | null;
+  if (data && (data.rating === 'up' || data.rating === 'down' || data.rating === null)) {
+    return data.rating;
+  }
+  return rating;
 }
 
 export async function loadSessionTranscript(id: string): Promise<void> {
@@ -318,7 +354,13 @@ export async function loadSessionTranscript(id: string): Promise<void> {
       lastUserPrompt = m.content || '';
       appendUserTurn(lastUserPrompt, [], false);
     } else {
-      const t = createAssistantTurn(lastUserPrompt, { restored: true });
+      const t = createAssistantTurn(lastUserPrompt, {
+        restored: true,
+        sessionId: id,
+        displayIndex: typeof m.displayIndex === 'number' ? m.displayIndex : null,
+        sourceMessageIndex: typeof m.sourceMessageIndex === 'number' ? m.sourceMessageIndex : null,
+        feedback: m.feedback ?? null
+      });
       if (Array.isArray(m.blocks) && m.blocks.length > 0) {
         t.renderRestoredBlocks(m.blocks);
       } else {

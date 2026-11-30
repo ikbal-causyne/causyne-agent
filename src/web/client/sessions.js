@@ -1,4 +1,4 @@
-import { dom } from './dom.js';
+import { announceStatus, dom } from './dom.js';
 import { apiUrl, authHeaders, scrollToBottom, setLiveness, setStageMode, state, syncUsagePill, updateComposerMetrics } from './state.js';
 import { renderAttachmentChips } from './composer.js';
 import { loadFiles, setCanvasPreviewMode, syncArtifactVersionSelect } from './filesAndCanvas.js';
@@ -256,6 +256,44 @@ export function detachLocalStreamReader() {
     syncPermissionPresetLock(false);
     updateComposerMetrics();
 }
+export async function forkConversation(sessionId, upToMessageIndex) {
+    if (!sessionId)
+        return;
+    const payload = {};
+    if (typeof upToMessageIndex === 'number' && Number.isInteger(upToMessageIndex) && upToMessageIndex >= 0) {
+        payload.upToMessageIndex = upToMessageIndex;
+    }
+    const res = await fetch(apiUrl(`/api/sessions/${encodeURIComponent(sessionId)}/fork`), {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(payload)
+    }).catch(() => null);
+    if (!res || !res.ok)
+        return;
+    const data = await res.json().catch(() => null);
+    const forkedId = data?.session?.id;
+    if (!forkedId)
+        return;
+    await loadSessions();
+    await loadSessionTranscript(forkedId);
+    announceStatus('Conversation forked into a new branch.');
+}
+export async function submitMessageFeedback(sessionId, messageIndex, rating) {
+    if (!sessionId || !Number.isInteger(messageIndex) || messageIndex < 0)
+        return rating;
+    const res = await fetch(apiUrl(`/api/sessions/${encodeURIComponent(sessionId)}/feedback`), {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ messageIndex, rating })
+    }).catch(() => null);
+    if (!res || !res.ok)
+        return rating;
+    const data = await res.json().catch(() => null);
+    if (data && (data.rating === 'up' || data.rating === 'down' || data.rating === null)) {
+        return data.rating;
+    }
+    return rating;
+}
 export async function loadSessionTranscript(id) {
     if (!id)
         return;
@@ -299,7 +337,13 @@ export async function loadSessionTranscript(id) {
             appendUserTurn(lastUserPrompt, [], false);
         }
         else {
-            const t = createAssistantTurn(lastUserPrompt, { restored: true });
+            const t = createAssistantTurn(lastUserPrompt, {
+                restored: true,
+                sessionId: id,
+                displayIndex: typeof m.displayIndex === 'number' ? m.displayIndex : null,
+                sourceMessageIndex: typeof m.sourceMessageIndex === 'number' ? m.sourceMessageIndex : null,
+                feedback: m.feedback ?? null
+            });
             if (Array.isArray(m.blocks) && m.blocks.length > 0) {
                 t.renderRestoredBlocks(m.blocks);
             }
