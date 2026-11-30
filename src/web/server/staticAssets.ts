@@ -29,6 +29,7 @@ export const SKYBRIDGE_CLIENT_MODULE_FILES: readonly string[] = [
   'dom.js',
   'state.js',
   'validators.js',
+  'markdownParse.js',
   'markdown.js',
   'streamSmoother.js',
   'turnView.js',
