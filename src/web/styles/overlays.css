@@ -849,13 +849,17 @@
 
 /* Compact Chat Density */
 :root[data-density="compact"] .thread {
-  gap: 10px;
-  padding-top: 14px;
+  gap: 12px;
+  padding-top: 12px;
   padding-bottom: 18px;
 }
-:root[data-density="compact"] .msg-body {
-  font-size: 13.5px;
-  line-height: 1.52;
+:root[data-density="compact"] .assistant-prose {
+  font-size: 13.8px;
+  line-height: 1.56;
+}
+:root[data-density="compact"] .msg-action-icon-btn {
+  width: 26px;
+  height: 26px;
 }
 
 @media (max-width: 760px) {
