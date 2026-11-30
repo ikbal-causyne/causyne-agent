@@ -28,7 +28,7 @@ import {
   buildWorkspacePromptWithAttachments,
   workspaceMatchesSession
 } from './workspaceFiles.js';
-import { MUTATING_FILE_TOOLS } from './sessionTranscript.js';
+import { extractSessionDisplayMessages, MUTATING_FILE_TOOLS } from './sessionTranscript.js';
 import type { SessionActiveRun, SkybridgeContext } from './types.js';
 
 export async function handleChatRoutes(
@@ -135,7 +135,7 @@ export async function handleChatRoutes(
     if (boundSession && !workspaceMatchesSession(boundSession.workspace, workspaceRoot)) {
       boundSession = null;
     }
-    if (!boundSession && !ctx.hasCustomFactory) {
+    if (!boundSession) {
       boundSession = createSession(workspaceRoot, prompt.slice(0, 60), false);
     }
     if (boundSession && explicitPreset) {
@@ -285,6 +285,16 @@ export async function handleChatRoutes(
           }
         }
         const refreshed = boundSession ? getSession(boundSession.id) : null;
+        const displayList = refreshed ? extractSessionDisplayMessages(refreshed.messages) : [];
+        const lastAssistant = [...displayList].reverse().find((m) => m.role === 'assistant');
+        const indexFields = lastAssistant
+          ? {
+              ...(typeof lastAssistant.displayIndex === 'number' ? { displayIndex: lastAssistant.displayIndex } : {}),
+              ...(typeof lastAssistant.sourceMessageIndex === 'number'
+                ? { sourceMessageIndex: lastAssistant.sourceMessageIndex }
+                : {})
+            }
+          : {};
         if (run.userStopped) {
           run.status = 'stopped';
           ctx.pushRunFrame(run, JSON.stringify({
@@ -292,6 +302,7 @@ export async function handleChatRoutes(
             taskId,
             sessionId: boundSession?.id || null,
             title: refreshed?.title || boundSession?.title || null,
+            ...indexFields,
             userStopped: true
           }));
         } else {
@@ -300,7 +311,8 @@ export async function handleChatRoutes(
             type: 'done',
             taskId,
             sessionId: boundSession?.id || null,
-            title: refreshed?.title || boundSession?.title || null
+            title: refreshed?.title || boundSession?.title || null,
+            ...indexFields
           }));
         }
       } catch (err: unknown) {

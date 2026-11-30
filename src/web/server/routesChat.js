@@ -5,7 +5,7 @@ import { DAILY_LIMIT_SUPPORT_MESSAGE, EntitlementAccessError } from '../../licen
 import { getSessionPermissionPreset, normalizePermissionPreset, presetToAutonomyMode, setSessionPermissionPreset } from '../../permissionPresets.js';
 import { SAFE_MODEL_RE, SAFE_PROVIDER_RE, SAFE_SESSION_ID_RE, readJsonBody, sendJson } from './security.js';
 import { buildWorkspacePromptWithAttachments, workspaceMatchesSession } from './workspaceFiles.js';
-import { MUTATING_FILE_TOOLS } from './sessionTranscript.js';
+import { extractSessionDisplayMessages, MUTATING_FILE_TOOLS } from './sessionTranscript.js';
 export async function handleChatRoutes(req, res, parsedUrl, ctx) {
     const pathname = parsedUrl.pathname;
     const { workspaceRoot } = ctx;
@@ -102,7 +102,7 @@ export async function handleChatRoutes(req, res, parsedUrl, ctx) {
         if (boundSession && !workspaceMatchesSession(boundSession.workspace, workspaceRoot)) {
             boundSession = null;
         }
-        if (!boundSession && !ctx.hasCustomFactory) {
+        if (!boundSession) {
             boundSession = createSession(workspaceRoot, prompt.slice(0, 60), false);
         }
         if (boundSession && explicitPreset) {
@@ -235,6 +235,16 @@ export async function handleChatRoutes(req, res, parsedUrl, ctx) {
                     }
                 }
                 const refreshed = boundSession ? getSession(boundSession.id) : null;
+                const displayList = refreshed ? extractSessionDisplayMessages(refreshed.messages) : [];
+                const lastAssistant = [...displayList].reverse().find((m) => m.role === 'assistant');
+                const indexFields = lastAssistant
+                    ? {
+                        ...(typeof lastAssistant.displayIndex === 'number' ? { displayIndex: lastAssistant.displayIndex } : {}),
+                        ...(typeof lastAssistant.sourceMessageIndex === 'number'
+                            ? { sourceMessageIndex: lastAssistant.sourceMessageIndex }
+                            : {})
+                    }
+                    : {};
                 if (run.userStopped) {
                     run.status = 'stopped';
                     ctx.pushRunFrame(run, JSON.stringify({
@@ -242,6 +252,7 @@ export async function handleChatRoutes(req, res, parsedUrl, ctx) {
                         taskId,
                         sessionId: boundSession?.id || null,
                         title: refreshed?.title || boundSession?.title || null,
+                        ...indexFields,
                         userStopped: true
                     }));
                 }
@@ -251,7 +262,8 @@ export async function handleChatRoutes(req, res, parsedUrl, ctx) {
                         type: 'done',
                         taskId,
                         sessionId: boundSession?.id || null,
-                        title: refreshed?.title || boundSession?.title || null
+                        title: refreshed?.title || boundSession?.title || null,
+                        ...indexFields
                     }));
                 }
             }
