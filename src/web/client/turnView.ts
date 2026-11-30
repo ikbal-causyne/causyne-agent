@@ -1,4 +1,12 @@
-import { announceAlert, cloneCausyneMark, copyText, dom } from './dom.js';
+import {
+  announceAlert,
+  announceStatus,
+  cloneCausyneMark,
+  copyText,
+  createActionSvg,
+  dom,
+  type ActionIconName
+} from './dom.js';
 import {
   apiUrl,
   authHeaders,
@@ -18,8 +26,10 @@ import { createStreamSmoother } from './streamSmoother.js';
 import type {
   AssistantTurnHandle,
   DecisionRequestPayload,
+  FeedbackRating,
   RestoredBlock,
-  StreamEventPayload
+  StreamEventPayload,
+  TurnMessageMeta
 } from './types.js';
 
 export interface TurnViewCallbacks {
@@ -29,6 +39,8 @@ export interface TurnViewCallbacks {
   openBrowserArtifact(title: string, htmlOrSvg: string): void;
   openSettingsForUpgrade(): void;
   submitPrompt(promptText: string, attachList: string[]): Promise<void>;
+  forkConversation(sessionId: string, upToMessageIndex?: number | null): Promise<void>;
+  submitFeedback(sessionId: string, messageIndex: number, rating: FeedbackRating): Promise<FeedbackRating>;
 }
 
 let callbacks: TurnViewCallbacks = {
@@ -37,7 +49,9 @@ let callbacks: TurnViewCallbacks = {
   openBrowserUrl: () => {},
   openBrowserArtifact: () => {},
   openSettingsForUpgrade: () => {},
-  submitPrompt: async () => {}
+  submitPrompt: async () => {},
+  forkConversation: async () => {},
+  submitFeedback: async (_sid, _idx, r) => r
 };
 
 export function configureTurnViewCallbacks(cbs: TurnViewCallbacks): void {
@@ -184,6 +198,7 @@ export function createCollapsibleCard(
 
 let threadSpacerEl: HTMLDivElement | null = null;
 let lastLiveUserTurnEl: HTMLDivElement | null = null;
+let lastSpacerHeightPx = -1;
 
 function ensureThreadSpacer(): HTMLDivElement {
   if (!threadSpacerEl || !threadSpacerEl.isConnected) {
@@ -192,6 +207,7 @@ function ensureThreadSpacer(): HTMLDivElement {
     threadSpacerEl.className = 'thread-spacer';
     threadSpacerEl.setAttribute('aria-hidden', 'true');
     threadSpacerEl.style.height = '0px';
+    lastSpacerHeightPx = 0;
     dom.threadEl.appendChild(threadSpacerEl);
   } else if (dom.threadEl.lastElementChild !== threadSpacerEl) {
     dom.threadEl.appendChild(threadSpacerEl);
@@ -201,6 +217,7 @@ function ensureThreadSpacer(): HTMLDivElement {
 
 export function resetThreadSpacer(): void {
   lastLiveUserTurnEl = null;
+  lastSpacerHeightPx = 0;
   if (threadSpacerEl) threadSpacerEl.style.height = '0px';
 }
 
@@ -209,8 +226,48 @@ function updateThreadSpacer(): void {
   const userRect = lastLiveUserTurnEl.getBoundingClientRect();
   const spacerRect = threadSpacerEl.getBoundingClientRect();
   const contentBelowUser = Math.max(0, spacerRect.top - userRect.top);
-  const targetExtra = Math.max(0, dom.threadWrapEl.clientHeight - contentBelowUser - 36);
-  threadSpacerEl.style.height = `${Math.round(targetExtra)}px`;
+  const nextHeight = Math.round(Math.max(0, dom.threadWrapEl.clientHeight - contentBelowUser - 36));
+  if (Math.abs(nextHeight - lastSpacerHeightPx) >= 2) {
+    lastSpacerHeightPx = nextHeight;
+    threadSpacerEl.style.height = `${nextHeight}px`;
+  }
+}
+
+function createIconActionButton(opts: {
+  icon: ActionIconName;
+  label: string;
+  action: string;
+  active?: boolean;
+  activeKind?: 'positive' | 'negative';
+  disabled?: boolean;
+  onClick: () => void;
+}): HTMLButtonElement {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'msg-action-icon-btn';
+  if (opts.active) {
+    btn.classList.add('is-active');
+    if (opts.activeKind) btn.classList.add(`is-${opts.activeKind}`);
+  }
+  btn.dataset.iconAction = opts.action;
+  btn.setAttribute('aria-label', opts.label);
+  btn.setAttribute('title', opts.label);
+  if (opts.active !== undefined) {
+    btn.setAttribute('aria-pressed', opts.active ? 'true' : 'false');
+  }
+  if (opts.disabled) {
+    btn.disabled = true;
+  }
+  btn.appendChild(createActionSvg(opts.icon));
+  btn.addEventListener('click', opts.onClick);
+  return btn;
+}
+
+function syncLatestAssistantReveal(latestTurn: HTMLElement): void {
+  const turns = dom.threadEl.querySelectorAll<HTMLElement>('.turn.assistant');
+  for (const el of turns) {
+    el.dataset.actionsReveal = el === latestTurn ? 'always' : 'hover';
+  }
 }
 
 export function appendUserTurn(prompt: string, attachments: string[], animate = false): void {
@@ -235,19 +292,21 @@ export function appendUserTurn(prompt: string, attachments: string[], animate = 
 
   const uActs = document.createElement('div');
   uActs.className = 'user-actions';
-  const cp = document.createElement('button');
-  cp.type = 'button';
-  cp.className = 'msg-action-btn';
-  cp.textContent = 'Copy';
-  cp.addEventListener('click', () => copyText(prompt, cp));
-  const ed = document.createElement('button');
-  ed.type = 'button';
-  ed.className = 'msg-action-btn';
-  ed.textContent = 'Edit';
-  ed.addEventListener('click', () => {
-    dom.promptInput.value = prompt;
-    updateComposerMetrics();
-    dom.promptInput.focus();
+  const cp = createIconActionButton({
+    icon: 'copy',
+    label: 'Copy message',
+    action: 'copy',
+    onClick: () => copyText(prompt, cp)
+  });
+  const ed = createIconActionButton({
+    icon: 'edit',
+    label: 'Edit prompt',
+    action: 'edit',
+    onClick: () => {
+      dom.promptInput.value = prompt;
+      updateComposerMetrics();
+      dom.promptInput.focus();
+    }
   });
   uActs.appendChild(cp);
   uActs.appendChild(ed);
@@ -273,14 +332,20 @@ export function appendUserTurn(prompt: string, attachments: string[], animate = 
 
 export function createAssistantTurn(
   promptForRetry: string,
-  opts?: { restored?: boolean }
+  opts?: {
+    restored?: boolean;
+    sessionId?: string | null;
+    displayIndex?: number | null;
+    sourceMessageIndex?: number | null;
+    feedback?: FeedbackRating;
+  }
 ): AssistantTurnHandle {
   const isRestored = Boolean(opts?.restored);
   setStageMode(true);
   const turn = document.createElement('div');
   turn.className = `turn assistant${isRestored ? '' : ' turn-enter'}`;
   const row = document.createElement('div');
-  row.className = `assistant-row${isRestored ? '' : ' is-streaming'}`;
+  row.className = `assistant-row${isRestored ? '' : ' is-streaming is-awaiting'}`;
   row.appendChild(createBrandAvatar());
 
   const col = document.createElement('div');
@@ -303,14 +368,13 @@ export function createAssistantTurn(
   errorSlot.style.gap = '8px';
   const liveRow = document.createElement('div');
   liveRow.className = `turn-live-row${isRestored ? '' : ' is-active'}`;
-  const liveMark = document.createElement('span');
-  liveMark.className = 'turn-live-mark';
-  const liveSvg = cloneCausyneMark('');
-  if (liveSvg) liveMark.appendChild(liveSvg);
+  const liveDot = document.createElement('span');
+  liveDot.className = 'turn-live-dot';
+  liveDot.setAttribute('aria-hidden', 'true');
   const liveLabel = document.createElement('span');
   liveLabel.className = 'turn-live-label';
   liveLabel.textContent = 'Thinking...';
-  liveRow.appendChild(liveMark);
+  liveRow.appendChild(liveDot);
   liveRow.appendChild(liveLabel);
 
   const actionsRow = document.createElement('div');
@@ -332,10 +396,16 @@ export function createAssistantTurn(
   } else {
     dom.threadEl.appendChild(turn);
   }
+  syncLatestAssistantReveal(turn);
 
   let rawText = '';
   let reasoningText = '';
+  let finishedRendering = false;
   let interruptedShown = false;
+  let turnSessionId: string | null = opts?.sessionId ?? state.sessionId ?? null;
+  let turnDisplayIndex: number | null = typeof opts?.displayIndex === 'number' ? opts.displayIndex : null;
+  let turnSourceMessageIndex: number | null = typeof opts?.sourceMessageIndex === 'number' ? opts.sourceMessageIndex : null;
+  let currentFeedback: FeedbackRating = opts?.feedback ?? null;
   let reasonCard: CollapsibleCardHandle | null = null;
   let reasonBody: HTMLDivElement | null = null;
   let reasonStartedAt = 0;
@@ -359,11 +429,17 @@ export function createAssistantTurn(
     path: string;
   }>();
 
+  if (currentFeedback) {
+    turn.dataset.hasFeedback = 'true';
+  }
+
+  function markOutputArrived(): void {
+    row.classList.remove('is-awaiting');
+  }
+
   function renderText(textToRender: string, isStreaming: boolean): void {
+    if (textToRender) markOutputArrived();
     renderMarkdownInto(prose, textToRender, isStreaming);
-    if (isStreaming && prose.lastElementChild) {
-      prose.lastElementChild.classList.add('stream-fade');
-    }
     updateThreadSpacer();
     scrollToBottom(false);
   }
@@ -380,6 +456,7 @@ export function createAssistantTurn(
       const sec = Math.max(1, Math.round((Date.now() - reasonStartedAt) / 1000));
       reasonCard.labelEl.textContent = `Thinking · ${sec}s`;
     }
+    updateThreadSpacer();
     scrollToBottom(false);
   });
 
@@ -467,11 +544,130 @@ export function createAssistantTurn(
     return { card, statusEl: st, dotEl: sDot };
   }
 
+  function renderActionsRow(): void {
+    if (!rawText.trim()) return;
+    actionsRow.textContent = '';
+    actionsRow.style.display = 'flex';
+    const effectiveSessionId = turnSessionId || state.sessionId || null;
+    const effectiveFeedbackIdx = turnSourceMessageIndex !== null ? turnSourceMessageIndex : turnDisplayIndex;
+
+    const copyBtn = createIconActionButton({
+      icon: 'copy',
+      label: 'Copy response',
+      action: 'copy',
+      onClick: () => copyText(rawText, copyBtn)
+    });
+
+    const likeBtn = createIconActionButton({
+      icon: currentFeedback === 'up' ? 'thumbsUpFilled' : 'thumbsUp',
+      label: currentFeedback === 'up' ? 'Remove positive feedback' : 'Helpful response',
+      action: 'like',
+      active: currentFeedback === 'up',
+      activeKind: 'positive',
+      onClick: () => {
+        const next: FeedbackRating = currentFeedback === 'up' ? null : 'up';
+        currentFeedback = next;
+        if (next) turn.dataset.hasFeedback = 'true';
+        else delete turn.dataset.hasFeedback;
+        renderActionsRow();
+        announceStatus(next === 'up' ? 'Marked response helpful.' : 'Cleared feedback.');
+        if (effectiveSessionId && effectiveFeedbackIdx !== null) {
+          void callbacks.submitFeedback(effectiveSessionId, effectiveFeedbackIdx, next).then((saved) => {
+            if (saved !== currentFeedback) {
+              currentFeedback = saved;
+              if (saved) turn.dataset.hasFeedback = 'true';
+              else delete turn.dataset.hasFeedback;
+              renderActionsRow();
+            }
+          });
+        }
+      }
+    });
+
+    const dislikeBtn = createIconActionButton({
+      icon: currentFeedback === 'down' ? 'thumbsDownFilled' : 'thumbsDown',
+      label: currentFeedback === 'down' ? 'Remove negative feedback' : 'Not helpful',
+      action: 'dislike',
+      active: currentFeedback === 'down',
+      activeKind: 'negative',
+      onClick: () => {
+        const next: FeedbackRating = currentFeedback === 'down' ? null : 'down';
+        currentFeedback = next;
+        if (next) turn.dataset.hasFeedback = 'true';
+        else delete turn.dataset.hasFeedback;
+        renderActionsRow();
+        announceStatus(next === 'down' ? 'Marked response not helpful.' : 'Cleared feedback.');
+        if (effectiveSessionId && effectiveFeedbackIdx !== null) {
+          void callbacks.submitFeedback(effectiveSessionId, effectiveFeedbackIdx, next).then((saved) => {
+            if (saved !== currentFeedback) {
+              currentFeedback = saved;
+              if (saved) turn.dataset.hasFeedback = 'true';
+              else delete turn.dataset.hasFeedback;
+              renderActionsRow();
+            }
+          });
+        }
+      }
+    });
+
+    const forkBtn = createIconActionButton({
+      icon: 'fork',
+      label: effectiveSessionId ? 'Fork conversation from here' : 'Fork available after session saves',
+      action: 'fork',
+      disabled: !effectiveSessionId,
+      onClick: () => {
+        if (!effectiveSessionId) return;
+        forkBtn.disabled = true;
+        forkBtn.setAttribute('aria-busy', 'true');
+        void callbacks.forkConversation(effectiveSessionId, turnSourceMessageIndex).finally(() => {
+          forkBtn.disabled = false;
+          forkBtn.removeAttribute('aria-busy');
+        });
+      }
+    });
+
+    actionsRow.appendChild(copyBtn);
+    actionsRow.appendChild(likeBtn);
+    actionsRow.appendChild(dislikeBtn);
+    actionsRow.appendChild(forkBtn);
+
+    if (promptForRetry) {
+      const retryBtn = createIconActionButton({
+        icon: 'retry',
+        label: 'Regenerate response',
+        action: 'retry',
+        onClick: () => { void callbacks.submitPrompt(promptForRetry, []); }
+      });
+      actionsRow.appendChild(retryBtn);
+    }
+
+    const canvasBtn = createIconActionButton({
+      icon: 'canvas',
+      label: 'Open in Canvas',
+      action: 'canvas',
+      onClick: () => callbacks.openInCanvas('response.idoc.md', rawText, true)
+    });
+    actionsRow.appendChild(canvasBtn);
+  }
+
   return {
     setActivity(active: boolean, label: string): void {
       if (isRestored) return;
       liveRow.classList.toggle('is-active', Boolean(active));
       if (label) liveLabel.textContent = label;
+    },
+    setMessageMeta(meta: TurnMessageMeta): void {
+      if (meta.sessionId !== undefined && meta.sessionId !== null) turnSessionId = meta.sessionId;
+      if (meta.displayIndex !== undefined && meta.displayIndex !== null) turnDisplayIndex = meta.displayIndex;
+      if (meta.sourceMessageIndex !== undefined && meta.sourceMessageIndex !== null) {
+        turnSourceMessageIndex = meta.sourceMessageIndex;
+      }
+      if (meta.feedback !== undefined) {
+        currentFeedback = meta.feedback;
+        if (meta.feedback) turn.dataset.hasFeedback = 'true';
+        else delete turn.dataset.hasFeedback;
+      }
+      if (finishedRendering) renderActionsRow();
     },
     appendText(delta: string): void {
       collapseThinkingOnProse();
@@ -484,6 +680,7 @@ export function createAssistantTurn(
       proseSmoother.setFull(full, Boolean(streaming));
     },
     updateReasoning(ev: StreamEventPayload): void {
+      markOutputArrived();
       if (!reasonCard) {
         reasonStartedAt = Date.now();
         const openInit = Boolean(ev.streaming && !isRestored);
@@ -515,6 +712,7 @@ export function createAssistantTurn(
         reasonCard.setActive(false);
         reasonCard.dot.className = 'status-dot done';
       }
+      updateThreadSpacer();
       scrollToBottom(false);
     },
     renderRestoredBlocks(blocks: RestoredBlock[]): void {
@@ -595,6 +793,7 @@ export function createAssistantTurn(
       scrollToBottom(false);
     },
     addStepStart(ev: StreamEventPayload): void {
+      markOutputArrived();
       ensureTimeline();
       stepCount += 1;
       runningSteps += 1;
@@ -606,6 +805,7 @@ export function createAssistantTurn(
       toolCards.set(key, { card: built.card, status: built.statusEl, dot: built.dotEl, startedAt: Date.now() });
       refreshTimelineHeader(false);
       setLiveness(true, (ev.tool || 'Running') + (targetStr ? ` · ${targetStr}` : ''));
+      updateThreadSpacer();
       scrollToBottom(false);
     },
     addStepEnd(ev: StreamEventPayload, failed: boolean): void {
@@ -940,7 +1140,9 @@ export function createAssistantTurn(
       scrollToBottom(false);
     },
     finish(): void {
+      finishedRendering = true;
       row.classList.remove('is-streaming');
+      row.classList.remove('is-awaiting');
       liveRow.classList.remove('is-active');
       reasonSmoother.flush();
       if (prose.style.display !== 'none') proseSmoother.flush();
@@ -953,29 +1155,8 @@ export function createAssistantTurn(
       syncLoopbackButtons();
       refreshTimelineHeader(true);
       if (timelineCard && stepCount > 0 && !timelineCard.wasUserToggled()) timelineCard.setOpen(false, false);
-      if (!rawText.trim()) return;
-      actionsRow.textContent = '';
-      actionsRow.style.display = 'flex';
-      const copyBtn = document.createElement('button');
-      copyBtn.type = 'button';
-      copyBtn.className = 'msg-action-btn';
-      copyBtn.textContent = 'Copy';
-      copyBtn.addEventListener('click', () => copyText(rawText, copyBtn));
-      const canvasBtn = document.createElement('button');
-      canvasBtn.type = 'button';
-      canvasBtn.className = 'msg-action-btn';
-      canvasBtn.textContent = 'Open in Canvas';
-      canvasBtn.addEventListener('click', () => callbacks.openInCanvas('response.idoc.md', rawText, true));
-      actionsRow.appendChild(copyBtn);
-      actionsRow.appendChild(canvasBtn);
-      if (promptForRetry) {
-        const retryBtn = document.createElement('button');
-        retryBtn.type = 'button';
-        retryBtn.className = 'msg-action-btn';
-        retryBtn.textContent = 'Regenerate';
-        retryBtn.addEventListener('click', () => { void callbacks.submitPrompt(promptForRetry, []); });
-        actionsRow.appendChild(retryBtn);
-      }
+      renderActionsRow();
+      updateThreadSpacer();
     }
   };
 }
