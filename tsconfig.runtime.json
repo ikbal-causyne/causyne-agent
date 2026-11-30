@@ -392,6 +392,7 @@
     "src/web/server/security.ts",
     "src/web/server/staticAssets.ts",
     "src/web/server/workspaceFiles.ts",
+    "src/web/server/messageFeedback.ts",
     "src/web/server/sessionTranscript.ts",
     "src/web/server/activeRuns.ts",
     "src/web/server/routesCore.ts",
