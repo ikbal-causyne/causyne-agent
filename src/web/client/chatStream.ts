@@ -85,6 +85,7 @@ export async function consumeNdjsonStream(
           state.sessionWorkspaces.delete('__draft__');
         }
         state.sessionId = ev.sessionId;
+        assistant.setMessageMeta({ sessionId: ev.sessionId });
         syncDiffControlsUi();
         void loadSessions();
       } else if (ev.type === 'agent_reasoning' || ev.type === 'reasoning_chunk') {
@@ -160,9 +161,19 @@ export async function consumeNdjsonStream(
         }
       } else if (ev.type === 'stopped') {
         receivedTerminal = true;
+        assistant.setMessageMeta({
+          ...(ev.sessionId ? { sessionId: ev.sessionId } : {}),
+          ...(typeof ev.displayIndex === 'number' ? { displayIndex: ev.displayIndex } : {}),
+          ...(typeof ev.sourceMessageIndex === 'number' ? { sourceMessageIndex: ev.sourceMessageIndex } : {})
+        });
         assistant.addInterrupted('You stopped Causyne\u2019s response.', promptForRetry);
       } else if (ev.type === 'done') {
         receivedTerminal = true;
+        assistant.setMessageMeta({
+          ...(ev.sessionId ? { sessionId: ev.sessionId } : {}),
+          ...(typeof ev.displayIndex === 'number' ? { displayIndex: ev.displayIndex } : {}),
+          ...(typeof ev.sourceMessageIndex === 'number' ? { sourceMessageIndex: ev.sourceMessageIndex } : {})
+        });
       } else if (ev.type === 'error') {
         receivedTerminal = true;
         assistant.addError(ev.message || 'Task error.', promptForRetry, ev.code || '');

@@ -83,6 +83,7 @@ export async function consumeNdjsonStream(res, assistant, runSeq, promptForRetry
                     state.sessionWorkspaces.delete('__draft__');
                 }
                 state.sessionId = ev.sessionId;
+                assistant.setMessageMeta({ sessionId: ev.sessionId });
                 syncDiffControlsUi();
                 void loadSessions();
             }
@@ -177,10 +178,20 @@ export async function consumeNdjsonStream(res, assistant, runSeq, promptForRetry
             }
             else if (ev.type === 'stopped') {
                 receivedTerminal = true;
+                assistant.setMessageMeta({
+                    ...(ev.sessionId ? { sessionId: ev.sessionId } : {}),
+                    ...(typeof ev.displayIndex === 'number' ? { displayIndex: ev.displayIndex } : {}),
+                    ...(typeof ev.sourceMessageIndex === 'number' ? { sourceMessageIndex: ev.sourceMessageIndex } : {})
+                });
                 assistant.addInterrupted('You stopped Causyne\u2019s response.', promptForRetry);
             }
             else if (ev.type === 'done') {
                 receivedTerminal = true;
+                assistant.setMessageMeta({
+                    ...(ev.sessionId ? { sessionId: ev.sessionId } : {}),
+                    ...(typeof ev.displayIndex === 'number' ? { displayIndex: ev.displayIndex } : {}),
+                    ...(typeof ev.sourceMessageIndex === 'number' ? { sourceMessageIndex: ev.sourceMessageIndex } : {})
+                });
             }
             else if (ev.type === 'error') {
                 receivedTerminal = true;
