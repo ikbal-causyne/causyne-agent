@@ -1,12 +1,47 @@
 // Sanitizer for cross-agent prompt wrappers and verbose tool dumps.
 // Authorship: Strict TypeScript (Causyne Agent).
 
+function toAsciiLower(source: string): string {
+  let out = '';
+  let last = 0;
+  for (let i = 0; i < source.length; i += 1) {
+    const code = source.charCodeAt(i);
+    if (code >= 65 && code <= 90) {
+      out += source.slice(last, i) + String.fromCharCode(code + 32);
+      last = i + 1;
+    }
+  }
+  return last === 0 ? source : out + source.slice(last);
+}
+
+function removeLiteralCaseInsensitive(source: string, token: string): string {
+  const lowerToken = toAsciiLower(token);
+  const tokenLen = lowerToken.length;
+  let current = source;
+  for (let pass = 0; pass < 32; pass += 1) {
+    const lower = toAsciiLower(current);
+    let idx = lower.indexOf(lowerToken);
+    if (idx === -1) break;
+    let out = '';
+    let cursor = 0;
+    while (idx !== -1) {
+      out += current.slice(cursor, idx);
+      cursor = idx + tokenLen;
+      idx = lower.indexOf(lowerToken, cursor);
+    }
+    out += current.slice(cursor);
+    current = out;
+  }
+  return current;
+}
+
 /** Strip bulky system wrapper tags and metadata blocks from user prompt. */
 export function cleanUserText(text: unknown): string {
   if (!text) return '';
   let str = String(text);
 
-  str = str.replace(/<\/?USER_REQUEST>/gi, '');
+  str = removeLiteralCaseInsensitive(str, '<USER_REQUEST>');
+  str = removeLiteralCaseInsensitive(str, '</USER_REQUEST>');
   if (/<ADDITIONAL_METADATA>/i.test(str)) {
     str = str.split(/<ADDITIONAL_METADATA>/i)[0] || '';
   }
