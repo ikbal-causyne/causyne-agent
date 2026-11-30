@@ -134,6 +134,8 @@ export interface LiveBrowserFramePayload {
   error?: string;
 }
 
+export type FeedbackRating = 'up' | 'down' | null;
+
 export interface RestoredStep {
   tool?: string;
   target?: string;
@@ -145,6 +147,17 @@ export interface RestoredBlock {
   kind: 'reasoning' | 'steps' | 'text';
   content?: string;
   steps?: RestoredStep[];
+}
+
+export interface RestoredMessage {
+  role: 'user' | 'assistant';
+  content?: string;
+  reasoning?: string;
+  steps?: RestoredStep[];
+  blocks?: RestoredBlock[];
+  displayIndex?: number;
+  sourceMessageIndex?: number;
+  feedback?: 'up' | 'down';
 }
 
 export interface DecisionOption {
@@ -173,6 +186,8 @@ export interface StreamEventPayload {
   content?: string;
   streaming?: boolean;
   elapsedMs?: number;
+  displayIndex?: number;
+  sourceMessageIndex?: number;
   plan?: PlanItemPayload[];
   explanation?: string;
   message?: string;
@@ -200,8 +215,16 @@ export interface StreamEventPayload {
   detail?: string;
 }
 
+export interface TurnMessageMeta {
+  sessionId?: string | null;
+  displayIndex?: number | null;
+  sourceMessageIndex?: number | null;
+  feedback?: FeedbackRating;
+}
+
 export interface AssistantTurnHandle {
   setActivity(active: boolean, label: string): void;
+  setMessageMeta(meta: TurnMessageMeta): void;
   appendText(delta: string): void;
   setText(full: string, streaming: boolean): void;
   updateReasoning(ev: StreamEventPayload): void;
