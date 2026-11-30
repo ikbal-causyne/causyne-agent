@@ -319,8 +319,72 @@
   font-size: 13px;
 }
 
-.msg-actions { display: flex; align-items: center; gap: 4px; opacity: 0.7; transition: opacity 0.14s; }
-.assistant-row:hover .msg-actions { opacity: 1; }
+.msg-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 32px;
+  margin-left: -6px;
+  transition: opacity 0.12s ease;
+}
+.msg-action-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease, transform 0.08s ease;
+}
+.msg-action-icon-btn svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+.msg-action-icon-btn:hover:not(:disabled) {
+  background: var(--surface-2);
+  color: var(--text);
+}
+.msg-action-icon-btn:active:not(:disabled) {
+  transform: scale(0.94);
+}
+.msg-action-icon-btn:disabled {
+  opacity: 0.36;
+  cursor: default;
+}
+.msg-action-icon-btn.is-copied {
+  color: var(--ok);
+}
+.msg-action-icon-btn.is-active.is-positive {
+  color: var(--lime);
+  background: var(--lime-soft);
+}
+.msg-action-icon-btn.is-active.is-negative {
+  color: var(--err);
+  background: rgba(229, 115, 115, 0.12);
+}
+@media (hover: hover) {
+  .turn.assistant[data-actions-reveal="hover"]:not([data-has-feedback="true"]) .msg-actions {
+    opacity: 0;
+  }
+  .turn.assistant[data-actions-reveal="hover"]:hover .msg-actions,
+  .turn.assistant[data-actions-reveal="hover"]:focus-within .msg-actions,
+  .turn.user:hover .user-actions,
+  .turn.user:focus-within .user-actions {
+    opacity: 1;
+  }
+}
+@media (hover: none) {
+  .user-actions,
+  .turn.assistant .msg-actions {
+    opacity: 1;
+  }
+}
 .msg-action-btn {
   border: none;
   background: transparent;
@@ -330,16 +394,6 @@
   border-radius: 6px;
 }
 .msg-action-btn:hover { background: var(--surface-2); color: var(--text); }
-.streaming-cursor {
-  display: inline-block;
-  width: 7px;
-  height: 7px;
-  margin-left: 5px;
-  vertical-align: 1px;
-  background: var(--text-2);
-  border-radius: 50%;
-  animation: dframe-clay-breathe 1.8s ease-in-out infinite;
-}
 
 /* Scroll-to-Bottom Button (anchored cleanly above composer, never overlaps prose) */
 .scroll-bottom-btn {
@@ -368,13 +422,11 @@
 
 @media (prefers-reduced-motion: reduce) {
   .thread.chat-fade-in, .turn.turn-enter, .tool-card, .plan-card, .stream-fade,
-  .streaming-cursor, .status-dot.running, .status-dot.thinking,
-  .assistant-row.is-streaming .assistant-avatar .causyne-rotor,
+  .stream-word-in, .turn-live-dot, .status-dot.running, .status-dot.thinking,
+  .assistant-row.is-awaiting .assistant-avatar,
   .liveness-pill.active .liveness-mark .causyne-rotor,
-  .app.is-processing #causyne-mark-svg .causyne-rotor,
-  .turn-live-row.is-active .turn-live-mark .causyne-rotor,
   .causyne-blade, .turn-live-label, .collapsible-card.is-active .collapsible-label {
     animation: none !important;
   }
-  .collapsible-body, .collapsible-chevron, .scroll-bottom-btn { transition: none !important; }
+  .collapsible-body, .collapsible-chevron, .scroll-bottom-btn, .msg-action-icon-btn { transition: none !important; }
 }
