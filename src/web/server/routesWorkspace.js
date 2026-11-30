@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { atomicWriteFileSync } from '../../infra/atomicWriter.js';
-import { createSession, deleteSession, getSession, listSessions, renameSession } from '../../sessionJournal.js';
+import { createSession, deleteSession, forkSession, getSession, listSessions, renameSession } from '../../sessionJournal.js';
 import { collectWorkingTreeDiff } from '../../diffReview.js';
 import { auditLog } from '../../auditLog.js';
 import { redactProviderSecrets } from '../../providers/byokHttp.js';
@@ -16,7 +16,8 @@ import { backgroundTaskManager } from '../../backgroundTasks.js';
 import { causyneBrowser } from '../../browser/causyneBrowser.js';
 import { SAFE_SESSION_ID_RE, readJsonBody, sendJson } from './security.js';
 import { MAX_FILE_READ_BYTES, MAX_FILE_WRITE_BYTES, buildSynthesizedWriteHunk, formatByteSize, listWorkspaceEntries, packLocalHtmlPreview, readLastGitCommitDiffForFile, resolveWorkspaceRelativePath, workspaceMatchesSession } from './workspaceFiles.js';
-import { extractSessionDisplayMessages, extractSessionFileEvidence, extractSessionTouchedFiles, parseSessionIdRoute, parseSessionStreamRoute } from './sessionTranscript.js';
+import { deleteSessionFeedback, getSessionFeedback, setMessageFeedback } from './messageFeedback.js';
+import { extractSessionDisplayMessages, extractSessionFileEvidence, extractSessionTouchedFiles, parseSessionIdRoute, parseSessionStreamRoute, parseSessionSubRoute } from './sessionTranscript.js';
 export async function handleWorkspaceRoutes(req, res, parsedUrl, ctx) {
     const pathname = parsedUrl.pathname;
     const { workspaceRoot } = ctx;
@@ -71,6 +72,100 @@ export async function handleWorkspaceRoutes(req, res, parsedUrl, ctx) {
         });
         return true;
     }
+    const forkSessionId = parseSessionSubRoute(pathname, 'fork');
+    if (req.method === 'POST' && forkSessionId) {
+        const existing = getSession(forkSessionId);
+        if (!existing || !workspaceMatchesSession(existing.workspace, workspaceRoot)) {
+            sendJson(res, 404, { error: 'Session not found in this workspace.' });
+            return true;
+        }
+        const body = await readJsonBody(req);
+        let upToMessageIndex;
+        if (body.upToMessageIndex !== undefined && body.upToMessageIndex !== null) {
+            if (typeof body.upToMessageIndex !== 'number' || !Number.isInteger(body.upToMessageIndex) || body.upToMessageIndex < 0) {
+                sendJson(res, 400, { error: 'upToMessageIndex must be a non-negative integer.' });
+                return true;
+            }
+            if (existing.messages.length > 0) {
+                upToMessageIndex = Math.min(body.upToMessageIndex, existing.messages.length - 1);
+            }
+        }
+        const rawTitle = typeof body.title === 'string' ? body.title.trim().slice(0, 80) : '';
+        const forked = forkSession(existing.id, {
+            workspace: workspaceRoot,
+            makeActive: false,
+            ...(rawTitle ? { title: rawTitle } : {}),
+            ...(upToMessageIndex !== undefined ? { upToMessageIndex } : {})
+        });
+        if (!forked) {
+            sendJson(res, 500, { error: 'Could not fork session.' });
+            return true;
+        }
+        auditLog.log({
+            event: 'skybridge_session_fork',
+            sessionId: forked.id,
+            sourceSessionId: existing.id,
+            messageCount: forked.messages.length
+        });
+        sendJson(res, 201, {
+            ok: true,
+            forkedFrom: existing.id,
+            session: {
+                id: forked.id,
+                title: forked.title,
+                createdAt: forked.createdAt,
+                updatedAt: forked.updatedAt,
+                messageCount: forked.messages.length,
+                messages: extractSessionDisplayMessages(forked.messages),
+                touchedFiles: extractSessionTouchedFiles(forked.messages, workspaceRoot)
+            }
+        });
+        return true;
+    }
+    const feedbackSessionId = parseSessionSubRoute(pathname, 'feedback');
+    if (req.method === 'POST' && feedbackSessionId) {
+        const existing = getSession(feedbackSessionId);
+        if (!existing || !workspaceMatchesSession(existing.workspace, workspaceRoot)) {
+            sendJson(res, 404, { error: 'Session not found in this workspace.' });
+            return true;
+        }
+        const body = await readJsonBody(req);
+        const messageIndex = body.messageIndex;
+        if (typeof messageIndex !== 'number' || !Number.isInteger(messageIndex) || messageIndex < 0 || messageIndex > 10000) {
+            sendJson(res, 400, { error: 'messageIndex must be a non-negative integer.' });
+            return true;
+        }
+        if (existing.messages.length > 0 && messageIndex >= existing.messages.length) {
+            sendJson(res, 400, { error: 'messageIndex is out of range for this session.' });
+            return true;
+        }
+        let nextRating;
+        if (body.rating === 'up' || body.rating === 'down') {
+            nextRating = body.rating;
+        }
+        else if (body.rating === null || body.rating === '') {
+            nextRating = null;
+        }
+        else {
+            sendJson(res, 400, { error: 'rating must be "up", "down", or null.' });
+            return true;
+        }
+        const feedback = setMessageFeedback(existing.id, messageIndex, nextRating);
+        auditLog.log({
+            event: 'skybridge_message_feedback',
+            sessionId: existing.id,
+            messageIndex,
+            rating: nextRating ?? 'cleared'
+        });
+        sendJson(res, 200, {
+            ok: true,
+            sessionId: existing.id,
+            messageIndex,
+            rating: nextRating,
+            feedback
+        });
+        return true;
+    }
     const sessionIdParam = parseSessionIdRoute(pathname);
     if (sessionIdParam) {
         const existing = getSession(sessionIdParam);
@@ -84,6 +179,12 @@ export async function handleWorkspaceRoutes(req, res, parsedUrl, ctx) {
             const touchedFiles = [...new Set([...persistedTouched, ...liveTouched])].sort();
             const activeRun = ctx.activeRuns.get(existing.id);
             const isRunning = Boolean(activeRun && (activeRun.status === 'running' || activeRun.status === 'awaiting_client'));
+            const feedbackMap = getSessionFeedback(existing.id);
+            const messages = extractSessionDisplayMessages(existing.messages).map((msg) => {
+                const keyIndex = typeof msg.sourceMessageIndex === 'number' ? msg.sourceMessageIndex : msg.displayIndex;
+                const rating = keyIndex !== undefined ? feedbackMap[keyIndex] : undefined;
+                return rating ? { ...msg, feedback: rating } : msg;
+            });
             sendJson(res, 200, {
                 ok: true,
                 session: {
@@ -92,7 +193,7 @@ export async function handleWorkspaceRoutes(req, res, parsedUrl, ctx) {
                     createdAt: existing.createdAt,
                     updatedAt: existing.updatedAt,
                     messageCount: existing.messages.length,
-                    messages: extractSessionDisplayMessages(existing.messages),
+                    messages,
                     touchedFiles,
                     running: isRunning,
                     awaitingClient: Boolean(activeRun && activeRun.status === 'awaiting_client'),
@@ -123,6 +224,8 @@ export async function handleWorkspaceRoutes(req, res, parsedUrl, ctx) {
         }
         if (req.method === 'DELETE') {
             const removed = deleteSession(existing.id);
+            if (removed)
+                deleteSessionFeedback(existing.id);
             sendJson(res, removed ? 200 : 404, { ok: removed, id: existing.id });
             return true;
         }
