@@ -435,7 +435,10 @@ export function extractSessionDisplayMessages(messages) {
         toolOutputsById.set(id, { output: summary, failed });
     }
     const out = [];
-    for (const msg of messages) {
+    for (let rawIndex = 0; rawIndex < messages.length; rawIndex += 1) {
+        const msg = messages[rawIndex];
+        if (!msg)
+            continue;
         if (msg.role !== 'user' && msg.role !== 'assistant')
             continue;
         const rec = msg;
@@ -456,7 +459,12 @@ export function extractSessionDisplayMessages(messages) {
         if (msg.role === 'user') {
             if (!trimmed)
                 continue;
-            out.push({ role: 'user', content: trimmed });
+            out.push({
+                role: 'user',
+                content: trimmed,
+                displayIndex: out.length,
+                sourceMessageIndex: rawIndex
+            });
             continue;
         }
         const steps = [];
@@ -533,6 +541,7 @@ export function extractSessionDisplayMessages(messages) {
                 }
             }
             prev.blocks = prevBlocks;
+            prev.sourceMessageIndex = rawIndex;
             if (steps.length > 0)
                 prev.steps = [...(prev.steps || []), ...steps];
             if (reasoning)
@@ -544,6 +553,8 @@ export function extractSessionDisplayMessages(messages) {
         out.push({
             role: 'assistant',
             content: trimmed,
+            displayIndex: out.length,
+            sourceMessageIndex: rawIndex,
             ...(reasoning ? { reasoning } : {}),
             ...(steps.length > 0 ? { steps } : {}),
             blocks: msgBlocks
@@ -567,9 +578,9 @@ export function parseSessionIdRoute(pathname) {
     }
     return SAFE_SESSION_ID_RE.test(decoded) ? decoded : null;
 }
-export function parseSessionStreamRoute(pathname) {
+export function parseSessionSubRoute(pathname, action) {
     const prefix = '/api/sessions/';
-    const suffix = '/stream';
+    const suffix = `/${action}`;
     if (!pathname.startsWith(prefix) || !pathname.endsWith(suffix))
         return null;
     const raw = pathname.slice(prefix.length, pathname.length - suffix.length);
@@ -583,4 +594,7 @@ export function parseSessionStreamRoute(pathname) {
         return null;
     }
     return SAFE_SESSION_ID_RE.test(decoded) ? decoded : null;
+}
+export function parseSessionStreamRoute(pathname) {
+    return parseSessionSubRoute(pathname, 'stream');
 }

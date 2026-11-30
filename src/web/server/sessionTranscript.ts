@@ -433,7 +433,9 @@ export function extractSessionDisplayMessages(
   }
 
   const out: SessionDisplayMessage[] = [];
-  for (const msg of messages) {
+  for (let rawIndex = 0; rawIndex < messages.length; rawIndex += 1) {
+    const msg = messages[rawIndex];
+    if (!msg) continue;
     if (msg.role !== 'user' && msg.role !== 'assistant') continue;
     const rec = msg as Record<string, unknown>;
     let text = '';
@@ -451,7 +453,12 @@ export function extractSessionDisplayMessages(
     const trimmed = text.trim();
     if (msg.role === 'user') {
       if (!trimmed) continue;
-      out.push({ role: 'user', content: trimmed });
+      out.push({
+        role: 'user',
+        content: trimmed,
+        displayIndex: out.length,
+        sourceMessageIndex: rawIndex
+      });
       continue;
     }
 
@@ -520,6 +527,7 @@ export function extractSessionDisplayMessages(
         }
       }
       prev.blocks = prevBlocks;
+      prev.sourceMessageIndex = rawIndex;
       if (steps.length > 0) prev.steps = [...(prev.steps || []), ...steps];
       if (reasoning) prev.reasoning = prev.reasoning ? `${prev.reasoning}\n\n${reasoning}`.slice(0, 8000) : reasoning;
       if (trimmed) prev.content = prev.content ? `${prev.content}\n\n${trimmed}` : trimmed;
@@ -528,6 +536,8 @@ export function extractSessionDisplayMessages(
     out.push({
       role: 'assistant',
       content: trimmed,
+      displayIndex: out.length,
+      sourceMessageIndex: rawIndex,
       ...(reasoning ? { reasoning } : {}),
       ...(steps.length > 0 ? { steps } : {}),
       blocks: msgBlocks
@@ -550,9 +560,9 @@ export function parseSessionIdRoute(pathname: string): string | null {
   return SAFE_SESSION_ID_RE.test(decoded) ? decoded : null;
 }
 
-export function parseSessionStreamRoute(pathname: string): string | null {
+export function parseSessionSubRoute(pathname: string, action: 'stream' | 'fork' | 'feedback'): string | null {
   const prefix = '/api/sessions/';
-  const suffix = '/stream';
+  const suffix = `/${action}`;
   if (!pathname.startsWith(prefix) || !pathname.endsWith(suffix)) return null;
   const raw = pathname.slice(prefix.length, pathname.length - suffix.length);
   if (!raw || raw.includes('/')) return null;
@@ -563,4 +573,8 @@ export function parseSessionStreamRoute(pathname: string): string | null {
     return null;
   }
   return SAFE_SESSION_ID_RE.test(decoded) ? decoded : null;
+}
+
+export function parseSessionStreamRoute(pathname: string): string | null {
+  return parseSessionSubRoute(pathname, 'stream');
 }
