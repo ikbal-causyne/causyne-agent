@@ -1,6 +1,6 @@
 {
   "name": "@causyne/agent",
-  "version": "1.20.128",
+  "version": "1.20.129",
   "description": "Agentic AI for software, tools, and computer workflows",
   "main": "bin/causyne.js",
   "type": "module",
