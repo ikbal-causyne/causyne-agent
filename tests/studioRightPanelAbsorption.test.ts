@@ -15,6 +15,9 @@ import {
   pickDistinctSecondaryTab
 } from '../src/web/client/studioLayout.js';
 import { classifyFileKind, isKnownUnpreviewableBinary, languageLabelForPath } from '../src/web/client/fileIcons.js';
+import { buildSharedBrowserAwarenessPrompt } from '../src/agentLoop.js';
+import { selfRepairToolCall } from '../src/tools/toolSelfRepair.js';
+import { CAUSYNE_BROWSER_MCP_TOOLS } from '../src/web/skybridgeBrowserMcp.js';
 
 describe('Causyne Studio Right Panel — Multi-Tab Dock, Workspace Files, Preview & Browser', () => {
   test('Skybridge exposes workspace tree, recursive search, binary detection, raw streaming, stat, and Causyne Start Deck without innerHTML', async () => {
@@ -159,5 +162,101 @@ describe('Causyne Studio Right Panel — Multi-Tab Dock, Workspace Files, Previe
     assert.equal(isKnownUnpreviewableBinary('archive.zip'), true);
     assert.equal(isKnownUnpreviewableBinary('icon.svg'), false);
     assert.equal(languageLabelForPath('src/app.tsx'), 'TSX');
+  });
+
+  test('Shared human+agent browser wires fleet-wide tool routing, live awareness prompt, and MCP batch/tools cleanly', async () => {
+    // 1. Non-ACP direct providers receive accurate browser_act instructions (never nonexistent MCP-only tool names)
+    const liveCtx = {
+      active: true,
+      visible: false,
+      engine: 'chromium' as const,
+      activeTabId: 'tab-1',
+      url: 'http://localhost:3000/dashboard',
+      title: 'Dashboard',
+      viewport: { width: 1280, height: 800 },
+      tabs: [{ tabId: 'tab-1', url: 'http://localhost:3000/dashboard', title: 'Dashboard', active: true }],
+      lastHumanAction: 'User clicked (420, 180) on http://localhost:3000/dashboard',
+      recentErrors: ['[console.error] TypeError: null ref'],
+      networkErrorCount: 2,
+      pageTextExcerpt: 'Revenue Overview Q4',
+      refsCount: 14
+    };
+    const directPrompt = buildSharedBrowserAwarenessPrompt(liveCtx, false);
+    assert.match(directPrompt, /browser_act/);
+    assert.match(directPrompt, /Recent human activity: User clicked \(420, 180\)/);
+    assert.match(directPrompt, /Revenue Overview Q4/);
+    assert.match(directPrompt, /TypeError: null ref/);
+    assert.match(directPrompt, /Failed\/4xx\/5xx network requests on active tab: 2/);
+    assert.doesNotMatch(directPrompt, /call `browser_screenshot`/);
+
+    const mcpPrompt = buildSharedBrowserAwarenessPrompt(liveCtx, true);
+    assert.match(mcpPrompt, /causyne-browser/);
+    assert.match(mcpPrompt, /browser_inspect/);
+    assert.match(mcpPrompt, /browser_console/);
+    assert.match(mcpPrompt, /browser_network/);
+    assert.match(mcpPrompt, /browser_evaluate/);
+
+    // 2. Self-repair seamlessly routes browser_* MCP tool names into browser_act for non-ACP providers
+    const readRepaired = selfRepairToolCall({ name: 'browser_read_page', arguments: { tabId: 't1', maxChars: 4000 } });
+    assert.equal(readRepaired.name, 'browser_act');
+    assert.deepEqual(readRepaired.args.actions, [{ type: 'read_page', tabId: 't1', maxChars: 4000 }]);
+
+    const interactRepaired = selfRepairToolCall({
+      name: 'browser_interact',
+      arguments: { action: 'click', ref: '@e3', tabId: 't1' }
+    });
+    assert.equal(interactRepaired.name, 'browser_act');
+    assert.deepEqual(interactRepaired.args.actions, [{ type: 'click', tabId: 't1', ref: 'e3' }]);
+
+    const shotRepaired = selfRepairToolCall({ name: 'browser_screenshot', arguments: { fullPage: true } });
+    assert.equal(shotRepaired.name, 'browser_act');
+    assert.equal((shotRepaired.args.actions as any[])[0]?.type, 'screenshot');
+    assert.equal((shotRepaired.args.actions as any[])[0]?.inline, true);
+
+    const inspectRepaired = selfRepairToolCall({
+      name: 'browser_inspect',
+      arguments: { selector: 'button.primary', styles: ['color'] }
+    });
+    assert.equal(inspectRepaired.name, 'browser_act');
+    assert.deepEqual(inspectRepaired.args.actions, [{ type: 'inspect', selector: 'button.primary', styles: ['color'] }]);
+
+    // 3. MCP tool registry exposes full shared browser tool surface including inspect/console/network/evaluate
+    const mcpNames = new Set(CAUSYNE_BROWSER_MCP_TOOLS.map((t) => t.name));
+    for (const required of ['browser_tabs', 'browser_read_page', 'browser_screenshot', 'browser_navigate', 'browser_interact', 'browser_extract', 'browser_inspect', 'browser_console', 'browser_network', 'browser_evaluate']) {
+      assert.ok(mcpNames.has(required), `Missing MCP tool ${required}`);
+    }
+
+    // 4. Skybridge /api/mcp/browser supports JSON-RPC batch arrays and /api/browser/action surfaces actionable errors
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'causyne-browser-mcp-batch-'));
+    const handle = await startSkybridgeServer({ workspaceRoot: tmp, port: 0 });
+    const headers = { Authorization: `Bearer ${handle.token}`, 'Content-Type': 'application/json' };
+    try {
+      const batchRes = await fetch(`${handle.origin}/api/mcp/browser`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify([
+          { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} },
+          { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'browser_tabs', arguments: {} } }
+        ])
+      });
+      assert.equal(batchRes.status, 200);
+      const batchJson = await batchRes.json() as any[];
+      assert.equal(Array.isArray(batchJson), true);
+      assert.equal(batchJson.length, 2);
+      assert.equal(batchJson[0].id, 1);
+      assert.ok(batchJson[0].result.tools.length >= 10);
+
+      const emptyGoto = await fetch(`${handle.origin}/api/browser/action`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ action: 'goto', url: '' })
+      });
+      assert.equal(emptyGoto.status, 400);
+      const emptyErr = await emptyGoto.json() as any;
+      assert.match(emptyErr.error, /Enter a URL/i);
+    } finally {
+      await handle.close();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

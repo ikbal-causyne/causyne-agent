@@ -667,8 +667,8 @@ export function mapNativeToolToCausyne(
         id: `agy_native_${Date.now()}_${index}`,
         type: 'function',
         function: {
-          name: 'desktop.open',
-          arguments: JSON.stringify({ target: url.trim() })
+          name: 'browser_act',
+          arguments: JSON.stringify({ actions: [{ type: 'goto', url: url.trim() }] })
         }
       };
     }
@@ -733,11 +733,19 @@ export function mapNativeToolToCausyne(
         id: `agy_native_${Date.now()}_${index}`,
         type: 'function',
         function: {
-          name: 'desktop.open',
-          arguments: JSON.stringify({ target: targetUrl })
+          name: 'browser_act',
+          arguments: JSON.stringify({ actions: [{ type: 'goto', url: targetUrl }, { type: 'read_page' }] })
         }
       };
     }
+    return {
+      id: `agy_native_${Date.now()}_${index}`,
+      type: 'function',
+      function: {
+        name: 'browser_act',
+        arguments: JSON.stringify({ actions: [{ type: 'read_page' }] })
+      }
+    };
   }
 
   if (lowerName === 'managetask') {
@@ -781,18 +789,28 @@ export function mapNativeToolToCausyne(
     };
   }
 
-  if (['browseract', 'browser_act', 'browser'].includes(lowerName)) {
+  if ([
+    'browseract', 'browser_act', 'browser',
+    'browser_tabs', 'browser_read_page', 'browser_screenshot', 'browser_navigate',
+    'browser_interact', 'browser_extract', 'browser_inspect', 'browser_console',
+    'browser_network', 'browser_evaluate'
+  ].includes(lowerName)) {
+    const canonicalTarget = lowerName === 'browseract' || lowerName === 'browser' ? 'browser_act' : lowerName;
+    const forwarded: Record<string, unknown> = { ...params };
+    if (forwarded.Url && !forwarded.url) forwarded.url = forwarded.Url;
+    if (forwarded.TargetFile && !forwarded.filePath) forwarded.filePath = forwarded.TargetFile;
+    if (forwarded.path && !forwarded.filePath && !forwarded.outputFile) forwarded.filePath = forwarded.path;
+    delete forwarded.Url;
+    delete forwarded.TargetFile;
+    if (canonicalTarget === 'browser_act' && !Array.isArray(forwarded.actions) && !forwarded.action && !forwarded.type) {
+      forwarded.action = 'read_page';
+    }
     return {
       id: `agy_native_${Date.now()}_${index}`,
       type: 'function',
       function: {
-        name: 'browser_act',
-        arguments: JSON.stringify({
-          action: params.action ?? 'snapshot',
-          filePath: params.filePath ?? params.path ?? params.TargetFile,
-          url: params.url ?? params.Url,
-          selector: params.selector
-        })
+        name: canonicalTarget,
+        arguments: JSON.stringify(forwarded)
       }
     };
   }

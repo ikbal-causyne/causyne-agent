@@ -174,6 +174,8 @@ export const dom = {
   browserRestoreUrl: maybeById<HTMLDivElement>('browser-restore-url'),
   browserRestoreBtn: maybeById<HTMLButtonElement>('browser-restore-btn'),
   browserRestoreDismissBtn: maybeById<HTMLButtonElement>('browser-restore-dismiss-btn'),
+  liveAgentCursor: maybeById<HTMLDivElement>('live-agent-cursor'),
+  liveAgentCursorLabel: maybeById<HTMLSpanElement>('live-agent-cursor-label'),
   chatForm: byId<HTMLFormElement>('chat-form'),
   composerPill: byId<HTMLDivElement>('composer-pill'),
   composerChipsEl: byId<HTMLDivElement>('composer-chips'),

@@ -1,8 +1,18 @@
 import { WorkspacePreview } from './workspacePreview.js';
 import crypto from 'node:crypto';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+
+function canonicalWorkspacePath(workspace?: string): string {
+  const resolved = path.resolve(workspace ?? process.cwd());
+  try {
+    return fsSync.realpathSync(resolved);
+  } catch {
+    return resolved;
+  }
+}
 
 import {
   capabilityDirectory,
@@ -27,7 +37,7 @@ const IFRAME_SNAPSHOT_TIMEOUT_MS = 3_000;
 const IDLE_CLOSE_MS = 120 * 60_000;
 
 function workspaceProfileDirectory(workspace: string): string {
-  const id = crypto.createHash('sha256').update(path.resolve(workspace)).digest('hex');
+  const id = crypto.createHash('sha256').update(canonicalWorkspacePath(workspace)).digest('hex');
   return path.join(capabilityDirectory(), 'browser-profiles', id);
 }
 const MAX_SEARCH_RESULTS = 10;
@@ -68,7 +78,9 @@ const KEY_MODIFIER_ALIASES = new Map<string, string>([
   ['esc', 'Escape'],
   ['return', 'Enter'],
   ['enter', 'Enter'],
-  ['del', 'Delete']
+  ['del', 'Delete'],
+  ['space', 'Space'],
+  ['spacebar', 'Space']
 ]);
 
 const SEARCH_MACROS: Record<string, (query: string) => string> = {
@@ -102,10 +114,13 @@ export function getSupportedSearchMacros(): string[] {
 }
 
 export function normalizeBrowserKey(key: string): string {
-  if (typeof key !== 'string' || !key.trim()) return 'Enter';
+  if (typeof key !== 'string' || !key.length) return 'Enter';
+  if (key === ' ') return 'Space';
+  if (!key.trim()) return 'Space';
   return key
     .split('+')
     .map(part => {
+      if (part === ' ') return 'Space';
       const trimmed = part.trim();
       return KEY_MODIFIER_ALIASES.get(trimmed.toLowerCase()) ?? trimmed;
     })
@@ -398,6 +413,8 @@ interface BrowserPage {
   on?(event: string, handler: (...args: any[]) => void): void;
   keyboard: {
     press(key: string): Promise<void>;
+    down?(key: string): Promise<void>;
+    up?(key: string): Promise<void>;
     type?(text: string, options?: { delay?: number }): Promise<void>;
     insertText?(text: string): Promise<void>;
   };
@@ -432,6 +449,22 @@ export interface LiveBrowserTabSummary {
   active: boolean;
 }
 
+export interface LiveBrowserConsoleEntry {
+  level: string;
+  text: string;
+  timestamp: number;
+}
+
+export interface LiveBrowserNetworkEntry {
+  url: string;
+  method: string;
+  status: number;
+  resourceType: string;
+  failed?: boolean | undefined;
+  errorText?: string | undefined;
+  timestamp: number;
+}
+
 export interface LiveBrowserAwarenessContext {
   active: boolean;
   visible: boolean;
@@ -441,6 +474,11 @@ export interface LiveBrowserAwarenessContext {
   title: string;
   viewport: { width: number; height: number };
   tabs: LiveBrowserTabSummary[];
+  lastHumanAction?: string | null | undefined;
+  recentErrors?: string[] | undefined;
+  networkErrorCount?: number | undefined;
+  pageTextExcerpt?: string | undefined;
+  refsCount?: number | undefined;
 }
 
 export interface LiveBrowserMediaInfo {
@@ -500,8 +538,15 @@ export interface LiveBrowserFrame {
   mimeType: 'image/jpeg' | 'image/png';
 }
 
+export interface LiveStreamAgentCursor {
+  x: number;
+  y: number;
+  kind: string;
+  label?: string | undefined;
+}
+
 export interface LiveStreamEvent {
-  type: 'frame' | 'meta' | 'closed';
+  type: 'frame' | 'meta' | 'closed' | 'cursor';
   active: boolean;
   visible: boolean;
   engine: 'chromium' | 'camoufox' | null;
@@ -517,6 +562,7 @@ export interface LiveStreamEvent {
   imageBase64?: string | null | undefined;
   mimeType?: 'image/jpeg' | 'image/png' | undefined;
   fps?: number | undefined;
+  agentCursor?: LiveStreamAgentCursor | null | undefined;
 }
 
 export interface LiveBrowserInteraction {
@@ -543,8 +589,9 @@ interface BrowserSession {
   pages(): BrowserPage[];
   close(): Promise<void>;
   isConnected?(): boolean;
+  browser?(): { isConnected?(): boolean } | null;
   route?(pattern: string, handler: (route: BrowserRoute) => Promise<void>): Promise<void>;
-  on?(event: 'page', handler: (page: BrowserPage) => void): void;
+  on?(event: 'page' | 'close', handler: (...args: any[]) => void): void;
   addCookies?(cookies: BrowserCookieRecord[]): Promise<void>;
   cookies?(urls?: string | string[]): Promise<BrowserCookieRecord[]>;
   newCDPSession?(page: BrowserPage): Promise<BrowserCdpSession>;
@@ -577,6 +624,10 @@ interface TabState {
   lastStructure: PageStructure | null;
   crashed?: boolean;
   runtimeErrors: string[];
+  consoleLogs?: LiveBrowserConsoleEntry[];
+  networkEntries?: LiveBrowserNetworkEntry[];
+  lastHttpStatus?: number | null;
+  cachedVisibleText?: string;
 }
 
 export type BrowserActionType =
@@ -587,6 +638,11 @@ export type BrowserActionType =
   | 'search'
   | 'goto' | 'open' | 'navigate' | 'preview'
   | 'snapshot' | 'scrape'
+  | 'readPage' | 'read_page'
+  | 'inspect'
+  | 'console'
+  | 'network'
+  | 'evaluate'
   | 'click' | 'clickIndex'
   | 'type' | 'typeIndex' | 'fill'
   | 'selectOption' | 'select'
@@ -608,6 +664,9 @@ export type BrowserAction = {
   ref?: string;
   index?: number;
   selector?: string;
+  x?: number;
+  y?: number;
+  button?: 'left' | 'right' | 'middle';
   text?: string;
   value?: string;
   option?: string;
@@ -621,6 +680,12 @@ export type BrowserAction = {
   amount?: number;
   offset?: number;
   limit?: number;
+  maxChars?: number;
+  includeSnapshot?: boolean;
+  errorsOnly?: boolean;
+  expression?: string;
+  styles?: string[];
+  inline?: boolean;
   timeout?: number;
   waitForNetwork?: boolean;
   dismissConsent?: boolean;
@@ -637,9 +702,12 @@ export interface BrowserActionResult {
   tabId?: string;
   url?: string;
   title?: string;
+  httpStatus?: number;
   output?: string;
   data?: unknown;
   structure?: PageStructure | null;
+  imageBase64?: string;
+  mimeType?: 'image/jpeg' | 'image/png';
 }
 
 export interface BrowserRunOptions {
@@ -695,16 +763,39 @@ function isWithin(root: string, candidate: string): boolean {
   return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
 }
 
+function matchAriaNodeLine(line: string): { role: string; name: string } | null {
+  const dashIdx = line.indexOf('-');
+  if (dashIdx === -1) return null;
+  for (let i = 0; i < dashIdx; i++) {
+    const ch = line.charCodeAt(i);
+    if (ch !== 32 && ch !== 9) return null;
+  }
+  let rest = line.slice(dashIdx + 1).trim();
+  if (!rest) return null;
+  // Playwright ariaSnapshot wraps YAML items containing colons in single quotes: - 'button "Count: 2"'
+  if (rest.startsWith("'")) {
+    const closingQuote = rest.endsWith("':") ? rest.length - 2 : (rest.endsWith("'") ? rest.length - 1 : -1);
+    if (closingQuote > 1) {
+      rest = rest.slice(1, closingQuote).replace(/''/g, "'");
+    }
+  }
+  const roleMatch = rest.match(/^([a-z][\w-]*)(?:\s+"([^"]*)")?/i);
+  if (!roleMatch) return null;
+  return {
+    role: (roleMatch[1] ?? '').toLowerCase(),
+    name: roleMatch[2] ?? ''
+  };
+}
+
 export function parseAriaRefs(snapshot: string): Map<string, BrowserRef> {
   const refs = new Map<string, BrowserRef>();
   const seen = new Map<string, number>();
   let counter = 1;
   for (const line of String(snapshot ?? '').split('\n')) {
     if (counter > MAX_SNAPSHOT_NODES) break;
-    const match = line.match(/^\s*-\s+([a-z][\w-]*)(?:\s+"([^"]*)")?/i);
-    if (!match) continue;
-    const role = (match[1] ?? '').toLowerCase();
-    const name = match[2] ?? '';
+    const parsed = matchAriaNodeLine(line);
+    if (!parsed) continue;
+    const { role, name } = parsed;
     if (name && SKIP_PATTERNS.some(pattern => pattern.test(name))) continue;
     if (!INTERACTIVE_ROLES.has(role)) continue;
     const key = `${role}:${name}`;
@@ -723,11 +814,11 @@ export function annotateAriaSnapshot(snapshot: string, refs: Map<string, Browser
     queues.set(key, [...(queues.get(key) ?? []), id]);
   }
   return String(snapshot ?? '').split('\n').map(line => {
-    const match = line.match(/^(\s*-\s+)([a-z][\w-]*)(?:\s+"([^"]*)")?/i);
-    if (!match) return line;
-    const name = match[3] ?? '';
+    const parsed = matchAriaNodeLine(line);
+    if (!parsed) return line;
+    const { role, name } = parsed;
     if (name && SKIP_PATTERNS.some(pattern => pattern.test(name))) return line;
-    const key = `${(match[2] ?? '').toLowerCase()}:${name}`;
+    const key = `${role}:${name}`;
     const id = queues.get(key)?.shift();
     return id ? `${line} [${id}]` : line;
   }).join('\n');
@@ -1132,9 +1223,17 @@ export class CausyneBrowser {
   private cachedTitle = '';
   private cachedWidth = 1280;
   private cachedHeight = 800;
+  private sessionClosed = false;
+  private streamAttachInFlight: Promise<void> | null = null;
+  private streamAttachPending = false;
+  private cdpViewportW = 0;
+  private cdpViewportH = 0;
+  private inputTail: Promise<void> = Promise.resolve();
+  private lastHumanAction: string | null = null;
+  private lastHumanActionAt = 0;
 
   constructor(options: RuntimeOptions = {}) {
-    this.workspace = path.resolve(options.workspace ?? process.cwd());
+    this.workspace = canonicalWorkspacePath(options.workspace ?? process.cwd());
     this.ensureBrowserCapability = options.ensureBrowserCapability ?? (() => ensureCapability('browser'));
     this.loadBrowserEngine = options.loadBrowserEngine ?? (async () => await loadCapabilityPackage('camoufox-js') as BrowserEngineModule);
     this.customResolveRuntime = options.resolveRuntime !== undefined;
@@ -1147,7 +1246,7 @@ export class CausyneBrowser {
 
   setWorkspace(workspace: string): void {
     if (!workspace || typeof workspace !== 'string') return;
-    const next = path.resolve(workspace);
+    const next = canonicalWorkspacePath(workspace);
     if (next === this.workspace) return;
     if (this.session || this.starting || this.queuedOperations > 0) {
       throw new Error('Cannot switch the workspace of an active browser session; use a workspace-scoped browser');
@@ -1218,7 +1317,7 @@ export class CausyneBrowser {
     if (!Array.isArray(actions) || actions.length === 0 || actions.length > 40) {
       throw new Error('Browser actions must contain between 1 and 40 operations');
     }
-    const activeWorkspace = options.workspace ? path.resolve(options.workspace) : this.workspace;
+    const activeWorkspace = options.workspace ? canonicalWorkspacePath(options.workspace) : this.workspace;
     if (activeWorkspace !== this.workspace) {
       throw new Error('Browser action workspace must match the isolated browser session workspace');
     }
@@ -1230,11 +1329,21 @@ export class CausyneBrowser {
         results.push(await this.runAction(action, activeWorkspace));
       } catch (error) {
         try {
-          if (isDeadContextError(error) && ['goto', 'open', 'navigate', 'preview', 'snapshot', 'scrape', 'search', 'links', 'images', 'extract', 'listTabs', 'list_tabs'].includes(action.type)) {
+          const isDeadOrCrashed = isDeadContextError(error) || isPageCrashedError(error);
+          const isReplaySafe = [
+            'goto', 'open', 'navigate', 'preview', 'snapshot', 'scrape',
+            'readPage', 'read_page', 'console', 'network', 'search',
+            'links', 'images', 'extract', 'listTabs', 'list_tabs',
+            'newTab', 'new_tab', 'viewport', 'reload', 'refresh'
+          ].includes(action.type);
+          if (isDeadOrCrashed && isReplaySafe) {
             await this.close();
             await this.start();
             results.push(await this.runAction(action, activeWorkspace));
           } else {
+            if (isDeadOrCrashed) {
+              await this.close().catch(() => {});
+            }
             throw error;
           }
         } catch (finalError) {
@@ -1243,6 +1352,9 @@ export class CausyneBrowser {
       }
     }
     this.touch();
+    if (this.streamListeners.size > 0 && this.isSessionHealthy()) {
+      void this.notifyLiveStreamAfterMutation().catch(() => {});
+    }
     return results;
   }
 
@@ -1335,6 +1447,7 @@ export class CausyneBrowser {
     ]);
     const session = this.session;
     this.session = null;
+    this.sessionClosed = true;
     this.activeEngine = null;
     this.starting = null;
     this.tabs.clear();
@@ -1348,6 +1461,10 @@ export class CausyneBrowser {
     this.cachedTabSummaries = [];
     this.cachedUrl = '';
     this.cachedTitle = '';
+    this.cdpViewportW = 0;
+    this.cdpViewportH = 0;
+    this.lastHumanAction = null;
+    this.lastHumanActionAt = 0;
     if (session) {
       await Promise.race([
         session.close().catch(() => {}),
@@ -1358,6 +1475,13 @@ export class CausyneBrowser {
 
   isActive(): boolean {
     return this.isSessionHealthy();
+  }
+
+  recordHumanAction(description: string): void {
+    const clean = String(description || '').trim().slice(0, 240);
+    if (!clean) return;
+    this.lastHumanAction = clean;
+    this.lastHumanActionAt = Date.now();
   }
 
   /**
@@ -1374,7 +1498,12 @@ export class CausyneBrowser {
         url: '',
         title: '',
         viewport: { width: this.cachedWidth, height: this.cachedHeight },
-        tabs: []
+        tabs: [],
+        lastHumanAction: null,
+        recentErrors: [],
+        networkErrorCount: 0,
+        pageTextExcerpt: '',
+        refsCount: 0
       };
     }
     const cachedTitleById = new Map<string, string>();
@@ -1405,6 +1534,21 @@ export class CausyneBrowser {
     const vp = activeTab && typeof activeTab.page.viewportSize === 'function'
       ? activeTab.page.viewportSize()
       : null;
+    const recentErrors: string[] = [];
+    let networkErrorCount = 0;
+    if (activeTab) {
+      for (const err of activeTab.runtimeErrors.slice(-5)) {
+        recentErrors.push(err);
+      }
+      for (const net of (activeTab.networkEntries ?? [])) {
+        if (net.failed || net.status >= 400) {
+          networkErrorCount += 1;
+        }
+      }
+    }
+    const humanRecent = this.lastHumanAction && (Date.now() - this.lastHumanActionAt) < 15 * 60_000
+      ? this.lastHumanAction
+      : null;
     return {
       active: liveTabs.length > 0,
       visible: this.visible,
@@ -1416,7 +1560,12 @@ export class CausyneBrowser {
         width: vp?.width ?? this.cachedWidth,
         height: vp?.height ?? this.cachedHeight
       },
-      tabs: liveTabs
+      tabs: liveTabs,
+      lastHumanAction: humanRecent,
+      recentErrors,
+      networkErrorCount,
+      pageTextExcerpt: (activeTab?.cachedVisibleText || '').slice(0, 1200),
+      refsCount: activeTab?.refs.size ?? 0
     };
   }
 
@@ -1431,66 +1580,83 @@ export class CausyneBrowser {
     includeSnapshot?: boolean | undefined;
   } = {}): Promise<AgentBrowserPageInspection> {
     return this.enqueueOperation(async () => {
-      await this.start();
-      let state: TabState;
-      if (options.tabId) {
-        const chosen = this.tabs.get(options.tabId);
-        if (!chosen || chosen.page.isClosed() || chosen.crashed) {
-          throw new Error(`Unknown or closed browser tab: ${options.tabId}`);
+      try {
+        return await this.inspectPageForAgentUnlocked(options);
+      } catch (error) {
+        if (isDeadContextError(error) || isPageCrashedError(error)) {
+          await this.close();
+          return await this.inspectPageForAgentUnlocked(options);
         }
-        this.activeTabId = chosen.id;
-        state = chosen;
-      } else {
-        state = await this.activeTab();
+        throw error;
       }
-      await this.restoreLastTargetIfBlank(state);
-      const maxChars = Math.max(500, Math.min(24000, options.maxChars ?? 8000));
-      const includeSnapshot = options.includeSnapshot !== false;
-      if (includeSnapshot) {
-        await this.captureSnapshotState(state);
-      }
-      await this.refreshCachedTabMetadata();
-      const domInfo = await state.page.evaluate<{ visibleText: string; media: LiveBrowserMediaInfo[] }>(`(() => {
-        const rawText = (document.body && (document.body.innerText || document.body.textContent)) || '';
-        const visibleText = rawText.replace(/\\r/g, '').replace(/\\n{3,}/g, '\\n\\n').trim().slice(0, ${maxChars});
-        const media = [];
-        const nodes = document.querySelectorAll('video, audio');
-        for (let i = 0; i < nodes.length && i < 6; i += 1) {
-          const el = nodes[i];
-          const tag = el.tagName.toLowerCase() === 'audio' ? 'audio' : 'video';
-          const errMsg = el.error ? (el.error.message || ('MEDIA_ERR_' + el.error.code)) : '';
-          media.push({
-            tag,
-            paused: Boolean(el.paused),
-            ended: Boolean(el.ended),
-            muted: Boolean(el.muted),
-            currentTime: Number.isFinite(el.currentTime) ? Number(el.currentTime) : 0,
-            duration: Number.isFinite(el.duration) ? Number(el.duration) : 0,
-            width: Number(el.videoWidth || el.clientWidth || 0),
-            height: Number(el.videoHeight || el.clientHeight || 0),
-            readyState: Number(el.readyState || 0),
-            error: String(errMsg || '')
-          });
-        }
-        return { visibleText, media };
-      })()`).catch(() => ({ visibleText: '', media: [] as LiveBrowserMediaInfo[] }));
-      const vp = typeof state.page.viewportSize === 'function' ? state.page.viewportSize() : null;
-      const snapWindow = includeSnapshot ? windowSnapshot(state.lastSnapshot, 0) : null;
-      return {
-        tabId: state.id,
-        url: state.page.url(),
-        title: await this.safePageTitle(state.page),
-        engine: this.activeEngine,
-        visible: this.visible,
-        viewport: { width: vp?.width ?? this.cachedWidth, height: vp?.height ?? this.cachedHeight },
-        refsCount: state.refs.size,
-        snapshot: snapWindow ? snapWindow.text : '',
-        visibleText: domInfo.visibleText,
-        media: domInfo.media,
-        runtimeErrors: [...state.runtimeErrors],
-        tabs: [...this.cachedTabSummaries]
-      };
     });
+  }
+
+  private async inspectPageForAgentUnlocked(options: {
+    tabId?: string | undefined;
+    maxChars?: number | undefined;
+    includeSnapshot?: boolean | undefined;
+  } = {}): Promise<AgentBrowserPageInspection> {
+    await this.start();
+    let state: TabState;
+    if (options.tabId) {
+      const chosen = this.tabs.get(options.tabId);
+      if (!chosen || chosen.page.isClosed() || chosen.crashed) {
+        throw new Error(`Unknown or closed browser tab: ${options.tabId}`);
+      }
+      this.activeTabId = chosen.id;
+      state = chosen;
+    } else {
+      state = await this.activeTab();
+    }
+    await this.restoreLastTargetIfBlank(state);
+    const maxChars = Math.max(500, Math.min(24000, options.maxChars ?? 8000));
+    const includeSnapshot = options.includeSnapshot !== false;
+    if (includeSnapshot) {
+      await this.captureSnapshotState(state);
+    }
+    await this.refreshCachedTabMetadata();
+    const domInfo = await state.page.evaluate<{ visibleText: string; media: LiveBrowserMediaInfo[] }>(`(() => {
+      const rawText = (document.body && (document.body.innerText || document.body.textContent)) || '';
+      const visibleText = rawText.replace(/\\r/g, '').replace(/\\n{3,}/g, '\\n\\n').trim().slice(0, ${maxChars});
+      const media = [];
+      const nodes = document.querySelectorAll('video, audio');
+      for (let i = 0; i < nodes.length && i < 6; i += 1) {
+        const el = nodes[i];
+        const tag = el.tagName.toLowerCase() === 'audio' ? 'audio' : 'video';
+        const errMsg = el.error ? (el.error.message || ('MEDIA_ERR_' + el.error.code)) : '';
+        media.push({
+          tag,
+          paused: Boolean(el.paused),
+          ended: Boolean(el.ended),
+          muted: Boolean(el.muted),
+          currentTime: Number.isFinite(el.currentTime) ? Number(el.currentTime) : 0,
+          duration: Number.isFinite(el.duration) ? Number(el.duration) : 0,
+          width: Number(el.videoWidth || el.clientWidth || 0),
+          height: Number(el.videoHeight || el.clientHeight || 0),
+          readyState: Number(el.readyState || 0),
+          error: String(errMsg || '')
+        });
+      }
+      return { visibleText, media };
+    })()`).catch(() => ({ visibleText: '', media: [] as LiveBrowserMediaInfo[] }));
+    state.cachedVisibleText = domInfo.visibleText.slice(0, 2000);
+    const vp = typeof state.page.viewportSize === 'function' ? state.page.viewportSize() : null;
+    const snapWindow = includeSnapshot ? windowSnapshot(state.lastSnapshot, 0) : null;
+    return {
+      tabId: state.id,
+      url: state.page.url(),
+      title: await this.safePageTitle(state.page),
+      engine: this.activeEngine,
+      visible: this.visible,
+      viewport: { width: vp?.width ?? this.cachedWidth, height: vp?.height ?? this.cachedHeight },
+      refsCount: state.refs.size,
+      snapshot: snapWindow ? snapWindow.text : '',
+      visibleText: domInfo.visibleText,
+      media: domInfo.media,
+      runtimeErrors: [...state.runtimeErrors],
+      tabs: [...this.cachedTabSummaries]
+    };
   }
 
   /**
@@ -1502,7 +1668,7 @@ export class CausyneBrowser {
     fullPage?: boolean | undefined;
     quality?: number | undefined;
   } = {}): Promise<AgentViewportCapture> {
-    return this.enqueueOperation(async () => {
+    const capture = async (): Promise<AgentViewportCapture> => {
       await this.start();
       let state: TabState;
       if (options.tabId) {
@@ -1544,6 +1710,17 @@ export class CausyneBrowser {
         mediaTimeSeconds: mediaState.time,
         mediaPaused: mediaState.paused
       };
+    };
+    return this.enqueueOperation(async () => {
+      try {
+        return await capture();
+      } catch (error) {
+        if (isDeadContextError(error) || isPageCrashedError(error)) {
+          await this.close();
+          return await capture();
+        }
+        throw error;
+      }
     });
   }
 
@@ -1783,7 +1960,77 @@ export class CausyneBrowser {
     }
   }
 
+  private emitAgentCursor(x: number, y: number, kind: string, label?: string): void {
+    if (this.streamListeners.size === 0 || !this.isSessionHealthy()) return;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    const status = this.getRuntimeStatus();
+    this.emitLiveStreamEvent({
+      type: 'cursor',
+      active: true,
+      visible: status.visible,
+      engine: status.engine,
+      enginePreference: status.enginePreference,
+      streamMode: this.streamMode,
+      enginesAvailable: status.enginesAvailable,
+      tabId: this.activeTabId,
+      url: this.cachedUrl,
+      title: this.cachedTitle,
+      width: this.cachedWidth,
+      height: this.cachedHeight,
+      tabs: this.cachedTabSummaries,
+      agentCursor: {
+        x: Math.max(0, Math.min(this.cachedWidth, Math.round(x))),
+        y: Math.max(0, Math.min(this.cachedHeight, Math.round(y))),
+        kind,
+        ...(label ? { label: label.slice(0, 80) } : {})
+      }
+    });
+  }
+
+  private async notifyLiveStreamAfterMutation(): Promise<void> {
+    if (this.streamListeners.size === 0 || !this.isSessionHealthy()) return;
+    await this.refreshCachedTabMetadata().catch(() => {});
+    await this.syncLiveStreamAttachment().catch(() => {});
+    const status = this.getRuntimeStatus();
+    this.emitLiveStreamEvent({
+      type: 'meta',
+      active: true,
+      visible: status.visible,
+      engine: status.engine,
+      enginePreference: status.enginePreference,
+      streamMode: this.streamMode,
+      enginesAvailable: status.enginesAvailable,
+      tabId: this.activeTabId,
+      url: this.cachedUrl,
+      title: this.cachedTitle,
+      width: this.cachedWidth,
+      height: this.cachedHeight,
+      tabs: this.cachedTabSummaries
+    });
+    if (this.streamMode !== 'cdp-screencast') {
+      void this.pushSingleAdaptiveFrame().catch(() => {});
+    }
+  }
+
   private async syncLiveStreamAttachment(): Promise<void> {
+    if (this.streamAttachInFlight) {
+      this.streamAttachPending = true;
+      return this.streamAttachInFlight;
+    }
+    this.streamAttachInFlight = (async () => {
+      try {
+        do {
+          this.streamAttachPending = false;
+          await this.syncLiveStreamAttachmentOnce();
+        } while (this.streamAttachPending);
+      } finally {
+        this.streamAttachInFlight = null;
+      }
+    })();
+    return this.streamAttachInFlight;
+  }
+
+  private async syncLiveStreamAttachmentOnce(): Promise<void> {
     if (this.streamListeners.size === 0 || !this.isSessionHealthy() || !this.session) {
       await this.stopLiveStreamTransport(false);
       return;
@@ -1827,7 +2074,15 @@ export class CausyneBrowser {
     }
 
     if (typeof this.session.newCDPSession === 'function' && this.activeEngine === 'chromium') {
-      if (this.cdpSession && this.cdpPage === active.page && this.streamMode === 'cdp-screencast') {
+      const targetMaxW = Math.min(1440, Math.max(320, this.cachedWidth));
+      const targetMaxH = Math.min(960, Math.max(240, this.cachedHeight));
+      if (
+        this.cdpSession
+        && this.cdpPage === active.page
+        && this.streamMode === 'cdp-screencast'
+        && this.cdpViewportW === targetMaxW
+        && this.cdpViewportH === targetMaxH
+      ) {
         return;
       }
       if (this.adaptiveTimer) {
@@ -1840,6 +2095,8 @@ export class CausyneBrowser {
         this.cdpSession = null;
         this.cdpPage = null;
         this.cdpFrameHandler = null;
+        this.cdpViewportW = 0;
+        this.cdpViewportH = 0;
         if (prevHandler && typeof prev.off === 'function') {
           try { prev.off('Page.screencastFrame', prevHandler); } catch { /* ignore */ }
         }
@@ -1848,13 +2105,14 @@ export class CausyneBrowser {
       }
       try {
         const cdp = await this.session.newCDPSession(active.page);
+        const capturedTabId = active.id;
         const handler = (payload: Record<string, unknown>) => {
           const sessionId = payload.sessionId;
           if (typeof sessionId === 'number') {
             void cdp.send('Page.screencastFrameAck', { sessionId }).catch(() => {});
           }
           const data = typeof payload.data === 'string' ? payload.data : '';
-          if (!data || this.streamListeners.size === 0) return;
+          if (!data || this.streamListeners.size === 0 || this.cdpPage !== active.page) return;
           const meta = payload.metadata && typeof payload.metadata === 'object'
             ? (payload.metadata as { deviceWidth?: number; deviceHeight?: number })
             : null;
@@ -1864,7 +2122,7 @@ export class CausyneBrowser {
           if (liveUrl && liveUrl !== this.cachedUrl) {
             this.cachedUrl = liveUrl;
             this.cachedTabSummaries = this.cachedTabSummaries.map((t) =>
-              t.tabId === active.id ? { ...t, url: liveUrl } : t
+              t.tabId === capturedTabId ? { ...t, url: liveUrl } : t
             );
             void this.refreshCachedTabMetadata().catch(() => {});
           }
@@ -1877,7 +2135,7 @@ export class CausyneBrowser {
             enginePreference: status.enginePreference,
             streamMode: 'cdp-screencast',
             enginesAvailable: status.enginesAvailable,
-            tabId: this.activeTabId,
+            tabId: capturedTabId,
             url: liveUrl || this.cachedUrl,
             title: this.cachedTitle,
             width: this.cachedWidth,
@@ -1891,14 +2149,16 @@ export class CausyneBrowser {
         cdp.on('Page.screencastFrame', handler);
         await cdp.send('Page.startScreencast', {
           format: 'jpeg',
-          quality: 68,
-          maxWidth: Math.min(1440, Math.max(320, this.cachedWidth)),
-          maxHeight: Math.min(960, Math.max(240, this.cachedHeight)),
+          quality: 70,
+          maxWidth: targetMaxW,
+          maxHeight: targetMaxH,
           everyNthFrame: 1
         });
         this.cdpSession = cdp;
         this.cdpPage = active.page;
         this.cdpFrameHandler = handler;
+        this.cdpViewportW = targetMaxW;
+        this.cdpViewportH = targetMaxH;
         this.streamMode = 'cdp-screencast';
         void this.pushSingleAdaptiveFrame().catch(() => {});
         return;
@@ -1918,7 +2178,20 @@ export class CausyneBrowser {
   }
 
   async captureLiveFrame(options: { ensureStarted?: boolean | undefined } = {}): Promise<LiveBrowserFrame> {
-    return this.enqueueOperation(() => this.captureLiveFrameUnlocked(options));
+    return this.enqueueOperation(async () => {
+      try {
+        return await this.captureLiveFrameUnlocked(options);
+      } catch (error) {
+        if (isDeadContextError(error) || isPageCrashedError(error)) {
+          await this.close();
+          if (options.ensureStarted) {
+            return await this.captureLiveFrameUnlocked(options);
+          }
+          return await this.captureLiveFrameUnlocked({ ensureStarted: false });
+        }
+        throw error;
+      }
+    });
   }
 
   async closeLiveSession(): Promise<LiveBrowserFrame> {
@@ -2092,12 +2365,19 @@ export class CausyneBrowser {
     } else if (input.kind === 'wheel') {
       const dx = clamp(input.deltaX, -1200, 1200);
       const dy = clamp(input.deltaY, -1600, 1600);
+      if (typeof input.x === 'number' && typeof input.y === 'number' && typeof state.page.mouse.move === 'function') {
+        await state.page.mouse.move(clamp(input.x, 0, maxW), clamp(input.y, 0, maxH));
+      }
       await state.page.mouse.wheel(dx, dy);
       if (!input.skipFrame) await state.page.waitForTimeout(90);
     } else if (input.kind === 'type' || input.kind === 'paste') {
       const text = typeof input.text === 'string' ? input.text.slice(0, 4000) : '';
       if (text) {
-        if (typeof state.page.keyboard.insertText === 'function') {
+        if (input.kind === 'paste' && typeof state.page.keyboard.insertText === 'function') {
+          await state.page.keyboard.insertText(text);
+        } else if (text.length === 1 && input.kind === 'type') {
+          await state.page.keyboard.press(normalizeBrowserKey(text));
+        } else if (typeof state.page.keyboard.insertText === 'function') {
           await state.page.keyboard.insertText(text);
         } else if (typeof state.page.keyboard.type === 'function') {
           await state.page.keyboard.type(text, { delay: 10 });
@@ -2112,32 +2392,90 @@ export class CausyneBrowser {
     state.refs.clear();
   }
 
-  /** Ultra-low-latency direct input dispatch when real-time live stream is active. */
-  async dispatchLiveInput(input: LiveBrowserInteraction): Promise<{ ok: boolean }> {
-    if (!this.isSessionHealthy()) {
-      await this.interactAt(input);
-      return { ok: true };
+  /** Serialized, low-latency human input dispatch when real-time live stream is active. */
+  async dispatchLiveInput(input: LiveBrowserInteraction): Promise<{ ok: boolean; error?: string }> {
+    const runOne = async (): Promise<{ ok: boolean; error?: string }> => {
+      try {
+        if (!this.isSessionHealthy()) {
+          await this.interactAt(input);
+          return { ok: true };
+        }
+        const active = this.activeTabId
+          ? this.tabs.get(this.activeTabId)
+          : [...this.tabs.values()].find(t => !t.page.isClosed() && !t.crashed);
+        if (!active || active.page.isClosed() || active.crashed) {
+          return { ok: false, error: 'No active browser tab is open.' };
+        }
+        await this.dispatchInputOnPage(active, { ...input, skipFrame: true });
+        this.touch();
+        const url = active.page.url() || this.cachedUrl;
+        if (input.kind === 'mouseup' || input.kind === 'click') {
+          this.recordHumanAction(`User clicked (${Math.round(input.x ?? 0)}, ${Math.round(input.y ?? 0)}) on ${url}`);
+        } else if (input.kind === 'type' || input.kind === 'paste' || input.kind === 'key') {
+          this.recordHumanAction(`User interacted with keyboard on ${url}`);
+        }
+        if (input.kind !== 'mousemove') {
+          void this.refreshCachedTabMetadata().then((changed) => {
+            if (changed && this.streamListeners.size > 0) {
+              const status = this.getRuntimeStatus();
+              this.emitLiveStreamEvent({
+                type: 'meta',
+                active: true,
+                visible: status.visible,
+                engine: status.engine,
+                enginePreference: status.enginePreference,
+                streamMode: this.streamMode,
+                enginesAvailable: status.enginesAvailable,
+                tabId: active.id,
+                url: this.cachedUrl,
+                title: this.cachedTitle,
+                width: this.cachedWidth,
+                height: this.cachedHeight,
+                tabs: this.cachedTabSummaries
+              });
+            }
+          }).catch(() => {});
+          if (this.streamMode === 'adaptive-frames') {
+            void this.pushSingleAdaptiveFrame().catch(() => {});
+          }
+        }
+        return { ok: true };
+      } catch (error) {
+        if (isDeadContextError(error) || isPageCrashedError(error)) {
+          await this.close().catch(() => {});
+          return { ok: false, error: 'Browser session was closed. Reload or navigate to restart.' };
+        }
+        return { ok: false, error: errorMessage(error) };
+      }
+    };
+    const prev = this.inputTail;
+    let release!: () => void;
+    this.inputTail = new Promise<void>(resolve => { release = resolve; });
+    try {
+      await prev;
+      return await runOne();
+    } finally {
+      release();
     }
-    const active = this.activeTabId
-      ? this.tabs.get(this.activeTabId)
-      : [...this.tabs.values()].find(t => !t.page.isClosed() && !t.crashed);
-    if (!active || active.page.isClosed() || active.crashed) {
-      return { ok: false };
-    }
-    await this.dispatchInputOnPage(active, { ...input, skipFrame: true });
-    this.touch();
-    if (this.streamMode === 'adaptive-frames') {
-      void this.pushSingleAdaptiveFrame().catch(() => {});
-    }
-    return { ok: true };
   }
 
   async interactAt(input: LiveBrowserInteraction): Promise<LiveBrowserFrame> {
-    return this.enqueueOperation(async () => {
+    const exec = async (): Promise<LiveBrowserFrame> => {
       await this.start();
       const state = await this.activeTab();
       await this.dispatchInputOnPage(state, input);
       return this.captureLiveFrameUnlocked({ ensureStarted: true });
+    };
+    return this.enqueueOperation(async () => {
+      try {
+        return await exec();
+      } catch (error) {
+        if (isDeadContextError(error) || isPageCrashedError(error)) {
+          await this.close();
+          return await exec();
+        }
+        throw error;
+      }
     });
   }
 
@@ -2189,12 +2527,26 @@ export class CausyneBrowser {
   }
 
   private isSessionHealthy(): boolean {
-    if (!this.session) return false;
+    if (!this.session || this.sessionClosed) return false;
     if (typeof this.session.isConnected === 'function' && !this.session.isConnected()) {
       return false;
     }
     try {
-      this.session.pages();
+      const browserHandle = typeof this.session.browser === 'function' ? this.session.browser() : null;
+      if (browserHandle && typeof browserHandle.isConnected === 'function' && !browserHandle.isConnected()) {
+        return false;
+      }
+      const pages = this.session.pages();
+      if (this.tabs.size > 0) {
+        let hasOpen = false;
+        for (const tab of this.tabs.values()) {
+          if (!tab.page.isClosed() && !tab.crashed) {
+            hasOpen = true;
+            break;
+          }
+        }
+        if (!hasOpen && pages.every((p) => p.isClosed())) return false;
+      }
       return true;
     } catch {
       return false;
@@ -2245,13 +2597,16 @@ export class CausyneBrowser {
           ...(!this.visible && isSystemChrome ? ['--headless=new'] : []),
           '--enable-webgl',
           '--use-gl=angle',
-          ...(process.platform === 'darwin' ? ['--use-angle=metal'] : ['--use-gl=swiftshader']),
+          ...(process.platform === 'darwin' ? ['--use-angle=metal'] : ['--use-angle=swiftshader']),
           '--ignore-gpu-blocklist',
           '--enable-gpu-rasterization',
           '--autoplay-policy=no-user-gesture-required',
           '--disable-blink-features=AutomationControlled',
           ...(this.visible ? ['--window-size=1300,880'] : [])
         ];
+        const canUseLinuxSandbox = process.platform !== 'linux'
+          || (typeof process.getuid === 'function' ? process.getuid() !== 0 : true);
+        this.sessionClosed = false;
         this.session = await engine.chromium.launchPersistentContext(profile, {
           executablePath: runtime.executablePath,
           headless: !this.visible,
@@ -2259,7 +2614,7 @@ export class CausyneBrowser {
           ...(!this.visible ? { userAgent: desktopUa } : {}),
           ignoreDefaultArgs: ['--enable-automation'],
           serviceWorkers: 'block',
-          chromiumSandbox: true,
+          chromiumSandbox: canUseLinuxSandbox,
           args: chromiumArgs,
           handleSIGTERM: false,
           handleSIGINT: false,
@@ -2271,9 +2626,11 @@ export class CausyneBrowser {
         await fs.mkdir(this.profileDirectory, { recursive: true, mode: 0o700 });
         const module = await this.loadBrowserEngine();
         if (!module || typeof module.Camoufox !== 'function') throw new Error('Causyne Browser has no usable launcher');
+        this.sessionClosed = false;
         this.session = await module.Camoufox({
           headless: !this.visible,
           user_data_dir: this.profileDirectory,
+          viewport: { width: 1280, height: 800 },
           humanize: 0.35,
           block_webrtc: true,
           geoip: false,
@@ -2287,11 +2644,23 @@ export class CausyneBrowser {
           handleSIGHUP: false
         });
       }
+      this.session.on?.('close', () => {
+        this.sessionClosed = true;
+        this.tabs.clear();
+        this.activeTabId = null;
+        if (this.streamListeners.size > 0) {
+          void this.stopLiveStreamTransport(true).catch(() => {});
+        }
+      });
       if (typeof this.session.route === 'function') {
         await this.session.route('**/*', route => this.guardRoute(route));
         this.contextRouteInstalled = true;
       }
-      this.session.on?.('page', page => { void this.registerPage(page).catch(() => {}); });
+      this.session.on?.('page', page => {
+        void this.registerPage(page)
+          .then(() => this.notifyLiveStreamAfterMutation())
+          .catch(() => {});
+      });
       const existing = this.session.pages().find(page => !page.isClosed());
       if (existing) await this.registerPage(existing);
       else await this.createTab();
@@ -2321,17 +2690,83 @@ export class CausyneBrowser {
       await page.route('**/*', route => this.guardRoute(route));
       this.securedPages.add(page);
     }
-    const state: TabState = { id, page, refs: new Map(), lastSnapshot: '', lastStructure: null, runtimeErrors: [] };
+    const state: TabState = {
+      id,
+      page,
+      refs: new Map(),
+      lastSnapshot: '',
+      lastStructure: null,
+      runtimeErrors: [],
+      consoleLogs: [],
+      networkEntries: [],
+      lastHttpStatus: null,
+      cachedVisibleText: ''
+    };
+    const pushConsole = (level: string, text: string): void => {
+      const logs = state.consoleLogs ?? (state.consoleLogs = []);
+      logs.push({ level, text: text.slice(0, 600), timestamp: Date.now() });
+      if (logs.length > 150) logs.splice(0, logs.length - 150);
+    };
+    const pushNetwork = (entry: LiveBrowserNetworkEntry): void => {
+      const list = state.networkEntries ?? (state.networkEntries = []);
+      list.push(entry);
+      if (list.length > 150) list.splice(0, list.length - 150);
+    };
     page.on?.('pageerror', (error: unknown) => {
-      if (state.runtimeErrors.length < 10) state.runtimeErrors.push(error instanceof Error ? error.message.slice(0, 400) : String(error).slice(0, 400));
+      const msg = error instanceof Error ? error.message.slice(0, 400) : String(error).slice(0, 400);
+      if (state.runtimeErrors.length < 25) state.runtimeErrors.push(msg);
+      pushConsole('pageerror', msg);
     });
     page.on?.('console', (msg: any) => {
       const type = typeof msg?.type === 'function' ? msg.type() : (msg?.type || 'log');
       const text = typeof msg?.text === 'function' ? msg.text() : String(msg?.text || msg || '');
+      pushConsole(String(type), text);
       if (type === 'error' || type === 'warning') {
-        if (state.runtimeErrors.length < 10) {
+        if (state.runtimeErrors.length < 25) {
           state.runtimeErrors.push(`[console.${type}] ${text.slice(0, 400)}`);
         }
+      }
+    });
+    page.on?.('response', (response: any) => {
+      try {
+        const req = typeof response?.request === 'function' ? response.request() : null;
+        const status = typeof response?.status === 'function' ? Number(response.status()) : 0;
+        const url = typeof response?.url === 'function' ? String(response.url()) : '';
+        if (!url || /^(data:|blob:)/i.test(url)) return;
+        pushNetwork({
+          url: url.slice(0, 500),
+          method: typeof req?.method === 'function' ? String(req.method()) : 'GET',
+          status,
+          resourceType: typeof req?.resourceType === 'function' ? String(req.resourceType()) : 'other',
+          ...(status >= 400 ? { failed: true } : {}),
+          timestamp: Date.now()
+        });
+      } catch { /* ignore */ }
+    });
+    page.on?.('requestfailed', (req: any) => {
+      try {
+        const url = typeof req?.url === 'function' ? String(req.url()) : '';
+        if (!url || /^(data:|blob:)/i.test(url)) return;
+        const failure = typeof req?.failure === 'function' ? req.failure() : null;
+        pushNetwork({
+          url: url.slice(0, 500),
+          method: typeof req?.method === 'function' ? String(req.method()) : 'GET',
+          status: 0,
+          resourceType: typeof req?.resourceType === 'function' ? String(req.resourceType()) : 'other',
+          failed: true,
+          errorText: String(failure?.errorText || 'request failed').slice(0, 200),
+          timestamp: Date.now()
+        });
+      } catch { /* ignore */ }
+    });
+    page.on?.('load', () => {
+      void page.evaluate<string>(`(() => ((document.body && (document.body.innerText || document.body.textContent)) || '').replace(/\\r/g, '').replace(/\\n{3,}/g, '\\n\\n').trim().slice(0, 1500))()`)
+        .then((excerpt) => {
+          if (typeof excerpt === 'string') state.cachedVisibleText = excerpt;
+        })
+        .catch(() => {});
+      if (this.streamListeners.size > 0 && this.activeTabId === id) {
+        void this.notifyLiveStreamAfterMutation().catch(() => {});
       }
     });
     page.on?.('crash', () => {
@@ -2342,6 +2777,13 @@ export class CausyneBrowser {
       if (this.activeTabId === id) {
         const remaining = [...this.tabs.values()].find(tab => !tab.page.isClosed() && !tab.crashed);
         this.activeTabId = remaining?.id ?? null;
+      }
+      if (this.streamListeners.size > 0) {
+        if (this.activeTabId) {
+          void this.notifyLiveStreamAfterMutation().catch(() => {});
+        } else {
+          void this.stopLiveStreamTransport(true).catch(() => {});
+        }
       }
     });
     this.pageStates.set(page, state);
@@ -2370,14 +2812,21 @@ export class CausyneBrowser {
       if (isLoopbackHost(parsed.hostname)) {
         const request = route.request();
         let sameOriginFrame = false;
+        let approvedLoopbackFrame = false;
         try {
           const frameUrl = request.frame?.().url();
-          sameOriginFrame = Boolean(frameUrl && new URL(frameUrl).origin === parsed.origin);
+          if (frameUrl) {
+            const parsedFrame = new URL(frameUrl);
+            sameOriginFrame = parsedFrame.origin === parsed.origin;
+            approvedLoopbackFrame = isLoopbackHost(parsedFrame.hostname)
+              && this.approvedLoopbackOrigins.has(parsedFrame.origin);
+          }
         } catch { /* Navigation requests can have no active frame. */ }
         const explicitlyNavigating = this.pendingLocalNavigation === parsed.origin
           && request.isNavigationRequest?.() === true;
-        const trustedSubresource = sameOriginFrame
-          && (this.approvedLoopbackOrigins.has(parsed.origin) || this.pendingLocalNavigation === parsed.origin);
+        const trustedSubresource = (sameOriginFrame
+          && (this.approvedLoopbackOrigins.has(parsed.origin) || this.pendingLocalNavigation === parsed.origin))
+          || approvedLoopbackFrame;
         if (!explicitlyNavigating && !trustedSubresource) {
           throw new Error('A public page cannot request local services without explicit navigation');
         }
@@ -2533,9 +2982,26 @@ export class CausyneBrowser {
     return { targetUrl: action.url };
   }
 
+  private normalizeNavigableInputUrl(raw: string): string {
+    const trimmed = String(raw || '').trim();
+    if (!trimmed) return trimmed;
+    const hasExplicitScheme = /^[A-Za-z][A-Za-z\d+.-]*:(?!\d+(?:[/?#]|$))/.test(trimmed);
+    if (hasExplicitScheme) return trimmed;
+    const lower = trimmed.toLowerCase();
+    const isLocal = lower.startsWith('localhost')
+      || lower.startsWith('127.0.0.1')
+      || lower.startsWith('[::1]');
+    return `${isLocal ? 'http' : 'https'}://${trimmed}`;
+  }
+
   private async navigate(state: TabState, value: string): Promise<void> {
-    const url = await this.validateUrl(value);
+    const normalizedInput = this.normalizeNavigableInputUrl(value);
+    const url = await this.validateUrl(normalizedInput);
     state.runtimeErrors = [];
+    state.consoleLogs = [];
+    state.networkEntries = [];
+    state.lastHttpStatus = null;
+    state.cachedVisibleText = '';
     if (isLoopbackHost(url.hostname)) this.pendingLocalNavigation = url.origin;
     let response: Awaited<ReturnType<BrowserPage['goto']>>;
     try {
@@ -2545,13 +3011,20 @@ export class CausyneBrowser {
     }
     if (isLoopbackHost(url.hostname)) this.approvedLoopbackOrigins.add(url.origin);
     const status = response?.status() ?? 0;
-    if (status >= 400) throw new Error(`Destination returned HTTP ${status}`);
-    await state.page.waitForLoadState('domcontentloaded', { timeout: NAVIGATION_TIMEOUT_MS });
-    await this.validateUrl(state.page.url());
+    state.lastHttpStatus = status > 0 ? status : null;
+    await state.page.waitForLoadState('domcontentloaded', { timeout: NAVIGATION_TIMEOUT_MS }).catch(() => {});
+    const landedUrl = state.page.url();
+    if (landedUrl && !/^(about:|chrome-error:|data:|blob:)/i.test(landedUrl)) {
+      await this.validateUrl(landedUrl);
+    }
     state.refs.clear();
     state.lastSnapshot = '';
     state.lastStructure = null;
-    this.lastTarget = { kind: 'url', url: state.page.url() };
+    this.lastTarget = { kind: 'url', url: landedUrl || url.href };
+    const excerpt = typeof state.page.evaluate === 'function'
+      ? await state.page.evaluate<string>(`(() => ((document.body && (document.body.innerText || document.body.textContent)) || '').replace(/\\r/g, '').replace(/\\n{3,}/g, '\\n\\n').trim().slice(0, 1500))()`).catch(() => '')
+      : '';
+    if (typeof excerpt === 'string') state.cachedVisibleText = excerpt;
     await this.refreshCachedTabMetadata().catch(() => {});
   }
 
@@ -2641,7 +3114,8 @@ export class CausyneBrowser {
   }
 
   private async locatorFor(state: TabState, action: BrowserAction): Promise<BrowserLocator> {
-    const refId = action.ref ?? (action.index !== undefined ? `e${action.index}` : undefined);
+    const rawRef = typeof action.ref === 'string' ? action.ref.trim().replace(/^@+/, '') : undefined;
+    const refId = rawRef || (action.index !== undefined ? `e${action.index}` : undefined);
     if (refId) {
       let ref = state.refs.get(refId);
       if (!ref) {
@@ -2830,8 +3304,28 @@ export class CausyneBrowser {
   }
 
   private async saveScreenshot(state: TabState, action: BrowserAction, workspace: string): Promise<BrowserActionResult> {
-    if (typeof action.outputFile !== 'string' || !action.outputFile.trim()) throw new Error('screenshot requires non-empty outputFile string');
-    const target = path.resolve(workspace, action.outputFile);
+    const hasOut = typeof action.outputFile === 'string' && action.outputFile.trim().length > 0;
+    if (!hasOut && action.inline !== true) {
+      throw new Error('screenshot requires non-empty outputFile string or inline: true');
+    }
+    if (!hasOut) {
+      const bytes = await state.page.screenshot({
+        fullPage: action.fullPage ?? false,
+        type: 'jpeg',
+        quality: 74
+      });
+      if (bytes.byteLength > MAX_SCREENSHOT_BYTES) throw new Error(`Screenshot exceeds ${MAX_SCREENSHOT_BYTES} bytes`);
+      return {
+        action: action.type,
+        tabId: state.id,
+        url: state.page.url(),
+        title: await this.safePageTitle(state.page),
+        output: `Captured live ${bytes.byteLength}-byte viewport screenshot`,
+        imageBase64: bytes.toString('base64'),
+        mimeType: 'image/jpeg'
+      };
+    }
+    const target = path.resolve(workspace, action.outputFile!);
     if (!isWithin(workspace, target)) throw new Error('Screenshot target must stay inside the selected workspace');
     const extension = path.extname(target).toLowerCase();
     if (!['.png', '.jpg', '.jpeg'].includes(extension)) throw new Error('Screenshot outputFile must end in .png, .jpg, or .jpeg');
@@ -2845,7 +3339,15 @@ export class CausyneBrowser {
     try {
       await fs.writeFile(temporary, bytes, { mode: 0o600 });
       await fs.rename(temporary, target);
-      return { action: action.type, tabId: state.id, url: state.page.url(), output: `Saved ${bytes.byteLength}-byte screenshot to ${target}` };
+      return {
+        action: action.type,
+        tabId: state.id,
+        url: state.page.url(),
+        output: `Saved ${bytes.byteLength}-byte screenshot to ${target}`,
+        ...(action.inline !== false && bytes.byteLength <= 2 * 1024 * 1024
+          ? { imageBase64: bytes.toString('base64'), mimeType: extension === '.png' ? 'image/png' : 'image/jpeg' }
+          : {})
+      };
     } finally {
       await fs.unlink(temporary).catch(() => {});
     }
@@ -2885,12 +3387,137 @@ export class CausyneBrowser {
     }
     if (action.type === 'goto' || action.type === 'open' || action.type === 'navigate') {
       await this.navigateWithMacroFallback(state, action);
-      return { action: action.type, tabId: state.id, url: state.page.url(), title: await this.safePageTitle(state.page) };
+      return {
+        action: action.type,
+        tabId: state.id,
+        url: state.page.url(),
+        title: await this.safePageTitle(state.page),
+        ...(typeof state.lastHttpStatus === 'number' ? { httpStatus: state.lastHttpStatus } : {})
+      };
     }
     if (action.type === 'preview') {
       if (typeof action.filePath !== 'string') throw new Error('preview requires filePath');
       await this.preview(state, action.filePath, workspace);
       return { action: action.type, tabId: state.id, url: state.page.url(), title: await this.safePageTitle(state.page), output: 'Rendered in an isolated internal preview. This browser-only origin is not user-openable. Start a real local server with sysRunBg if the user needs an interactive URL.' };
+    }
+    if (action.type === 'readPage' || action.type === 'read_page') {
+      const inspected = await this.inspectPageForAgentUnlocked({
+        tabId: state.id,
+        maxChars: action.maxChars,
+        includeSnapshot: action.includeSnapshot
+      });
+      const consoleErrors = (state.consoleLogs ?? []).filter(c => c.level === 'error' || c.level === 'pageerror').slice(-10);
+      const failedRequests = (state.networkEntries ?? []).filter(n => n.failed || n.status >= 400).slice(-10);
+      return {
+        action: action.type,
+        tabId: inspected.tabId,
+        url: inspected.url,
+        title: inspected.title,
+        output: [
+          `URL: ${inspected.url}`,
+          `Title: ${inspected.title}`,
+          `Viewport: ${inspected.viewport.width}x${inspected.viewport.height} (${inspected.tabs.length} open tab(s))`,
+          ...(inspected.media.length ? [`Media: ${JSON.stringify(inspected.media)}`] : []),
+          ...(inspected.visibleText ? [`\nVisible Text:\n${inspected.visibleText}`] : []),
+          ...(inspected.snapshot ? [`\nInteractive Accessibility Tree (${inspected.refsCount} refs):\n${inspected.snapshot}`] : []),
+          ...(inspected.runtimeErrors.length ? [`\nRuntime Errors:\n${inspected.runtimeErrors.join('\n')}`] : []),
+          ...(failedRequests.length ? [`\nFailed Network Requests (${failedRequests.length}):\n${failedRequests.map(r => `${r.method} ${r.status || 'ERR'} ${r.url}`).join('\n')}`] : [])
+        ].join('\n'),
+        data: {
+          ...inspected,
+          consoleErrors,
+          failedRequests
+        }
+      };
+    }
+    if (action.type === 'inspect') {
+      const locator = await this.locatorFor(state, action);
+      const requestedStyles = Array.isArray(action.styles) && action.styles.length > 0
+        ? action.styles.slice(0, 32).map(s => String(s))
+        : ['display', 'position', 'color', 'backgroundColor', 'fontSize', 'fontFamily', 'padding', 'margin', 'width', 'height', 'visibility', 'opacity'];
+      const inspected = await (locator as any).evaluate?.((el: any, props: string[]) => {
+        const cs = (globalThis as any).getComputedStyle(el);
+        const rect = el.getBoundingClientRect();
+        const styles: Record<string, string> = {};
+        for (const p of props) {
+          styles[p] = cs.getPropertyValue(p) || cs[p] || '';
+        }
+        const attrs: Record<string, string> = {};
+        for (const attr of Array.from(el.attributes || []) as Array<{ name: string; value: string }>) {
+          attrs[attr.name] = String(attr.value || '').slice(0, 200);
+        }
+        return {
+          tagName: String(el.tagName || '').toLowerCase(),
+          id: String(el.id || ''),
+          className: String(el.className || ''),
+          text: String(el.innerText || el.textContent || '').trim().slice(0, 1200),
+          rect: { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) },
+          attributes: attrs,
+          styles
+        };
+      }, requestedStyles);
+      if (inspected?.rect) {
+        this.emitAgentCursor(inspected.rect.x + inspected.rect.width / 2, inspected.rect.y + inspected.rect.height / 2, 'inspect', action.selector || action.ref || 'element');
+      }
+      return {
+        action: action.type,
+        tabId: state.id,
+        url: state.page.url(),
+        output: JSON.stringify(inspected, null, 2),
+        data: inspected
+      };
+    }
+    if (action.type === 'console') {
+      const limit = boundedFiniteInteger(action.limit, 50, 1, 150);
+      const raw = state.consoleLogs ?? [];
+      const filtered = action.errorsOnly ? raw.filter(entry => entry.level === 'error' || entry.level === 'pageerror' || entry.level === 'warning') : raw;
+      const entries = filtered.slice(-limit);
+      return {
+        action: action.type,
+        tabId: state.id,
+        url: state.page.url(),
+        output: entries.length
+          ? entries.map(e => `[${e.level}] ${e.text}`).join('\n')
+          : 'No console messages recorded for this tab.',
+        data: { entries, total: raw.length }
+      };
+    }
+    if (action.type === 'network') {
+      const limit = boundedFiniteInteger(action.limit, 50, 1, 150);
+      const raw = state.networkEntries ?? [];
+      const filtered = action.errorsOnly ? raw.filter(entry => entry.failed || entry.status >= 400) : raw;
+      const entries = filtered.slice(-limit);
+      return {
+        action: action.type,
+        tabId: state.id,
+        url: state.page.url(),
+        output: entries.length
+          ? entries.map(e => `${e.method} ${e.status || 'ERR'} [${e.resourceType}] ${e.url}${e.errorText ? ` (${e.errorText})` : ''}`).join('\n')
+          : 'No network requests recorded for this tab.',
+        data: { entries, total: raw.length }
+      };
+    }
+    if (action.type === 'evaluate') {
+      const expr = typeof action.expression === 'string' && action.expression.trim()
+        ? action.expression.trim()
+        : (typeof action.text === 'string' ? action.text.trim() : '');
+      if (!expr) throw new Error('evaluate requires a non-empty expression string');
+      if (expr.length > 16_000) throw new Error('evaluate expression exceeds 16000 character limit');
+      const result = await state.page.evaluate<unknown>(`(async () => { return (${expr}); })()`);
+      let serialized = '';
+      try {
+        serialized = typeof result === 'string' ? result : JSON.stringify(result, null, 2);
+      } catch {
+        serialized = String(result);
+      }
+      const bounded = String(serialized ?? 'undefined').slice(0, 16_000);
+      return {
+        action: action.type,
+        tabId: state.id,
+        url: state.page.url(),
+        output: bounded,
+        data: result
+      };
     }
     if (action.type === 'snapshot' || action.type === 'scrape') {
       const snapshot = await this.snapshotUnlocked(action.offset ?? 0);
@@ -2912,13 +3539,55 @@ export class CausyneBrowser {
       };
     }
     if (action.type === 'click' || action.type === 'clickIndex') {
+      const hasCoords = typeof action.x === 'number' && Number.isFinite(action.x)
+        && typeof action.y === 'number' && Number.isFinite(action.y)
+        && !action.ref && action.index === undefined && !action.selector;
+      if (hasCoords) {
+        const vp = typeof state.page.viewportSize === 'function' ? state.page.viewportSize() : null;
+        const cx = Math.max(0, Math.min(vp?.width ?? this.cachedWidth, Math.round(action.x!)));
+        const cy = Math.max(0, Math.min(vp?.height ?? this.cachedHeight, Math.round(action.y!)));
+        const btn = action.button === 'right' || action.button === 'middle' ? action.button : 'left';
+        this.emitAgentCursor(cx, cy, action.doubleClick ? 'dblclick' : 'click', `(${cx}, ${cy})`);
+        if (action.doubleClick && typeof state.page.mouse.dblclick === 'function') {
+          await state.page.mouse.dblclick(cx, cy, { button: btn });
+        } else if (typeof state.page.mouse.click === 'function') {
+          await state.page.mouse.click(cx, cy, { button: btn });
+        } else if (state.page.mouse.move && state.page.mouse.down && state.page.mouse.up) {
+          await state.page.mouse.move(cx, cy);
+          await state.page.mouse.down({ button: btn });
+          await state.page.mouse.up({ button: btn });
+        }
+        state.refs.clear();
+        return { action: action.type, tabId: state.id, url: state.page.url(), output: `Clicked coordinates (${cx}, ${cy})` };
+      }
       const locator = await this.locatorFor(state, action);
+      const box = typeof locator.boundingBox === 'function' ? await locator.boundingBox({ timeout: 1500 }).catch(() => null) : null;
+      if (box) {
+        this.emitAgentCursor(box.x + box.width / 2, box.y + box.height / 2, action.doubleClick ? 'dblclick' : 'click', action.ref || action.selector || 'element');
+      }
       await this.performClick(state, locator, Boolean(action.doubleClick));
       state.refs.clear();
       return { action: action.type, tabId: state.id, url: state.page.url(), output: 'Element clicked' };
     }
     if (action.type === 'hover') {
+      const hasCoords = typeof action.x === 'number' && Number.isFinite(action.x)
+        && typeof action.y === 'number' && Number.isFinite(action.y)
+        && !action.ref && action.index === undefined && !action.selector;
+      if (hasCoords) {
+        const vp = typeof state.page.viewportSize === 'function' ? state.page.viewportSize() : null;
+        const cx = Math.max(0, Math.min(vp?.width ?? this.cachedWidth, Math.round(action.x!)));
+        const cy = Math.max(0, Math.min(vp?.height ?? this.cachedHeight, Math.round(action.y!)));
+        this.emitAgentCursor(cx, cy, 'hover', `(${cx}, ${cy})`);
+        if (typeof state.page.mouse.move === 'function') {
+          await state.page.mouse.move(cx, cy);
+        }
+        return { action: action.type, tabId: state.id, url: state.page.url(), output: `Hovered coordinates (${cx}, ${cy})` };
+      }
       const locator = await this.locatorFor(state, action);
+      const box = typeof locator.boundingBox === 'function' ? await locator.boundingBox({ timeout: 1500 }).catch(() => null) : null;
+      if (box) {
+        this.emitAgentCursor(box.x + box.width / 2, box.y + box.height / 2, 'hover', action.ref || action.selector || 'element');
+      }
       if (typeof locator.hover === 'function') {
         await locator.hover({ timeout: ACTION_TIMEOUT_MS });
       } else {
@@ -2928,6 +3597,10 @@ export class CausyneBrowser {
     }
     if (action.type === 'type' || action.type === 'typeIndex' || action.type === 'fill') {
       const locator = await this.locatorFor(state, action);
+      const box = typeof locator.boundingBox === 'function' ? await locator.boundingBox({ timeout: 1500 }).catch(() => null) : null;
+      if (box) {
+        this.emitAgentCursor(box.x + box.width / 2, box.y + box.height / 2, 'type', action.ref || action.selector || 'input');
+      }
       await this.performType(state, locator, action);
       return { action: action.type, tabId: state.id, url: state.page.url(), output: 'Text entered' };
     }
@@ -2990,6 +3663,8 @@ export class CausyneBrowser {
         throw new Error('Browser engine does not support viewport resizing');
       }
       await state.page.setViewportSize({ width, height });
+      this.cachedWidth = width;
+      this.cachedHeight = height;
       return { action: action.type, tabId: state.id, url: state.page.url(), output: `Viewport set to ${width}x${height}` };
     }
     if (action.type === 'back') {
@@ -3083,7 +3758,7 @@ export class CausyneBrowser {
 const sharedBrowsers = new Map<string, CausyneBrowser>();
 
 export function causyneBrowser(options?: { workspace?: string }): CausyneBrowser {
-  const workspace = path.resolve(options?.workspace ?? process.cwd());
+  const workspace = canonicalWorkspacePath(options?.workspace ?? process.cwd());
   let browser = sharedBrowsers.get(workspace);
   if (!browser) {
     browser = new CausyneBrowser({ workspace });
@@ -3110,7 +3785,8 @@ const INTERACTIVE_BROWSER_ACTIONS = new Set([
   'selectOption', 'select',
   'keyPress', 'press',
   'hover',
-  'upload'
+  'upload',
+  'evaluate'
 ]);
 
 export function validateBrowserActSandbox(
@@ -3153,7 +3829,7 @@ export function validateBrowserActSandbox(
         return { allowed: false, reason: 'Cannot navigate the agent browser to an internal or invalid URL', risk: 'forbidden' };
       }
     }
-    if (action.type === 'download' || action.type === 'screenshot') {
+    if (action.type === 'download' || (action.type === 'screenshot' && action.inline !== true)) {
       const out = typeof action.outputFile === 'string' ? action.outputFile : '';
       if (!out || !isPathAllowed(path.resolve(workspaceRoot, out))) {
         return { allowed: false, reason: 'Browser downloads must stay inside the selected workspace', risk: 'forbidden' };

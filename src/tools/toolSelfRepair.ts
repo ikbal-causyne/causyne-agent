@@ -1367,8 +1367,9 @@ export function selfRepairToolCall(
 
   // Route `patch` calls carrying V4A patch text (`patch` or `diff` with `*** Begin Patch`) to `apply_patch`
   let effectiveCanonicalName = canonicalName;
+  const rawLower = rawName.trim().toLowerCase();
   if (
-    rawName.trim().toLowerCase() === 'patch'
+    rawLower === 'patch'
     && (
       typeof decodedInput.patch === 'string'
       || (typeof decodedInput.diff === 'string' && decodedInput.diff.includes('*** Begin Patch'))
@@ -1380,6 +1381,99 @@ export function selfRepairToolCall(
       delete decodedInput.diff;
     }
     allRepairs.push("Routed 'patch' payload with V4A patch text to 'apply_patch'");
+  } else if (
+    rawLower === 'browser_tabs'
+    || rawLower === 'browser_read_page'
+    || rawLower === 'browser_screenshot'
+    || rawLower === 'browser_navigate'
+    || rawLower === 'browser_interact'
+    || rawLower === 'browser_extract'
+    || rawLower === 'browser_inspect'
+    || rawLower === 'browser_console'
+    || rawLower === 'browser_network'
+    || rawLower === 'browser_evaluate'
+  ) {
+    effectiveCanonicalName = 'browser_act';
+    const tabId = typeof decodedInput.tabId === 'string' && decodedInput.tabId.trim() ? decodedInput.tabId.trim() : undefined;
+    let mappedAction: Record<string, unknown>;
+    if (rawLower === 'browser_tabs') {
+      mappedAction = { type: 'listTabs' };
+    } else if (rawLower === 'browser_read_page') {
+      mappedAction = {
+        type: 'read_page',
+        ...(tabId ? { tabId } : {}),
+        ...(typeof decodedInput.maxChars === 'number' ? { maxChars: decodedInput.maxChars } : {}),
+        ...(typeof decodedInput.includeSnapshot === 'boolean' ? { includeSnapshot: decodedInput.includeSnapshot } : {})
+      };
+    } else if (rawLower === 'browser_screenshot') {
+      const outPath = typeof decodedInput.savePath === 'string' && decodedInput.savePath.trim()
+        ? decodedInput.savePath.trim()
+        : (typeof decodedInput.outputFile === 'string' && decodedInput.outputFile.trim() ? decodedInput.outputFile.trim() : undefined);
+      mappedAction = {
+        type: 'screenshot',
+        ...(tabId ? { tabId } : {}),
+        ...(typeof decodedInput.fullPage === 'boolean' ? { fullPage: decodedInput.fullPage } : {}),
+        ...(outPath ? { outputFile: outPath } : { inline: true })
+      };
+    } else if (rawLower === 'browser_navigate') {
+      const navAction = typeof decodedInput.action === 'string' && decodedInput.action.trim() ? decodedInput.action.trim() : 'goto';
+      mappedAction = {
+        type: navAction,
+        ...(tabId ? { tabId } : {}),
+        ...(typeof decodedInput.url === 'string' ? { url: decodedInput.url } : {}),
+        ...(typeof decodedInput.query === 'string' ? { query: decodedInput.query } : {})
+      };
+    } else if (rawLower === 'browser_interact') {
+      const rawAct = typeof decodedInput.action === 'string' && decodedInput.action.trim() ? decodedInput.action.trim() : 'click';
+      const mappedType = rawAct === 'key' ? 'keyPress' : rawAct;
+      const deltaY = typeof decodedInput.deltaY === 'number' && Number.isFinite(decodedInput.deltaY) ? decodedInput.deltaY : undefined;
+      mappedAction = {
+        type: mappedType,
+        ...(tabId ? { tabId } : {}),
+        ...(typeof decodedInput.ref === 'string' ? { ref: decodedInput.ref.replace(/^@+/, '') } : {}),
+        ...(typeof decodedInput.selector === 'string' ? { selector: decodedInput.selector } : {}),
+        ...(typeof decodedInput.x === 'number' ? { x: decodedInput.x } : {}),
+        ...(typeof decodedInput.y === 'number' ? { y: decodedInput.y } : {}),
+        ...(typeof decodedInput.text === 'string' ? { text: decodedInput.text } : {}),
+        ...(typeof decodedInput.key === 'string' ? { key: decodedInput.key } : {}),
+        ...(typeof decodedInput.value === 'string' ? { value: decodedInput.value } : {}),
+        ...(typeof decodedInput.direction === 'string'
+          ? { direction: decodedInput.direction }
+          : (deltaY !== undefined ? { direction: deltaY < 0 ? 'up' : 'down' } : {})),
+        ...(deltaY !== undefined ? { amount: Math.max(1, Math.min(10000, Math.abs(Math.round(deltaY)))) } : {}),
+        ...(typeof decodedInput.ms === 'number' ? { timeout: decodedInput.ms } : {})
+      };
+    } else if (rawLower === 'browser_extract') {
+      const mode = typeof decodedInput.mode === 'string' ? decodedInput.mode.trim() : 'text';
+      mappedAction = {
+        type: mode === 'links' ? 'links' : mode === 'images' ? 'images' : mode === 'forms' ? 'snapshot' : 'extract',
+        ...(tabId ? { tabId } : {}),
+        ...(typeof decodedInput.selector === 'string' ? { selector: decodedInput.selector } : {})
+      };
+    } else if (rawLower === 'browser_inspect') {
+      mappedAction = {
+        type: 'inspect',
+        ...(tabId ? { tabId } : {}),
+        ...(typeof decodedInput.ref === 'string' ? { ref: decodedInput.ref.replace(/^@+/, '') } : {}),
+        ...(typeof decodedInput.selector === 'string' ? { selector: decodedInput.selector } : {}),
+        ...(Array.isArray(decodedInput.styles) ? { styles: decodedInput.styles } : {})
+      };
+    } else if (rawLower === 'browser_console' || rawLower === 'browser_network') {
+      mappedAction = {
+        type: rawLower === 'browser_console' ? 'console' : 'network',
+        ...(tabId ? { tabId } : {}),
+        ...(typeof decodedInput.errorsOnly === 'boolean' ? { errorsOnly: decodedInput.errorsOnly } : {}),
+        ...(typeof decodedInput.limit === 'number' ? { limit: decodedInput.limit } : {})
+      };
+    } else {
+      mappedAction = {
+        type: 'evaluate',
+        ...(tabId ? { tabId } : {}),
+        ...(typeof decodedInput.expression === 'string' ? { expression: decodedInput.expression } : {})
+      };
+    }
+    decodedInput = { actions: [mappedAction] };
+    allRepairs.push(`Routed '${rawName}' to 'browser_act'`);
   }
 
   // 2. Resolve parameter aliases & structural transforms

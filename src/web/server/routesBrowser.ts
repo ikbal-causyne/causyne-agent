@@ -15,7 +15,7 @@ import {
   handleBrowserMcpRpc,
   type JsonRpcMessage
 } from '../skybridgeBrowserMcp.js';
-import { readJsonBody, sendJson } from './security.js';
+import { readJsonBody, readJsonPayload, sendJson } from './security.js';
 import type { SkybridgeContext } from './types.js';
 
 const ALLOWED_INPUT_KINDS = new Set([
@@ -40,11 +40,11 @@ export async function handleBrowserRoutes(
   }
 
   if (req.method === 'POST' && pathname === '/api/mcp/browser') {
-    const body = await readJsonBody(req) as JsonRpcMessage;
-    const reply = await handleBrowserMcpRpc(body, {
+    const payload = await readJsonPayload(req);
+    const mcpOptions = {
       workspaceRoot,
       version,
-      onActivity: (activity) => {
+      onActivity: (activity: { phase: 'start' | 'end'; tool: string; detail: string }) => {
         if (activity.phase === 'start') {
           ctx.setBrowserControlOwner('agent');
           ctx.setBrowserAgentActivity({
@@ -62,7 +62,27 @@ export async function handleBrowserRoutes(
           agentActivity: ctx.getBrowserAgentActivity()
         });
       }
-    });
+    };
+    if (Array.isArray(payload)) {
+      const replies = [];
+      for (const item of payload.slice(0, 32)) {
+        if (!item || typeof item !== 'object') continue;
+        const r = await handleBrowserMcpRpc(item as JsonRpcMessage, mcpOptions);
+        if (r !== null) replies.push(r);
+      }
+      if (replies.length === 0) {
+        res.statusCode = 202;
+        res.end();
+        return true;
+      }
+      sendJson(res, 200, replies);
+      return true;
+    }
+    if (!payload || typeof payload !== 'object') {
+      sendJson(res, 400, { error: 'JSON-RPC request must be an object or array.' });
+      return true;
+    }
+    const reply = await handleBrowserMcpRpc(payload as JsonRpcMessage, mcpOptions);
     if (reply === null) {
       res.statusCode = 202;
       res.end();
@@ -149,7 +169,11 @@ export async function handleBrowserRoutes(
       button: body.button === 'right' || body.button === 'middle' ? body.button : 'left',
       skipFrame: true
     });
-    sendJson(res, 200, { ok: result.ok, controlOwner: ctx.getBrowserControlOwner() });
+    sendJson(res, 200, {
+      ok: result.ok,
+      ...(result.error ? { error: result.error } : {}),
+      controlOwner: ctx.getBrowserControlOwner()
+    });
     return true;
   }
 
@@ -255,6 +279,10 @@ export async function handleBrowserRoutes(
     if (action === 'goto' || action === 'newTab') {
       ctx.setBrowserControlOwner('human');
       let rawUrl = typeof body.url === 'string' ? body.url.trim() : '';
+      if (action === 'goto' && !rawUrl) {
+        sendJson(res, 400, { error: 'Enter a URL or search query to navigate.' });
+        return true;
+      }
       if (rawUrl.startsWith('@')) {
         const idx = rawUrl.indexOf(' ');
         const macro = idx === -1 ? rawUrl : rawUrl.slice(0, idx);
@@ -265,15 +293,24 @@ export async function handleBrowserRoutes(
           return true;
         }
         rawUrl = expanded;
-      } else if (rawUrl && !/^https?:\/\//i.test(rawUrl)) {
-        rawUrl = rawUrl.includes('.') || rawUrl.startsWith('localhost')
-          ? `https://${rawUrl}`
-          : (expandSearchMacro('@duckduckgo_search', rawUrl) || `https://duckduckgo.com/?q=${encodeURIComponent(rawUrl)}`);
+      } else if (rawUrl && !/^[A-Za-z][A-Za-z\d+.-]*:(?!\d+(?:[/?#]|$))/.test(rawUrl)) {
+        const lower = rawUrl.toLowerCase();
+        const isLocal = lower.startsWith('localhost')
+          || lower.startsWith('127.0.0.1')
+          || lower.startsWith('[::1]');
+        if (isLocal) {
+          rawUrl = `http://${rawUrl}`;
+        } else if (rawUrl.includes('.') && !/\s/.test(rawUrl)) {
+          rawUrl = `https://${rawUrl}`;
+        } else {
+          rawUrl = expandSearchMacro('@duckduckgo_search', rawUrl)
+            || `https://duckduckgo.com/?q=${encodeURIComponent(rawUrl)}`;
+        }
       }
       const actions: Array<{ type: 'viewport'; width: number; height: number } | { type: 'newTab'; url?: string } | { type: 'goto'; url: string }> = [
         action === 'newTab'
           ? { type: 'newTab', ...(rawUrl ? { url: rawUrl } : {}) }
-          : { type: 'goto', url: rawUrl || 'about:blank' }
+          : { type: 'goto', url: rawUrl }
       ];
       const reqW = Number(body.width);
       const reqH = Number(body.height);
@@ -285,6 +322,9 @@ export async function handleBrowserRoutes(
         });
       }
       await browser.run(actions, { workspace: workspaceRoot });
+      browser.recordHumanAction(action === 'newTab'
+        ? `User opened a new browser tab${rawUrl ? ` to ${rawUrl}` : ''}`
+        : `User navigated via URL bar to ${rawUrl}`);
       const frame = await browser.captureLiveFrame({ ensureStarted: true });
       sendJson(res, 200, { ok: true, controlOwner: ctx.getBrowserControlOwner(), ...frame });
       return true;

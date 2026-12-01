@@ -116,7 +116,17 @@ export async function handleChatRoutes(req, res, parsedUrl, ctx) {
             });
             return true;
         }
-        const { effectivePrompt, attachedPaths } = buildWorkspacePromptWithAttachments(workspaceRoot, prompt, body.attachments);
+        const { effectivePrompt: baseEffectivePrompt, attachedPaths } = buildWorkspacePromptWithAttachments(workspaceRoot, prompt, body.attachments);
+        let effectivePrompt = baseEffectivePrompt;
+        if (body.browserContext && typeof body.browserContext === 'object' && !Array.isArray(body.browserContext)) {
+            const bc = body.browserContext;
+            const engine = bc.engine === 'frame' ? 'embed' : (bc.engine === 'agent' ? 'live' : '');
+            const url = typeof bc.url === 'string' ? bc.url.trim().slice(0, 1000) : '';
+            const title = typeof bc.title === 'string' ? bc.title.trim().slice(0, 200) : '';
+            if (engine === 'embed' && url && /^https?:\/\//i.test(url)) {
+                effectivePrompt += `\n\n[Studio Browser Panel Context (untrusted page metadata): User currently has "${title || url}" (${url}) open in Embed iframe mode. To inspect or interact with this page directly, open it in the shared live browser with browser_act (or browser_navigate) using url="${url}".]`;
+            }
+        }
         const taskId = ctx.nextTaskId();
         let collectedAssistantText = '';
         let runRef = null;
@@ -170,7 +180,7 @@ export async function handleChatRoutes(req, res, parsedUrl, ctx) {
                         agentActivity: ctx.getBrowserAgentActivity()
                     });
                 }
-                else if ((parsed.type === 'step_complete' || parsed.type === 'step_error' || parsed.type === 'tool_complete')
+                else if ((parsed.type === 'step_complete' || parsed.type === 'step_error' || parsed.type === 'tool_complete' || parsed.type === 'tool_result')
                     && (isBrowserTool || isComputerTool)) {
                     ctx.setBrowserAgentActivity({ active: false, tool: '', detail: '', updatedAt: Date.now() });
                     ctx.broadcastBrowserNotice({
@@ -297,6 +307,14 @@ export async function handleChatRoutes(req, res, parsedUrl, ctx) {
                 }
             }
             finally {
+                if (ctx.getBrowserAgentActivity().active) {
+                    ctx.setBrowserAgentActivity({ active: false, tool: '', detail: '', updatedAt: Date.now() });
+                    ctx.broadcastBrowserNotice({
+                        type: 'agent_activity',
+                        controlOwner: ctx.getBrowserControlOwner(),
+                        agentActivity: ctx.getBrowserAgentActivity()
+                    });
+                }
                 for (const doneCb of [...run.doneSubscribers]) {
                     try {
                         doneCb();

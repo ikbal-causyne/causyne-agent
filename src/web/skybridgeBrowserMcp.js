@@ -216,6 +216,59 @@ export const CAUSYNE_BROWSER_MCP_TOOLS = [
             },
             additionalProperties: false
         }
+    },
+    {
+        name: 'browser_inspect',
+        description: 'Inspect a specific DOM element in Causyne\'s shared browser by CSS selector or @ref: returns tagName, id, className, text, bounding box, attributes, and computed CSS styles.',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                selector: { type: 'string', description: 'CSS selector to inspect.' },
+                ref: { type: 'string', description: 'Element ref handle from browser_read_page (e.g. "e3" or "@e3").' },
+                styles: { type: 'array', items: { type: 'string' }, description: 'Optional CSS properties to inspect.' },
+                tabId: { type: 'string', description: 'Optional tab ID. Defaults to the active tab.' }
+            },
+            additionalProperties: false
+        }
+    },
+    {
+        name: 'browser_console',
+        description: 'Read recent console messages and uncaught runtime errors captured from the active tab in Causyne\'s live shared browser.',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                errorsOnly: { type: 'boolean', description: 'Return only errors and warnings (default false).' },
+                limit: { type: 'integer', minimum: 1, maximum: 150, description: 'Maximum entries to return (default 50).' },
+                tabId: { type: 'string', description: 'Optional tab ID. Defaults to the active tab.' }
+            },
+            additionalProperties: false
+        }
+    },
+    {
+        name: 'browser_network',
+        description: 'Read recent HTTP network requests, response status codes, and failed requests captured from the active tab in Causyne\'s live shared browser.',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                errorsOnly: { type: 'boolean', description: 'Return only failed requests and HTTP 4xx/5xx responses (default false).' },
+                limit: { type: 'integer', minimum: 1, maximum: 150, description: 'Maximum entries to return (default 50).' },
+                tabId: { type: 'string', description: 'Optional tab ID. Defaults to the active tab.' }
+            },
+            additionalProperties: false
+        }
+    },
+    {
+        name: 'browser_evaluate',
+        description: 'Evaluate a JavaScript expression inside the active tab of Causyne\'s live shared browser and return the JSON-serialized result.',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                expression: { type: 'string', description: 'JavaScript expression to evaluate in page context.' },
+                tabId: { type: 'string', description: 'Optional tab ID. Defaults to the active tab.' }
+            },
+            required: ['expression'],
+            additionalProperties: false
+        }
     }
 ];
 function cleanStr(value, maxLen = 500) {
@@ -246,7 +299,10 @@ function summarizeAwarenessText(ctx) {
         url: ctx.url,
         title: ctx.title,
         viewport: ctx.viewport,
-        tabs: ctx.tabs
+        tabs: ctx.tabs,
+        ...(ctx.lastHumanAction ? { lastHumanAction: ctx.lastHumanAction } : {}),
+        ...(ctx.recentErrors && ctx.recentErrors.length > 0 ? { recentErrors: ctx.recentErrors } : {}),
+        ...(typeof ctx.networkErrorCount === 'number' && ctx.networkErrorCount > 0 ? { networkErrorCount: ctx.networkErrorCount } : {})
     }, null, 2);
 }
 async function executeBrowserMcpTool(toolName, args, options) {
@@ -341,7 +397,12 @@ async function executeBrowserMcpTool(toolName, args, options) {
     }
     if (toolName === 'browser_navigate') {
         const action = cleanStr(args.action, 32);
-        const url = cleanStr(args.url, 2000);
+        let url = cleanStr(args.url, 2000);
+        if (url && !url.startsWith('@') && !/^[A-Za-z][A-Za-z\d+.-]*:(?!\d+(?:[/?#]|$))/.test(url)) {
+            const lower = url.toLowerCase();
+            const isLocal = lower.startsWith('localhost') || lower.startsWith('127.0.0.1') || lower.startsWith('[::1]');
+            url = `${isLocal ? 'http' : 'https'}://${url}`;
+        }
         const query = cleanStr(args.query, 500);
         let browserAction;
         if (action === 'goto') {
@@ -394,7 +455,7 @@ async function executeBrowserMcpTool(toolName, args, options) {
     }
     if (toolName === 'browser_interact') {
         const action = cleanStr(args.action, 32);
-        const ref = cleanStr(args.ref, 40);
+        const ref = cleanStr(args.ref, 40).replace(/^@+/, '');
         const selector = cleanStr(args.selector, 400);
         const text = typeof args.text === 'string' ? args.text.slice(0, 4000) : '';
         const key = cleanStr(args.key, 64);
@@ -540,6 +601,57 @@ async function executeBrowserMcpTool(toolName, args, options) {
         const text = res[0]?.output || JSON.stringify(res[0]?.data ?? '');
         return {
             content: [{ type: 'text', text: text.slice(0, maxChars) }]
+        };
+    }
+    if (toolName === 'browser_inspect') {
+        const ref = cleanStr(args.ref, 40).replace(/^@+/, '');
+        const selector = cleanStr(args.selector, 400);
+        if (!ref && !selector)
+            throw new Error('browser_inspect requires selector or ref.');
+        const styles = Array.isArray(args.styles) ? args.styles.slice(0, 32).map(s => String(s)) : undefined;
+        const res = await browser.run([{
+                type: 'inspect',
+                ...(tabId ? { tabId } : {}),
+                ...(ref ? { ref } : { selector }),
+                ...(styles ? { styles } : {})
+            }], { workspace: options.workspaceRoot });
+        return {
+            content: [{ type: 'text', text: res[0]?.output || JSON.stringify(res[0]?.data ?? {}, null, 2) }]
+        };
+    }
+    if (toolName === 'browser_console') {
+        const res = await browser.run([{
+                type: 'console',
+                ...(tabId ? { tabId } : {}),
+                errorsOnly: args.errorsOnly === true,
+                limit: clampInt(args.limit, 1, 150, 50)
+            }], { workspace: options.workspaceRoot });
+        return {
+            content: [{ type: 'text', text: res[0]?.output || 'No console messages recorded.' }]
+        };
+    }
+    if (toolName === 'browser_network') {
+        const res = await browser.run([{
+                type: 'network',
+                ...(tabId ? { tabId } : {}),
+                errorsOnly: args.errorsOnly === true,
+                limit: clampInt(args.limit, 1, 150, 50)
+            }], { workspace: options.workspaceRoot });
+        return {
+            content: [{ type: 'text', text: res[0]?.output || 'No network requests recorded.' }]
+        };
+    }
+    if (toolName === 'browser_evaluate') {
+        const expression = typeof args.expression === 'string' ? args.expression.trim() : '';
+        if (!expression)
+            throw new Error('browser_evaluate requires expression.');
+        const res = await browser.run([{
+                type: 'evaluate',
+                ...(tabId ? { tabId } : {}),
+                expression
+            }], { workspace: options.workspaceRoot });
+        return {
+            content: [{ type: 'text', text: res[0]?.output || 'undefined' }]
         };
     }
     throw new Error(`Unknown causyne-browser MCP tool: ${toolName}`);

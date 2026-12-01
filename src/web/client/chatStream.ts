@@ -8,7 +8,12 @@ import {
   updateComposerMetrics
 } from './state.js';
 import { isStudioTabVisible, openStudio } from './studioShell.js';
-import { refreshLiveBrowserState, setBrowserEngine } from './browserPanel.js';
+import {
+  getClientBrowserContext,
+  refreshLiveBrowserState,
+  setBrowserEngine,
+  startLiveBrowserStream
+} from './browserPanel.js';
 import { loadTerminalSessions } from './terminalPanel.js';
 import { loadFiles } from './filesAndCanvas.js';
 import { loadDiff, syncDiffControlsUi } from './diffPanel.js';
@@ -102,7 +107,8 @@ export async function consumeNdjsonStream(
         const tStartLow = String(ev.tool || '').toLowerCase();
         if (tStartLow.includes('browser')) {
           openStudio('browser');
-          setBrowserEngine('agent');
+          if (state.browserEngine !== 'agent') setBrowserEngine('agent');
+          startLiveBrowserStream();
         } else if (tStartLow === 'terminal_pty' || tStartLow === 'terminal.pty') {
           openStudio('terminal');
           void loadTerminalSessions();
@@ -148,6 +154,8 @@ export async function consumeNdjsonStream(
           const actLower = String(ev.actionName || ev.message || '').toLowerCase();
           if (actLower.includes('browser')) {
             openStudio('browser');
+            if (state.browserEngine !== 'agent') setBrowserEngine('agent');
+            startLiveBrowserStream();
             void refreshLiveBrowserState(false);
           } else if (
             dom.appEl.classList.contains('studio-open')
@@ -266,7 +274,8 @@ export async function submitPrompt(promptText: string, attachList: string[]): Pr
         permissionPreset: state.permissionPreset,
         mode: presetToLegacyMode(state.permissionPreset),
         sessionId: state.sessionId || undefined,
-        attachments: attachList
+        attachments: attachList,
+        browserContext: getClientBrowserContext()
       }),
       signal: controller.signal
     });

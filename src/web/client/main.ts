@@ -365,6 +365,14 @@ function bindShellAndNavigationEvents(): void {
         closeAllPopovers();
         return;
       }
+      if (
+        document.activeElement === dom.browserUrlInput
+        || document.activeElement === dom.cdpPortInput
+        || document.activeElement === dom.browserImportInput
+      ) {
+        (document.activeElement as HTMLElement).blur();
+        return;
+      }
       if (dom.appEl.classList.contains('studio-open')) { closeStudio(); return; }
       if (state.activeController) { void stopActiveRun(); }
     }
@@ -374,11 +382,11 @@ function bindShellAndNavigationEvents(): void {
 function startBackgroundPollers(): void {
   setInterval(() => {
     if (
-      state.activeController
-      && dom.appEl.classList.contains('studio-open')
+      dom.appEl.classList.contains('studio-open')
       && isStudioTabVisible('browser')
       && state.browserEngine === 'agent'
       && !state.liveStreamConnected
+      && (state.liveBrowserActive || Boolean(state.activeController))
     ) {
       void refreshLiveBrowserState(false);
       startLiveBrowserStream();

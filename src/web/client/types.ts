@@ -128,6 +128,7 @@ export interface LiveBrowserFramePayload {
   mimeType?: string;
   tabs?: BrowserTabInfo[];
   agentActivity?: BrowserAgentActivityState;
+  agentCursor?: { x: number; y: number; kind: string; label?: string } | null;
   snapshot?: string;
   refsCount?: number;
   syncedUrl?: string;

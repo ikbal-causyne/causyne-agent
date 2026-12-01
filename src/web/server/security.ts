@@ -84,10 +84,10 @@ export function sendJson(res: http.ServerResponse, status: number, payload: unkn
   res.end(body);
 }
 
-export async function readJsonBody(
+export async function readJsonPayload(
   req: http.IncomingMessage,
   maxBytes = MAX_JSON_BODY_BYTES
-): Promise<Record<string, any>> {
+): Promise<unknown> {
   const chunks: Buffer[] = [];
   let total = 0;
   for await (const chunk of req) {
@@ -100,7 +100,14 @@ export async function readJsonBody(
   }
   const text = Buffer.concat(chunks).toString('utf8').trim();
   if (!text) return {};
-  const parsed = JSON.parse(text);
+  return JSON.parse(text);
+}
+
+export async function readJsonBody(
+  req: http.IncomingMessage,
+  maxBytes = MAX_JSON_BODY_BYTES
+): Promise<Record<string, any>> {
+  const parsed = await readJsonPayload(req, maxBytes);
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error('JSON request body must be an object.');
   }

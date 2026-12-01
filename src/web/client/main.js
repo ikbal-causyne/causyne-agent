@@ -286,6 +286,12 @@ function bindShellAndNavigationEvents() {
                 closeAllPopovers();
                 return;
             }
+            if (document.activeElement === dom.browserUrlInput
+                || document.activeElement === dom.cdpPortInput
+                || document.activeElement === dom.browserImportInput) {
+                document.activeElement.blur();
+                return;
+            }
             if (dom.appEl.classList.contains('studio-open')) {
                 closeStudio();
                 return;
@@ -298,11 +304,11 @@ function bindShellAndNavigationEvents() {
 }
 function startBackgroundPollers() {
     setInterval(() => {
-        if (state.activeController
-            && dom.appEl.classList.contains('studio-open')
+        if (dom.appEl.classList.contains('studio-open')
             && isStudioTabVisible('browser')
             && state.browserEngine === 'agent'
-            && !state.liveStreamConnected) {
+            && !state.liveStreamConnected
+            && (state.liveBrowserActive || Boolean(state.activeController))) {
             void refreshLiveBrowserState(false);
             startLiveBrowserStream();
         }

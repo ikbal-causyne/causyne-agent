@@ -473,6 +473,7 @@ export function syncBrowserViewportToStage(immediate = false): void {
   if (
     state.browserEngine !== 'agent'
     || !state.liveBrowserActive
+    || state.liveBrowserVisible
     || state.browserViewport !== 'desktop'
     || !dom.appEl.classList.contains('studio-open')
     || !isStudioTabVisible('browser')
@@ -507,7 +508,14 @@ export function syncBrowserViewportToStage(immediate = false): void {
   else viewportSyncTimer = setTimeout(dispatch, 140);
 }
 
+let liveStreamReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let agentCursorHideTimer: ReturnType<typeof setTimeout> | null = null;
+
 export function stopLiveBrowserStream(): void {
+  if (liveStreamReconnectTimer) {
+    clearTimeout(liveStreamReconnectTimer);
+    liveStreamReconnectTimer = null;
+  }
   if (state.liveStreamAbort) {
     try { state.liveStreamAbort.abort(); } catch { /* ignore */ }
     state.liveStreamAbort = null;
@@ -515,12 +523,49 @@ export function stopLiveBrowserStream(): void {
   state.liveStreamConnected = false;
 }
 
+function showAgentCursorPulse(cursor?: { x: number; y: number; kind: string; label?: string } | null): void {
+  const el = dom.liveAgentCursor;
+  if (!el || !cursor || !state.liveBrowserActive || state.browserEngine !== 'agent') return;
+  const imgRect = dom.liveBrowserImg.getBoundingClientRect();
+  const stageRect = dom.liveViewportSurface.getBoundingClientRect();
+  if (!imgRect.width || !imgRect.height || !state.liveBrowserWidth || !state.liveBrowserHeight) return;
+  const srcW = dom.liveBrowserImg.naturalWidth || state.liveBrowserWidth;
+  const srcH = dom.liveBrowserImg.naturalHeight || state.liveBrowserHeight;
+  const boxAspect = imgRect.width / imgRect.height;
+  const srcAspect = srcW / srcH;
+  let renderW = imgRect.width;
+  let renderH = imgRect.height;
+  let offsetX = 0;
+  let offsetY = 0;
+  if (srcAspect > boxAspect) {
+    renderH = imgRect.width / srcAspect;
+    offsetY = (imgRect.height - renderH) / 2;
+  } else if (srcAspect < boxAspect) {
+    renderW = imgRect.height * srcAspect;
+    offsetX = (imgRect.width - renderW) / 2;
+  }
+  const px = (imgRect.left - stageRect.left) + offsetX + (cursor.x / state.liveBrowserWidth) * renderW;
+  const py = (imgRect.top - stageRect.top) + offsetY + (cursor.y / state.liveBrowserHeight) * renderH;
+  el.style.left = `${Math.round(px)}px`;
+  el.style.top = `${Math.round(py)}px`;
+  if (dom.liveAgentCursorLabel) {
+    dom.liveAgentCursorLabel.textContent = cursor.label ? `${cursor.kind} ${cursor.label}` : cursor.kind;
+  }
+  el.hidden = false;
+  if (agentCursorHideTimer) clearTimeout(agentCursorHideTimer);
+  agentCursorHideTimer = setTimeout(() => {
+    if (dom.liveAgentCursor) dom.liveAgentCursor.hidden = true;
+    agentCursorHideTimer = null;
+  }, 1800);
+}
+
 export function updateAgentBrowserBanner(activity?: BrowserAgentActivityState | null): void {
   const active = Boolean(activity && activity.active);
   dom.browserAgentBanner.classList.toggle('visible', active && state.liveBrowserActive);
   dom.liveViewportSurface.classList.toggle('agent-active', active || state.controlOwner === 'agent');
   if (active) {
-    dom.browserAgentBannerText.textContent = 'Causyne is browsing';
+    const detail = activity?.detail ? ` — ${activity.detail}` : '';
+    dom.browserAgentBannerText.textContent = `Causyne is browsing${detail}`;
   }
 }
 
@@ -695,6 +740,8 @@ export function startLiveBrowserStream(): void {
                     : 'Let Causyne browse';
                 }
                 updateAgentBrowserBanner(ev.agentActivity);
+              } else if (ev.type === 'cursor') {
+                showAgentCursorPulse(ev.agentCursor);
               } else if (ev.type === 'frame' || ev.type === 'meta' || ev.type === 'closed') {
                 applyLiveBrowserFrame(ev, streamEpoch);
               }
@@ -709,6 +756,19 @@ export function startLiveBrowserStream(): void {
       if (state.liveStreamAbort === ctrl) {
         state.liveStreamAbort = null;
         state.liveStreamConnected = false;
+        if (
+          !ctrl.signal.aborted
+          && streamEpoch === browserSessionEpoch
+          && state.browserEngine === 'agent'
+          && dom.appEl.classList.contains('studio-open')
+          && isStudioTabVisible('browser')
+        ) {
+          if (liveStreamReconnectTimer) clearTimeout(liveStreamReconnectTimer);
+          liveStreamReconnectTimer = setTimeout(() => {
+            liveStreamReconnectTimer = null;
+            startLiveBrowserStream();
+          }, 1500);
+        }
       }
     }
   })();
@@ -802,6 +862,7 @@ export async function closeBrowserWorkspace(): Promise<void> {
   dom.liveBrowserImg.removeAttribute('src');
   dom.liveViewportSurface.hidden = true;
   dom.browserAgentBanner.classList.remove('visible');
+  if (dom.liveAgentCursor) dom.liveAgentCursor.hidden = true;
   if (dom.browserFrameHost) {
     dom.browserFrameHost.hidden = true;
     dom.browserFrameHost.textContent = '';
@@ -843,8 +904,26 @@ export async function closeBrowserWorkspace(): Promise<void> {
   }
 }
 
+export function getClientBrowserContext(): { engine: 'agent' | 'frame'; url: string; title: string } {
+  if (state.browserEngine === 'frame') {
+    const tab = ensureActiveEmbedTab();
+    return {
+      engine: 'frame',
+      url: tab.mode === 'url' ? tab.url : '',
+      title: tab.title || ''
+    };
+  }
+  return {
+    engine: 'agent',
+    url: dom.browserUrlInput.value || '',
+    title: ''
+  };
+}
+
 export function setBrowserEngine(engine: 'agent' | 'frame'): void {
-  state.browserEngine = engine === 'frame' ? 'frame' : 'agent';
+  const nextEngine = engine === 'frame' ? 'frame' : 'agent';
+  const changed = state.browserEngine !== nextEngine;
+  state.browserEngine = nextEngine;
   syncEngineTogglePills();
   showBrowserError(null);
   setBrowserLoading(false);
@@ -856,18 +935,23 @@ export function setBrowserEngine(engine: 'agent' | 'frame'): void {
     dom.browserUrlInput.classList.remove('is-unknown');
     dom.browserRestoreCard?.classList.remove('visible');
     syncSandboxUi(null);
-    lastRenderedLiveTabsSig = '';
-    dom.browserTabsEl.textContent = '';
-    dom.browserTabsEl.appendChild(dom.browserNewTabBtn);
+    if (changed) {
+      lastRenderedLiveTabsSig = '';
+      dom.browserTabsEl.textContent = '';
+      dom.browserTabsEl.appendChild(dom.browserNewTabBtn);
+    }
     dom.liveViewportSurface.hidden = !state.liveBrowserActive;
     dom.browserEmpty.style.display = state.liveBrowserActive ? 'none' : 'flex';
-    void refreshLiveBrowserState(false);
-    startLiveBrowserStream();
+    if (changed || !state.liveStreamConnected) {
+      void refreshLiveBrowserState(false);
+      startLiveBrowserStream();
+    }
   } else {
     stopLiveBrowserStream();
     dom.liveBrowserImg.style.display = 'none';
     dom.liveViewportSurface.hidden = true;
     dom.browserAgentBanner.classList.remove('visible');
+    if (dom.liveAgentCursor) dom.liveAgentCursor.hidden = true;
     syncEmbedView(true);
   }
 }
@@ -880,8 +964,14 @@ export function openBrowserUrl(rawUrl: string): void {
     return;
   }
   openStudio('browser');
-  setBrowserEngine('frame');
-  navigateActiveEmbedTab(parsed.url);
+  setBrowserEngine('agent');
+  dom.browserUrlInput.value = parsed.url;
+  void runBrowserAction({ action: 'goto', url: parsed.url, ...stageSizePayload() }).then((res) => {
+    if (res && res.active) {
+      startLiveBrowserStream();
+      dom.liveViewportSurface.focus();
+    }
+  });
 }
 
 export function openBrowserArtifact(title: string, htmlOrSvg: string): void {
@@ -958,9 +1048,11 @@ async function sendLiveInput(payload: Record<string, unknown>): Promise<void> {
         headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(payload)
       }).catch(() => null);
-      if (res && !res.ok) {
-        const data = await res.json().catch(() => ({ error: `HTTP ${res.status}` })) as { error?: string };
-        if (data.error) showBrowserError(data.error);
+      if (res) {
+        const data = await res.json().catch(() => ({ error: `HTTP ${res.status}` })) as { ok?: boolean; error?: string };
+        if (!res.ok || data.ok === false) {
+          if (data.error) showBrowserError(data.error);
+        }
       }
     } else {
       await runBrowserAction(Object.assign({ action: payload.kind }, payload));
@@ -1107,8 +1199,8 @@ export function bindBrowserPanelEvents(): void {
   dom.browserErrorFallbackBtn?.addEventListener('click', () => {
     const target = lastFailedUrl || (dom.browserUrlInput.value || '').trim();
     showBrowserError(null);
-    if (target) openBrowserUrl(target);
-    else setBrowserEngine('frame');
+    setBrowserEngine('frame');
+    if (target) navigateActiveEmbedTab(target);
   });
   dom.browserErrorExtBtn?.addEventListener('click', () => {
     const target = lastFailedUrl;
@@ -1274,6 +1366,8 @@ export function bindBrowserPanelEvents(): void {
 
   let lastMoveSent = 0;
   let activePointerId: number | null = null;
+  let activePointerBtn = 'left';
+  let lastValidPointerPt: { x: number; y: number } | null = null;
   dom.liveBrowserImg.addEventListener('pointerdown', (e) => {
     e.preventDefault();
     dom.liveViewportSurface.focus();
@@ -1281,8 +1375,10 @@ export function bindBrowserPanelEvents(): void {
     if (!pt) return;
     state.pointerDragging = true;
     activePointerId = e.pointerId;
+    activePointerBtn = mapMouseButton(e.button);
+    lastValidPointerPt = pt;
     try { dom.liveBrowserImg.setPointerCapture(e.pointerId); } catch { /* ignore */ }
-    void sendLiveInput({ kind: 'mousedown', x: pt.x, y: pt.y, button: mapMouseButton(e.button) });
+    void sendLiveInput({ kind: 'mousedown', x: pt.x, y: pt.y, button: activePointerBtn });
   });
   dom.liveBrowserImg.addEventListener('pointermove', (e) => {
     const now = Date.now();
@@ -1290,7 +1386,10 @@ export function bindBrowserPanelEvents(): void {
     if (now - lastMoveSent < (state.pointerDragging ? 35 : 90)) return;
     lastMoveSent = now;
     const pt = mapViewportCoords(e);
-    if (pt) void sendLiveInput({ kind: 'mousemove', x: pt.x, y: pt.y });
+    if (pt) {
+      lastValidPointerPt = pt;
+      void sendLiveInput({ kind: 'mousemove', x: pt.x, y: pt.y });
+    }
   });
   const finishPointerDrag = (e: PointerEvent): void => {
     if (!state.pointerDragging) return;
@@ -1299,66 +1398,101 @@ export function bindBrowserPanelEvents(): void {
       try { dom.liveBrowserImg.releasePointerCapture(activePointerId); } catch { /* ignore */ }
       activePointerId = null;
     }
-    const pt = mapViewportCoords(e);
-    if (pt) void sendLiveInput({ kind: 'mouseup', x: pt.x, y: pt.y, button: mapMouseButton(e.button) });
+    const pt = mapViewportCoords(e) ?? lastValidPointerPt;
+    if (pt) {
+      lastValidPointerPt = pt;
+      void sendLiveInput({ kind: 'mouseup', x: pt.x, y: pt.y, button: mapMouseButton(e.button) });
+    }
   };
   dom.liveBrowserImg.addEventListener('pointerup', finishPointerDrag);
   dom.liveBrowserImg.addEventListener('pointercancel', finishPointerDrag);
   dom.liveBrowserImg.addEventListener('lostpointercapture', () => {
+    if (state.pointerDragging && lastValidPointerPt) {
+      void sendLiveInput({ kind: 'mouseup', x: lastValidPointerPt.x, y: lastValidPointerPt.y, button: activePointerBtn });
+    }
     state.pointerDragging = false;
     activePointerId = null;
   });
   dom.liveBrowserImg.addEventListener('dblclick', (e) => {
+    // Prevent native image text/drag selection; double-click is already delivered by the 2 mousedown/mouseup cycles.
     e.preventDefault();
-    const pt = mapViewportCoords(e);
-    if (pt) void sendLiveInput({ kind: 'dblclick', x: pt.x, y: pt.y });
   });
   dom.liveBrowserImg.addEventListener('contextmenu', (e) => {
+    // Prevent host browser menu; right-click is already delivered by pointerdown/pointerup with button="right".
     e.preventDefault();
-    const pt = mapViewportCoords(e);
-    if (pt) void sendLiveInput({ kind: 'contextmenu', x: pt.x, y: pt.y, button: 'right' });
   });
 
   let wheelTimer: ReturnType<typeof setTimeout> | null = null;
   let wheelDx = 0;
   let wheelDy = 0;
+  let wheelPt: { x: number; y: number } | null = null;
   dom.liveBrowserImg.addEventListener('wheel', (e) => {
     e.preventDefault();
-    wheelDx += e.deltaX;
-    wheelDy += e.deltaY;
+    const scale = e.deltaMode === 1 ? 40 : (e.deltaMode === 2 ? 400 : 1);
+    wheelDx += e.deltaX * scale;
+    wheelDy += e.deltaY * scale;
+    const pt = mapViewportCoords(e);
+    if (pt) wheelPt = pt;
     if (wheelTimer) return;
     wheelTimer = setTimeout(() => {
       const dx = Math.round(wheelDx);
       const dy = Math.round(wheelDy);
+      const targetPt = wheelPt;
       wheelDx = 0;
       wheelDy = 0;
       wheelTimer = null;
-      void sendLiveInput({ kind: 'wheel', deltaX: dx, deltaY: dy });
-    }, 60);
+      void sendLiveInput({
+        kind: 'wheel',
+        deltaX: dx,
+        deltaY: dy,
+        ...(targetPt ? { x: targetPt.x, y: targetPt.y } : {})
+      });
+    }, 55);
   }, { passive: false });
 
   const keyMap: Record<string, string> = {
     Enter: 'Enter', Backspace: 'Backspace', Delete: 'Delete', Tab: 'Tab', Escape: 'Escape',
     ArrowUp: 'ArrowUp', ArrowDown: 'ArrowDown', ArrowLeft: 'ArrowLeft', ArrowRight: 'ArrowRight',
-    Home: 'Home', End: 'End', PageUp: 'PageUp', PageDown: 'PageDown'
+    Home: 'Home', End: 'End', PageUp: 'PageUp', PageDown: 'PageDown', ' ': 'Space'
   };
   dom.liveViewportSurface.addEventListener('keydown', (e) => {
     if (!state.liveBrowserActive || state.browserEngine !== 'agent') return;
+    if (e.isComposing || e.keyCode === 229) return;
     const mod = e.metaKey || e.ctrlKey;
     if (mod && e.key.toLowerCase() === 'v') return;
+    if (e.key === 'Shift' || e.key === 'Control' || e.key === 'Meta' || e.key === 'Alt') return;
     e.preventDefault();
     e.stopPropagation();
-    if (mod && e.key.length === 1) {
-      const prefix = e.metaKey ? 'Meta+' : 'Control+';
-      void sendLiveInput({ kind: 'key', key: prefix + e.key.toLowerCase() });
+
+    const mappedSpecial = keyMap[e.key];
+    if (mappedSpecial) {
+      const mods: string[] = [];
+      if (e.ctrlKey) mods.push('Control');
+      if (e.metaKey) mods.push('Meta');
+      if (e.altKey) mods.push('Alt');
+      if (e.shiftKey) mods.push('Shift');
+      const chord = mods.length > 0 ? `${mods.join('+')}+${mappedSpecial}` : mappedSpecial;
+      void sendLiveInput({ kind: 'key', key: chord });
       return;
     }
-    if (e.key.length === 1 && !e.altKey) {
-      void sendLiveInput({ kind: 'type', text: e.key });
-      return;
+    if (e.key.length === 1) {
+      if (mod || e.altKey) {
+        const mods: string[] = [];
+        if (e.ctrlKey) mods.push('Control');
+        if (e.metaKey) mods.push('Meta');
+        if (e.altKey) mods.push('Alt');
+        if (e.shiftKey) mods.push('Shift');
+        void sendLiveInput({ kind: 'key', key: `${mods.join('+')}+${e.key.toLowerCase()}` });
+      } else {
+        // Dispatch through keyboard.press so real keydown/keypress/keyup fire (Spacebar, shortcuts, editors, games)
+        void sendLiveInput({ kind: 'key', key: e.key });
+      }
     }
-    const mapped = keyMap[e.key];
-    if (mapped) void sendLiveInput({ kind: 'key', key: mapped });
+  });
+  dom.liveViewportSurface.addEventListener('compositionend', (e) => {
+    if (!state.liveBrowserActive || state.browserEngine !== 'agent') return;
+    const txt = (e as CompositionEvent).data || '';
+    if (txt) void sendLiveInput({ kind: 'paste', text: txt });
   });
   dom.liveViewportSurface.addEventListener('paste', (e) => {
     if (!state.liveBrowserActive || state.browserEngine !== 'agent') return;

@@ -10,6 +10,7 @@ import { redactProviderSecrets } from '../providers/byokHttp.js';
 import { closeAll as closeAllMcpServers } from '../mcp/mcpRegistry.js';
 import { lspSessionManager } from '../lsp/lspClient.js';
 import { backgroundTaskManager } from '../backgroundTasks.js';
+import { BrowserCapabilityError, closeCausyneBrowser } from '../browser/causyneBrowser.js';
 import { ptyTerminalManager } from '../tools/ptyTerminal.js';
 import { renderSkybridgeHtml, getCausyneFaviconSvg } from './skybridgeUi.js';
 import { SAFE_SESSION_ID_RE, applySecurityHeaders, isAllowedSkybridgeHost, isAllowedSkybridgeOrigin, sendJson, timingSafeBearerMatch } from './server/security.js';
@@ -184,17 +185,27 @@ export async function startSkybridgeServer(options = {}) {
         catch (err) {
             const code = typeof err === 'object' && err !== null && 'code' in err ? String(err.code) : '';
             const status = code === 'ENOENT' ? 404 : 400;
+            const rawDetail = redactProviderSecrets(err instanceof Error ? err.message : String(err))
+                .replace(/[\r\n]+/g, ' ')
+                .trim()
+                .slice(0, 300);
             auditLog.log({
                 event: 'skybridge_request_error',
                 path: pathname,
                 status,
-                detail: redactProviderSecrets(err instanceof Error ? err.message : String(err)).slice(0, 300)
+                detail: rawDetail
             });
+            const isBrowserRoute = pathname.startsWith('/api/browser');
             const safeError = status === 404
                 ? 'Requested workspace resource was not found.'
-                : 'Skybridge request could not be processed.';
+                : (isBrowserRoute && rawDetail
+                    ? rawDetail
+                    : 'Skybridge request could not be processed.');
+            const extra = err instanceof BrowserCapabilityError
+                ? { requiresConsent: err.requiresConsent === true, code: 'BROWSER_CAPABILITY_UNAVAILABLE' }
+                : {};
             if (!res.headersSent)
-                sendJson(res, status, { error: safeError });
+                sendJson(res, status, { error: safeError, ...extra });
             else if (!res.writableEnded)
                 res.end();
         }
@@ -235,6 +246,7 @@ export async function startSkybridgeServer(options = {}) {
             activeRuns.clear();
             await Promise.race([
                 Promise.allSettled([
+                    Promise.resolve().then(() => closeCausyneBrowser()),
                     Promise.resolve().then(() => closeAllMcpServers()),
                     Promise.resolve().then(() => lspSessionManager.shutdownAll()),
                     Promise.resolve().then(() => backgroundTaskManager.stopAll()),

@@ -73,7 +73,7 @@ function renderResults(queries, results) {
     lines.push(`Search engine used: ${engines.length > 0 ? engines.join(', ') : 'unknown'}`);
     return lines.join('\n').trim();
 }
-async function executeSingleQuery(query) {
+async function executeSingleQuery(query, workspace) {
     let lightweightFailure = '';
     try {
         const results = normalizeSearchResults(await searchPublicWeb(query));
@@ -85,7 +85,7 @@ async function executeSingleQuery(query) {
         lightweightFailure = error instanceof Error ? error.message : String(error);
     }
     try {
-        const results = normalizeSearchResults(await causyneBrowser().search(query, { skipPublicFallback: true }));
+        const results = normalizeSearchResults(await causyneBrowser(workspace ? { workspace } : undefined).search(query, { skipPublicFallback: true }));
         if (results.length > 0)
             return { results };
         return { results: [], error: `${lightweightFailure}; rendered search returned no safe results` };
@@ -123,7 +123,8 @@ export const webSearch = {
             additionalProperties: false
         }
     },
-    async execute(args) {
+    async execute(args, sandbox) {
+        const workspace = sandbox?.parentLoop?.workspaceRoot ?? sandbox?.workspaceRoot;
         const collected = [];
         if (Array.isArray(args?.queries) && args.queries.length > 0) {
             if (args.queries.length > MAX_BATCH_QUERIES) {
@@ -150,7 +151,7 @@ export const webSearch = {
             return { success: false, error: 'Search query must be a string' };
         }
         const dedupedQueries = [...new Set(collected)];
-        const settled = await Promise.all(dedupedQueries.map((q) => executeSingleQuery(q)));
+        const settled = await Promise.all(dedupedQueries.map((q) => executeSingleQuery(q, workspace)));
         const nonEmptyBuckets = settled.map((s) => s.results).filter((b) => b.length > 0);
         if (nonEmptyBuckets.length === 0) {
             const firstErr = settled.find((s) => s.error);

@@ -298,12 +298,14 @@ process.stdin.on('end', () => {
     assert.ok(calls[0].function.arguments.includes('game.js'));
   });
 
-  test('mapNativeToolToCausyne maps openbrowserurl to desktop.open', async () => {
+  test('mapNativeToolToCausyne maps openbrowserurl to shared browser_act', async () => {
     const { mapNativeToolToCausyne } = await import('../src/providers/antigravity.js');
     const mapped = mapNativeToolToCausyne('openbrowserurl', { Url: 'http://localhost:8080' }, 0);
     assert.ok(mapped);
-    assert.strictEqual(mapped.function.name, 'desktop.open');
-    assert.deepStrictEqual(JSON.parse(mapped.function.arguments), { target: 'http://localhost:8080' });
+    assert.strictEqual(mapped.function.name, 'browser_act');
+    assert.deepStrictEqual(JSON.parse(mapped.function.arguments), {
+      actions: [{ type: 'goto', url: 'http://localhost:8080' }]
+    });
   });
 
   test('multi-turn calls reuse conversation_id with --conversation', { skip: process.platform === 'win32' }, async () => {
@@ -420,14 +422,16 @@ describe('mapNativeToolToCausyne advanced mappings', () => {
     assert.deepStrictEqual(args.edits, [{ old_string: 'const speed = 1;', new_string: 'const speed = 5;' }]);
   });
 
-  test('maps browser_subagent with URL to desktop.open', async () => {
+  test('maps browser_subagent with URL to shared browser_act', async () => {
     const { mapNativeToolToCausyne } = await import('../src/providers/antigravity.js');
     const mapped = mapNativeToolToCausyne('browser_subagent', {
       Task: 'Navigate to http://localhost:8081/ and verify the 3D scene'
     }, 0);
     assert.ok(mapped);
-    assert.strictEqual(mapped.function.name, 'desktop.open');
-    assert.deepStrictEqual(JSON.parse(mapped.function.arguments), { target: 'http://localhost:8081/' });
+    assert.strictEqual(mapped.function.name, 'browser_act');
+    assert.deepStrictEqual(JSON.parse(mapped.function.arguments), {
+      actions: [{ type: 'goto', url: 'http://localhost:8081/' }, { type: 'read_page' }]
+    });
   });
 
   test('maps manage_task list and kill to process_list and proc_term', async () => {

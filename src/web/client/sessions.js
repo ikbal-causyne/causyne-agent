@@ -4,6 +4,7 @@ import { renderAttachmentChips } from './composer.js';
 import { loadFiles, setCanvasPreviewMode, syncArtifactVersionSelect } from './filesAndCanvas.js';
 import { loadDiff, syncDiffControlsUi } from './diffPanel.js';
 import { refreshLiveBrowserState, setBrowserEngine, startLiveBrowserStream } from './browserPanel.js';
+import { isStudioTabVisible } from './studioShell.js';
 import { loadCliOverview } from './cliPanel.js';
 import { appendUserTurn, createAssistantTurn, resetThreadSpacer } from './turnView.js';
 import { loadPermissionPresets, syncPermissionPresetLock } from './permissionPresetsUi.js';
@@ -236,7 +237,7 @@ export function applySessionWorkspace(nextSessionId) {
             void loadFiles(state.currentDir, dom.fileFilterEl.value || '');
         else if (state.studioTab === 'cli')
             void loadCliOverview();
-        else if (state.studioTab === 'browser' && state.browserEngine === 'agent') {
+        else if (isStudioTabVisible('browser') && state.browserEngine === 'agent') {
             void refreshLiveBrowserState(false);
             startLiveBrowserStream();
         }

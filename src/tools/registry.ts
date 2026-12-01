@@ -487,7 +487,7 @@ export async function getDynamicTools(permissionPresetOrMode: string | undefined
     ]);
     tools = tools.filter(t => !readOnlyCulled.has(t.name));
   } else if (activePreset === 'workspace-write') {
-    const restrictedTools = new Set(['proc_term', 'manage_local_dependencies']);
+    const restrictedTools = new Set(['proc_term']);
     tools = tools.filter(t => !restrictedTools.has(t.name));
   }
 

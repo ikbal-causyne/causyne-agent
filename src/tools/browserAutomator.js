@@ -7,6 +7,11 @@ const SUPPORTED_ACTION_TYPES = [
     'search',
     'goto', 'open', 'navigate', 'preview',
     'snapshot', 'scrape',
+    'readPage', 'read_page',
+    'inspect',
+    'console',
+    'network',
+    'evaluate',
     'click', 'clickIndex',
     'type', 'typeIndex', 'fill',
     'selectOption', 'select',
@@ -64,9 +69,12 @@ export const browserAct = {
                             url: { type: 'string', description: 'Public http(s) URL or @macro_search shorthand for goto/newTab.' },
                             macro: { type: 'string', description: 'Search macro such as @google_search, @youtube_search, @wikipedia_search, @reddit_search, @amazon_search.' },
                             query: { type: 'string', description: 'Search query for search action or search macro.' },
-                            ref: { type: 'string', description: 'Current accessibility ref, for example e12.' },
+                            ref: { type: 'string', description: 'Current accessibility ref, for example e12 or @e12.' },
                             index: { type: 'number', description: 'Legacy numeric form of an accessibility ref.' },
                             selector: { type: 'string', description: 'CSS selector when a current accessibility ref is unavailable.' },
+                            x: { type: 'number', description: 'Viewport X coordinate in pixels for coordinate click or hover.' },
+                            y: { type: 'number', description: 'Viewport Y coordinate in pixels for coordinate click or hover.' },
+                            button: { type: 'string', enum: ['left', 'right', 'middle'], description: 'Mouse button for coordinate click.' },
                             text: { type: 'string' },
                             value: { type: 'string' },
                             option: { type: 'string', description: 'Option value or visible label for selectOption/select.' },
@@ -79,7 +87,13 @@ export const browserAct = {
                             direction: { type: 'string', enum: ['up', 'down', 'left', 'right'] },
                             amount: { type: 'number' },
                             offset: { type: 'number', description: 'Character offset for a paged accessibility snapshot or links pagination.' },
-                            limit: { type: 'number', description: 'Maximum number of links or images to return.' },
+                            limit: { type: 'number', description: 'Maximum number of links, images, console, or network entries to return.' },
+                            maxChars: { type: 'number', description: 'Maximum visible text characters for read_page (500-24000).' },
+                            includeSnapshot: { type: 'boolean', description: 'Include accessibility tree refs in read_page (default true).' },
+                            errorsOnly: { type: 'boolean', description: 'Only return errors/warnings for console or failed/4xx/5xx for network.' },
+                            expression: { type: 'string', description: 'JavaScript expression for evaluate action.' },
+                            styles: { type: 'array', items: { type: 'string' }, description: 'Computed CSS property names for inspect action.' },
+                            inline: { type: 'boolean', description: 'For screenshot: capture inline image pixels directly for visual inspection without requiring outputFile.' },
                             timeout: { type: 'number', description: 'Wait timeout in milliseconds for wait action.' },
                             waitForNetwork: { type: 'boolean', description: 'Wait for networkidle during wait action.' },
                             dismissConsent: { type: 'boolean', description: 'Automatically dismiss common cookie/consent banners.' },
@@ -113,7 +127,33 @@ export const browserAct = {
             const workspace = sandbox?.parentLoop?.workspaceRoot ?? sandbox?.workspaceRoot ?? sandbox?.workspacePaths?.[0] ?? process.cwd();
             const actions = normalizeActions(args);
             const results = await causyneBrowser({ workspace }).run(actions, { workspace });
-            return { success: true, output: JSON.stringify(results, null, 2), data: results };
+            let inlineImage = null;
+            const sanitized = results.map((entry) => {
+                if (entry && typeof entry.imageBase64 === 'string' && entry.imageBase64) {
+                    inlineImage = {
+                        base64: entry.imageBase64,
+                        mimeType: entry.mimeType || 'image/jpeg',
+                        filename: entry.url ? `browser-${entry.tabId || 'active'}.${entry.mimeType === 'image/png' ? 'png' : 'jpg'}` : 'browser-viewport.jpg'
+                    };
+                    const { imageBase64: _img, ...rest } = entry;
+                    return rest;
+                }
+                return entry;
+            });
+            const textOutput = JSON.stringify(sanitized, null, 2);
+            if (inlineImage) {
+                const img = inlineImage;
+                return {
+                    success: true,
+                    _is_image_marker: true,
+                    base64: img.base64,
+                    mimeType: img.mimeType,
+                    filename: img.filename,
+                    output: textOutput,
+                    data: sanitized
+                };
+            }
+            return { success: true, output: textOutput, data: sanitized };
         }
         catch (error) {
             if (error instanceof BrowserBatchError) {
