@@ -45,9 +45,6 @@ function applyPlatformShortcutLabels(): void {
 }
 
 export function setStartWorkspaceLabel(name: string): void {
-  if (dom.startWorkspaceLabel) {
-    dom.startWorkspaceLabel.textContent = name || 'Workspace tools';
-  }
   if (dom.filesRootLabel) {
     dom.filesRootLabel.textContent = name || 'Workspace';
     dom.filesRootLabel.title = name || 'Workspace';

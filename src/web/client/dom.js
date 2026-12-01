@@ -63,7 +63,6 @@ export const dom = {
     studioCloseBtn: byId('studio-close-btn'),
     studioResizer: byId('studio-resizer'),
     studioRoot: maybeById('studio-pane-root'),
-    startWorkspaceLabel: maybeById('start-workspace-label'),
     startFilesBtn: maybeById('start-files-btn'),
     startTerminalBtn: maybeById('start-terminal-btn'),
     startShellSelect: maybeById('start-shell-select'),

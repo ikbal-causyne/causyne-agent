@@ -1,4 +1,3 @@
-import { renderCausyneMarkSvg } from './brandMark.js';
 export function renderStudioHtml() {
     return [
         '  <div id="studio-resizer" class="studio-resizer" role="separator" aria-orientation="vertical" aria-label="Resize panel"></div>',
@@ -48,15 +47,6 @@ export function renderStudioHtml() {
         '      <div class="studio-pane" data-pane="start">',
         '        <div class="studio-start-wrap">',
         '          <div class="start-deck">',
-        '            <header class="start-deck-header">',
-        '              <div class="start-deck-emblem" aria-hidden="true">',
-        `                ${renderCausyneMarkSvg(undefined, 'studio-start-mark')}`,
-        '              </div>',
-        '              <div class="start-deck-heading">',
-        '                <span class="start-deck-eyebrow">CAUSYNE STUDIO</span>',
-        '                <span id="start-workspace-label" class="start-deck-ws">Workspace tools</span>',
-        '              </div>',
-        '            </header>',
         '            <div class="start-deck-bento">',
         '              <button id="start-files-btn" class="deck-tile deck-tile-featured" type="button">',
         '                <span class="deck-tile-top">',
@@ -95,7 +85,6 @@ export function renderStudioHtml() {
         '            <div class="deck-tools-section">',
         '              <button id="start-more-btn" class="deck-more-toggle" type="button" aria-expanded="false">',
         '                <span class="deck-more-left">',
-        '                  <span class="deck-more-dot" aria-hidden="true"></span>',
         '                  <span>More tools</span>',
         '                </span>',
         '                <svg class="deck-more-chevron" viewBox="0 0 24 24" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>',

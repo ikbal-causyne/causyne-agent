@@ -902,49 +902,7 @@
   max-width: 392px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
-}
-.start-deck-header {
-  display: flex;
-  align-items: center;
   gap: 12px;
-  padding: 2px 2px 6px;
-}
-.start-deck-emblem {
-  width: 44px;
-  height: 44px;
-  border-radius: 11px;
-  border: 1px solid var(--border-strong);
-  background: linear-gradient(145deg, var(--surface-2) 0%, var(--surface) 100%);
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
-}
-.studio-start-mark {
-  width: 26px;
-  height: 26px;
-  display: block;
-}
-.start-deck-heading {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-.start-deck-eyebrow {
-  font: 600 10.5px/1.2 var(--font-display);
-  letter-spacing: 0.14em;
-  color: var(--lime);
-  text-transform: uppercase;
-}
-.start-deck-ws {
-  font-size: 14.5px;
-  font-weight: 600;
-  color: var(--text);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 .start-deck-bento {
   display: grid;
@@ -1102,13 +1060,6 @@
 }
 .deck-more-toggle:hover { background: var(--surface); color: var(--text); border-color: var(--border); }
 .deck-more-left { display: inline-flex; align-items: center; gap: 8px; }
-.deck-more-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: var(--lime);
-  opacity: 0.75;
-}
 .deck-more-chevron {
   width: 14px;
   height: 14px;

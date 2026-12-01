@@ -39,15 +39,16 @@ describe('Causyne Studio Right Panel — Multi-Tab Dock, Workspace Files, Previe
     const headers = { Authorization: `Bearer ${handle.token}` };
 
     try {
-      // 1. HTML embeds Causyne 6-blade Start Deck mark (NOT copied compass polygon) and updated CSP
+      // 1. HTML serves clean Start Deck without redundant brand/compass chrome and updated CSP
       const rootRes = await fetch(`${handle.origin}/`);
       assert.equal(rootRes.status, 200);
       const csp = String(rootRes.headers.get('content-security-policy') || '');
       assert.match(csp, /img-src 'self' data: blob:/);
       assert.match(csp, /frame-src http: https: blob:/);
       const html = await rootRes.text();
-      assert.match(html, /studio-start-mark/);
-      assert.match(html, /CAUSYNE STUDIO/);
+      assert.match(html, /start-deck-bento/);
+      assert.doesNotMatch(html, /start-deck-header/);
+      assert.doesNotMatch(html, /CAUSYNE STUDIO/);
       assert.doesNotMatch(html, /16\.24 7\.76 14\.12 14\.12/);
       assert.equal(html.includes('innerHTML'), false);
 

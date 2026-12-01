@@ -38,9 +38,6 @@ function applyPlatformShortcutLabels() {
         dom.startKbdBrowser.textContent = isMac ? '⌘⌥T' : 'Ctrl+Alt+T';
 }
 export function setStartWorkspaceLabel(name) {
-    if (dom.startWorkspaceLabel) {
-        dom.startWorkspaceLabel.textContent = name || 'Workspace tools';
-    }
     if (dom.filesRootLabel) {
         dom.filesRootLabel.textContent = name || 'Workspace';
         dom.filesRootLabel.title = name || 'Workspace';
