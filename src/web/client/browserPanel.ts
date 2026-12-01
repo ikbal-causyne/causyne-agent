@@ -904,20 +904,70 @@ export function openBrowserArtifact(title: string, htmlOrSvg: string): void {
   syncEmbedView(true);
 }
 
+export function mapContainedViewportCoords(
+  clientX: number,
+  clientY: number,
+  box: { left: number; top: number; width: number; height: number },
+  viewportWidth: number,
+  viewportHeight: number,
+  naturalWidth = viewportWidth,
+  naturalHeight = viewportHeight
+): { x: number; y: number } | null {
+  if (box.width <= 0 || box.height <= 0 || viewportWidth <= 0 || viewportHeight <= 0) {
+    return null;
+  }
+  const srcW = naturalWidth > 0 ? naturalWidth : viewportWidth;
+  const srcH = naturalHeight > 0 ? naturalHeight : viewportHeight;
+  const boxAspect = box.width / box.height;
+  const srcAspect = srcW / srcH;
+
+  let renderW = box.width;
+  let renderH = box.height;
+  let offsetX = 0;
+  let offsetY = 0;
+  if (srcAspect > boxAspect) {
+    renderH = box.width / srcAspect;
+    offsetY = (box.height - renderH) / 2;
+  } else if (srcAspect < boxAspect) {
+    renderW = box.height * srcAspect;
+    offsetX = (box.width - renderW) / 2;
+  }
+
+  const localX = clientX - box.left - offsetX;
+  const localY = clientY - box.top - offsetY;
+  if (localX < 0 || localY < 0 || localX > renderW || localY > renderH) {
+    return null;
+  }
+  return {
+    x: Math.max(0, Math.min(viewportWidth, Math.round((localX / renderW) * viewportWidth))),
+    y: Math.max(0, Math.min(viewportHeight, Math.round((localY / renderH) * viewportHeight)))
+  };
+}
+
+let liveInputChain: Promise<void> = Promise.resolve();
+
 async function sendLiveInput(payload: Record<string, unknown>): Promise<void> {
-  if (!state.liveBrowserActive) {
-    await runBrowserAction(Object.assign({ action: payload.kind }, payload));
-    return;
-  }
-  if (state.liveStreamConnected) {
-    await fetch(apiUrl('/api/browser/input'), {
-      method: 'POST',
-      headers: authHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify(payload)
-    }).catch(() => null);
-  } else {
-    await runBrowserAction(Object.assign({ action: payload.kind }, payload));
-  }
+  const dispatch = async (): Promise<void> => {
+    if (!state.liveBrowserActive) {
+      await runBrowserAction(Object.assign({ action: payload.kind }, payload));
+      return;
+    }
+    if (state.liveStreamConnected) {
+      const res = await fetch(apiUrl('/api/browser/input'), {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(payload)
+      }).catch(() => null);
+      if (res && !res.ok) {
+        const data = await res.json().catch(() => ({ error: `HTTP ${res.status}` })) as { error?: string };
+        if (data.error) showBrowserError(data.error);
+      }
+    } else {
+      await runBrowserAction(Object.assign({ action: payload.kind }, payload));
+    }
+  };
+  liveInputChain = liveInputChain.then(dispatch, dispatch);
+  return liveInputChain;
 }
 
 async function syncChromeTab(port: number, targetId: string, includeCookies: boolean): Promise<void> {
@@ -1207,21 +1257,31 @@ export function bindBrowserPanelEvents(): void {
 
   const mapViewportCoords = (e: MouseEvent): { x: number; y: number } | null => {
     const rect = dom.liveBrowserImg.getBoundingClientRect();
-    if (!rect.width || !rect.height) return null;
-    return {
-      x: Math.round(((e.clientX - rect.left) / rect.width) * state.liveBrowserWidth),
-      y: Math.round(((e.clientY - rect.top) / rect.height) * state.liveBrowserHeight)
-    };
+    return mapContainedViewportCoords(
+      e.clientX,
+      e.clientY,
+      rect,
+      state.liveBrowserWidth,
+      state.liveBrowserHeight,
+      dom.liveBrowserImg.naturalWidth || state.liveBrowserWidth,
+      dom.liveBrowserImg.naturalHeight || state.liveBrowserHeight
+    );
   };
   const mapMouseButton = (btn: number): string => (btn === 2 ? 'right' : btn === 1 ? 'middle' : 'left');
 
+  dom.liveBrowserImg.draggable = false;
+  dom.liveBrowserImg.addEventListener('dragstart', (e) => { e.preventDefault(); });
+
   let lastMoveSent = 0;
+  let activePointerId: number | null = null;
   dom.liveBrowserImg.addEventListener('pointerdown', (e) => {
     e.preventDefault();
     dom.liveViewportSurface.focus();
     const pt = mapViewportCoords(e);
     if (!pt) return;
     state.pointerDragging = true;
+    activePointerId = e.pointerId;
+    try { dom.liveBrowserImg.setPointerCapture(e.pointerId); } catch { /* ignore */ }
     void sendLiveInput({ kind: 'mousedown', x: pt.x, y: pt.y, button: mapMouseButton(e.button) });
   });
   dom.liveBrowserImg.addEventListener('pointermove', (e) => {
@@ -1232,11 +1292,21 @@ export function bindBrowserPanelEvents(): void {
     const pt = mapViewportCoords(e);
     if (pt) void sendLiveInput({ kind: 'mousemove', x: pt.x, y: pt.y });
   });
-  dom.liveBrowserImg.addEventListener('pointerup', (e) => {
+  const finishPointerDrag = (e: PointerEvent): void => {
     if (!state.pointerDragging) return;
     state.pointerDragging = false;
+    if (activePointerId !== null) {
+      try { dom.liveBrowserImg.releasePointerCapture(activePointerId); } catch { /* ignore */ }
+      activePointerId = null;
+    }
     const pt = mapViewportCoords(e);
     if (pt) void sendLiveInput({ kind: 'mouseup', x: pt.x, y: pt.y, button: mapMouseButton(e.button) });
+  };
+  dom.liveBrowserImg.addEventListener('pointerup', finishPointerDrag);
+  dom.liveBrowserImg.addEventListener('pointercancel', finishPointerDrag);
+  dom.liveBrowserImg.addEventListener('lostpointercapture', () => {
+    state.pointerDragging = false;
+    activePointerId = null;
   });
   dom.liveBrowserImg.addEventListener('dblclick', (e) => {
     e.preventDefault();
