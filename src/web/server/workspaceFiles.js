@@ -4,12 +4,112 @@ import { execFileSync } from 'node:child_process';
 import { isPhysicalPathAllowed, physicalPath } from '../../agent/workspaceBoundary.js';
 import { isIgnoredByCausyneIgnore } from '../../ignoreRules.js';
 import { parseUnifiedDiff } from '../../diffReview.js';
-export const MAX_FILE_READ_BYTES = 512 * 1024;
+export const MAX_FILE_READ_BYTES = 2 * 1024 * 1024;
+export const MAX_RAW_FILE_BYTES = 24 * 1024 * 1024;
 export const MAX_FILE_WRITE_BYTES = 2 * 1024 * 1024;
 export const MAX_ATTACHMENT_BYTES = 32 * 1024;
 export const MAX_ATTACHMENTS = 6;
-const MAX_LIST_ENTRIES = 250;
+const MAX_LIST_ENTRIES = 1000;
+const MAX_SEARCH_RESULTS = 512;
+const MAX_SEARCH_SCANNED = 40_000;
+const MAX_SEARCH_DEPTH = 16;
+const VCS_SKIPPED_DIRS = new Set(['.git', '.svn', '.hg', '.bzr', '.jj', '.sl']);
 const SKIPPED_DIRS = new Set(['.git', 'node_modules', '.next', 'dist', 'build', '.venv']);
+const NATURAL_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+export const DEFAULT_SEARCH_EXCLUDES = [
+    '.git', '.hg', '.next', '.pnpm-store', '.svn', '.turbo', '.yarn',
+    'build', 'coverage', 'dist', 'node_modules', '.venv',
+    '.DS_Store', '.Spotlight-V100', '.Trashes', '.fseventsd',
+    'Thumbs.db', 'desktop.ini', '$RECYCLE.BIN'
+];
+const MIME_BY_EXT = {
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.gif': 'image/gif',
+    '.webp': 'image/webp',
+    '.bmp': 'image/bmp',
+    '.ico': 'image/x-icon',
+    '.svg': 'image/svg+xml',
+    '.pdf': 'application/pdf',
+    '.txt': 'text/plain; charset=utf-8',
+    '.md': 'text/markdown; charset=utf-8',
+    '.json': 'application/json; charset=utf-8',
+    '.csv': 'text/csv; charset=utf-8',
+    '.tsv': 'text/tab-separated-values; charset=utf-8',
+    '.html': 'text/html; charset=utf-8',
+    '.htm': 'text/html; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+    '.js': 'text/javascript; charset=utf-8',
+    '.mjs': 'text/javascript; charset=utf-8',
+    '.ts': 'text/plain; charset=utf-8',
+    '.xml': 'application/xml; charset=utf-8'
+};
+export function inferSafeMimeType(filePath) {
+    const ext = path.extname(filePath).toLowerCase();
+    return MIME_BY_EXT[ext] ?? 'application/octet-stream';
+}
+export function fileVersionTag(stat) {
+    return `${stat.size}:${Math.trunc(stat.mtimeMs)}`;
+}
+export function looksLikeBinaryBuffer(buf) {
+    const probeLen = Math.min(buf.length, 8192);
+    let controlCount = 0;
+    for (let i = 0; i < probeLen; i += 1) {
+        const b = buf[i];
+        if (b === 0)
+            return true;
+        if (b < 0x09 || (b > 0x0d && b < 0x20 && b !== 0x1b)) {
+            controlCount += 1;
+        }
+    }
+    return probeLen > 0 && controlCount / probeLen > 0.3;
+}
+export function normalizeExcludeRule(raw) {
+    const cleaned = raw.trim().replace(/\\/g, '/').replace(/\/+/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+    if (!cleaned || cleaned.includes('\0') || cleaned.startsWith('/') || cleaned.startsWith('~'))
+        return null;
+    if (/^[a-zA-Z]:/.test(cleaned))
+        return null;
+    const segs = cleaned.split('/');
+    if (segs.some((s) => !s || s === '.' || s === '..'))
+        return null;
+    return cleaned;
+}
+function loadRootGitignoreNames(workspaceRoot) {
+    const out = new Set();
+    const giPath = path.join(workspaceRoot, '.gitignore');
+    try {
+        const st = fs.lstatSync(giPath);
+        if (st.isSymbolicLink() || !st.isFile() || st.size > 128 * 1024)
+            return out;
+        const raw = fs.readFileSync(giPath, 'utf8');
+        for (const line of raw.split(/\r?\n/)) {
+            const trimmed = line.trim();
+            if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('!'))
+                continue;
+            if (/[*?[\]{}]/.test(trimmed))
+                continue;
+            const norm = trimmed.replace(/^\/+/, '').replace(/\/+$/, '');
+            if (norm)
+                out.add(norm);
+        }
+    }
+    catch {
+        // Ignore missing or unreadable .gitignore
+    }
+    return out;
+}
+function isPathExcluded(relPath, name, excludedSet) {
+    if (excludedSet.has(name) || excludedSet.has(relPath))
+        return true;
+    for (const rule of excludedSet) {
+        if (rule.includes('/') && (relPath === rule || relPath.startsWith(`${rule}/`))) {
+            return true;
+        }
+    }
+    return false;
+}
 export function formatByteSize(bytes) {
     if (!Number.isFinite(bytes) || bytes < 0)
         return '0 B';
@@ -38,11 +138,85 @@ export function workspaceMatchesSession(sessionWorkspace, workspaceRoot) {
     const resolvedSession = physicalPath(sessionWorkspace);
     return resolvedSession === workspaceRoot || sessionWorkspace === workspaceRoot;
 }
-export function listWorkspaceEntries(workspaceRoot, relDir, query = '') {
+export function listWorkspaceDirectory(workspaceRoot, relDir, options = {}) {
     const targetDir = relDir ? resolveWorkspaceRelativePath(workspaceRoot, relDir) : workspaceRoot;
     if (!targetDir)
         throw new Error('Requested directory is outside the locked workspace.');
-    const q = query.trim().toLowerCase();
+    const showHidden = options.showHidden === true;
+    const entries = [];
+    let truncated = false;
+    let hiddenCount = 0;
+    let dirents;
+    try {
+        dirents = fs.readdirSync(targetDir, { withFileTypes: true });
+    }
+    catch {
+        dirents = [];
+    }
+    for (const d of dirents) {
+        if (d.isSymbolicLink())
+            continue;
+        if (d.isDirectory() && VCS_SKIPPED_DIRS.has(d.name))
+            continue;
+        const isHidden = d.name.startsWith('.');
+        if (isHidden && !showHidden) {
+            hiddenCount += 1;
+            continue;
+        }
+        const abs = path.join(targetDir, d.name);
+        if (!isPhysicalPathAllowed(abs, [workspaceRoot], false))
+            continue;
+        if (isIgnoredByCausyneIgnore(abs, workspaceRoot, d.isDirectory()))
+            continue;
+        if (entries.length >= MAX_LIST_ENTRIES) {
+            truncated = true;
+            break;
+        }
+        const rel = path.relative(workspaceRoot, abs).split(path.sep).join('/');
+        const isDir = d.isDirectory();
+        let size = 0;
+        let mtimeMs = 0;
+        try {
+            const st = fs.statSync(abs);
+            if (!isDir)
+                size = st.size;
+            mtimeMs = Math.trunc(st.mtimeMs);
+        }
+        catch {
+            size = 0;
+        }
+        entries.push({
+            path: rel,
+            name: d.name,
+            type: isDir ? 'dir' : 'file',
+            size,
+            mtimeMs,
+            hidden: isHidden
+        });
+    }
+    entries.sort((a, b) => (a.type === b.type
+        ? NATURAL_COLLATOR.compare(a.name, b.name)
+        : (a.type === 'dir' ? -1 : 1)));
+    const cleanDir = relDir ? path.relative(workspaceRoot, targetDir).split(path.sep).join('/') : '';
+    const parentDir = cleanDir ? path.posix.dirname(cleanDir) : '';
+    return {
+        dir: cleanDir,
+        parentDir: parentDir === '.' ? '' : parentDir,
+        entries,
+        truncated,
+        hiddenCount
+    };
+}
+export function listWorkspaceEntries(workspaceRoot, relDir, query = '', options = {}) {
+    const q = query.trim();
+    if (!q) {
+        return listWorkspaceDirectory(workspaceRoot, relDir, options).entries;
+    }
+    const targetDir = relDir ? resolveWorkspaceRelativePath(workspaceRoot, relDir) : workspaceRoot;
+    if (!targetDir)
+        throw new Error('Requested directory is outside the locked workspace.');
+    const needle = q.toLowerCase();
+    const showHidden = options.showHidden === true;
     const entries = [];
     const scan = (dir, depth) => {
         if (entries.length >= MAX_LIST_ENTRIES)
@@ -61,6 +235,9 @@ export function listWorkspaceEntries(workspaceRoot, relDir, query = '') {
                 continue;
             if (d.isDirectory() && SKIPPED_DIRS.has(d.name))
                 continue;
+            const isHidden = d.name.startsWith('.');
+            if (isHidden && !showHidden)
+                continue;
             const abs = path.join(dir, d.name);
             if (!isPhysicalPathAllowed(abs, [workspaceRoot], false))
                 continue;
@@ -77,17 +254,110 @@ export function listWorkspaceEntries(workspaceRoot, relDir, query = '') {
                     size = 0;
                 }
             }
-            if (!q || rel.toLowerCase().includes(q)) {
-                entries.push({ path: rel, name: d.name, type: isDir ? 'dir' : 'file', size });
+            if (rel.toLowerCase().includes(needle)) {
+                entries.push({ path: rel, name: d.name, type: isDir ? 'dir' : 'file', size, hidden: isHidden });
             }
-            if (q && isDir && depth < 3) {
+            if (isDir && depth < 4) {
                 scan(abs, depth + 1);
             }
         }
     };
     scan(targetDir, 0);
-    entries.sort((a, b) => (a.type === b.type ? a.path.localeCompare(b.path) : a.type === 'dir' ? -1 : 1));
+    entries.sort((a, b) => (a.type === b.type
+        ? NATURAL_COLLATOR.compare(a.path, b.path)
+        : (a.type === 'dir' ? -1 : 1)));
     return entries;
+}
+export function searchWorkspaceEntries(workspaceRoot, options) {
+    const query = options.query.trim();
+    if (!query) {
+        return { query: '', matches: [], truncated: false, incomplete: false };
+    }
+    const needle = query.toLowerCase();
+    const matchFullPath = needle.includes('/');
+    const showHidden = options.showHidden === true;
+    const respectGitignore = options.respectGitignore !== false;
+    const excludedSet = new Set(VCS_SKIPPED_DIRS);
+    const rawExcludes = options.excludePaths ?? DEFAULT_SEARCH_EXCLUDES;
+    for (const raw of rawExcludes) {
+        const norm = normalizeExcludeRule(raw);
+        if (norm)
+            excludedSet.add(norm);
+    }
+    if (respectGitignore) {
+        for (const gi of loadRootGitignoreNames(workspaceRoot)) {
+            excludedSet.add(gi);
+        }
+    }
+    const foundMap = new Map();
+    let scanned = 0;
+    let incomplete = false;
+    const walk = (dir, depth) => {
+        if (scanned >= MAX_SEARCH_SCANNED) {
+            incomplete = true;
+            return;
+        }
+        let dirents;
+        try {
+            dirents = fs.readdirSync(dir, { withFileTypes: true });
+        }
+        catch {
+            incomplete = true;
+            return;
+        }
+        for (const d of dirents) {
+            if (scanned >= MAX_SEARCH_SCANNED) {
+                incomplete = true;
+                return;
+            }
+            scanned += 1;
+            if (d.isSymbolicLink())
+                continue;
+            if (d.name.startsWith('.') && !showHidden)
+                continue;
+            const abs = path.join(dir, d.name);
+            if (!isPhysicalPathAllowed(abs, [workspaceRoot], false))
+                continue;
+            const isDir = d.isDirectory();
+            if (isIgnoredByCausyneIgnore(abs, workspaceRoot, isDir))
+                continue;
+            const rel = path.relative(workspaceRoot, abs).split(path.sep).join('/');
+            if (isPathExcluded(rel, d.name, excludedSet))
+                continue;
+            const haystack = matchFullPath ? rel.toLowerCase() : d.name.toLowerCase();
+            if (haystack.includes(needle)) {
+                let size = 0;
+                if (!isDir) {
+                    try {
+                        size = fs.statSync(abs).size;
+                    }
+                    catch {
+                        size = 0;
+                    }
+                }
+                foundMap.set(rel, { path: rel, name: d.name, type: isDir ? 'dir' : 'file', size });
+            }
+            if (isDir && depth < MAX_SEARCH_DEPTH) {
+                walk(abs, depth + 1);
+            }
+        }
+    };
+    walk(workspaceRoot, 0);
+    const all = [...foundMap.values()];
+    all.sort((a, b) => {
+        const depthA = a.path.split('/').length;
+        const depthB = b.path.split('/').length;
+        if (depthA !== depthB)
+            return depthA - depthB;
+        return NATURAL_COLLATOR.compare(a.path, b.path);
+    });
+    const truncated = all.length > MAX_SEARCH_RESULTS;
+    return {
+        query,
+        matches: truncated ? all.slice(0, MAX_SEARCH_RESULTS) : all,
+        truncated,
+        incomplete
+    };
 }
 export function buildWorkspacePromptWithAttachments(workspaceRoot, prompt, rawAttachments) {
     if (!Array.isArray(rawAttachments) || rawAttachments.length === 0) {

@@ -1,6 +1,8 @@
 import { announceStatus, dom } from './dom.js';
 import { apiUrl, authHeaders, state } from './state.js';
 import { closeAllPopovers, positionPopover } from './studioShell.js';
+import { setStartWorkspaceLabel } from './studioStart.js';
+import { reloadSearchPrefsForWorkspace } from './fileTreePanel.js';
 import type { AssistantTurnHandle, ModelPickerItem, ModelsResponse } from './types.js';
 
 export interface ModelPickerCallbacks {
@@ -35,6 +37,8 @@ export async function loadHealth(): Promise<void> {
   state.workspaceRoot = data.workspaceRoot || '';
   dom.wsNameEl.textContent = data.workspaceName || 'Workspace';
   dom.wsMetaEl.textContent = `v${data.version || ''}`;
+  setStartWorkspaceLabel(data.workspaceName || 'Workspace');
+  reloadSearchPrefsForWorkspace();
   if (dom.settingsWsPath) dom.settingsWsPath.textContent = data.workspaceRoot || '';
   const cleanModel = String(state.activeModel || '').split('/').pop() || state.activeProvider;
   dom.modelTriggerName.textContent = cleanModel === 'default' ? state.activeProvider : cleanModel;

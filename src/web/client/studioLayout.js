@@ -1,21 +1,55 @@
-export const STUDIO_LAYOUT_KEY = 'causyne/web/studioLayout/v1';
-export const VALID_STUDIO_TABS = new Set(['start', 'files', 'canvas', 'terminal', 'browser', 'diff', 'cli']);
+export const STUDIO_LAYOUT_KEY = 'causyne/web/studioLayout/v2';
+export const VALID_STATIC_STUDIO_TABS = new Set(['start', 'files', 'canvas', 'terminal', 'browser', 'diff', 'cli']);
+export const FILE_TAB_PREFIX = 'file:';
 const MIN_SPLIT_PANE_WIDTH_PX = 280;
+const MIN_SPLIT_FRACTION = 0.2;
+const MAX_SPLIT_FRACTION = 0.8;
+export function makeFileTabId(relPath) {
+    const cleaned = String(relPath || '').trim().replace(/\\/g, '/').replace(/^\.\//, '');
+    return cleaned ? `${FILE_TAB_PREFIX}${cleaned}` : 'canvas';
+}
+export function isFileTabId(tab) {
+    return typeof tab === 'string' && tab.startsWith(FILE_TAB_PREFIX) && tab.length > FILE_TAB_PREFIX.length;
+}
+export function filePathFromTabId(tab) {
+    return isFileTabId(tab) ? tab.slice(FILE_TAB_PREFIX.length) : null;
+}
+export function paneHostKind(tab) {
+    return isFileTabId(tab) ? 'canvas' : tab;
+}
 export function isValidStudioTab(tab) {
-    return typeof tab === 'string' && VALID_STUDIO_TABS.has(tab);
+    if (typeof tab !== 'string' || !tab)
+        return false;
+    if (VALID_STATIC_STUDIO_TABS.has(tab))
+        return true;
+    if (isFileTabId(tab)) {
+        const rel = tab.slice(FILE_TAB_PREFIX.length);
+        return rel.length > 0 && rel.length <= 512 && !rel.includes('\0');
+    }
+    return false;
 }
 export function clampSplitRatio(raw) {
     const n = Number(raw);
     if (!Number.isFinite(n))
         return 0.5;
-    return Math.max(0.25, Math.min(0.75, n));
+    return Math.max(MIN_SPLIT_FRACTION, Math.min(MAX_SPLIT_FRACTION, n));
 }
-export function pickDistinctSecondaryTab(primaryTab, preferred) {
-    if (preferred && isValidStudioTab(preferred) && preferred !== primaryTab)
+export function canCoexistInSplit(tabA, tabB) {
+    if (!isValidStudioTab(tabA) || !isValidStudioTab(tabB))
+        return false;
+    return paneHostKind(tabA) !== paneHostKind(tabB);
+}
+export function pickDistinctSecondaryTab(primaryTab, preferred, openTabs = []) {
+    if (preferred && isValidStudioTab(preferred) && canCoexistInSplit(primaryTab, preferred)) {
         return preferred;
+    }
+    for (const open of openTabs) {
+        if (open !== 'start' && canCoexistInSplit(primaryTab, open))
+            return open;
+    }
     const fallbacks = ['terminal', 'browser', 'files', 'canvas', 'diff', 'cli', 'start'];
     for (const candidate of fallbacks) {
-        if (candidate !== primaryTab)
+        if (canCoexistInSplit(primaryTab, candidate))
             return candidate;
     }
     return 'terminal';
@@ -38,7 +72,7 @@ export function normalizeOpenTabs(rawTabs, primaryTab, splitActive, secondaryTab
         seen.add(primaryTab);
         out.push(primaryTab);
     }
-    if (splitActive && isValidStudioTab(secondaryTab) && !seen.has(secondaryTab)) {
+    if (splitActive && isValidStudioTab(secondaryTab) && canCoexistInSplit(primaryTab, secondaryTab) && !seen.has(secondaryTab)) {
         seen.add(secondaryTab);
         out.push(secondaryTab);
     }
@@ -53,18 +87,22 @@ export function loadPersistedStudioLayout() {
         splitRatio: 0.5
     };
     try {
-        const raw = window.localStorage.getItem(STUDIO_LAYOUT_KEY);
+        const raw = window.localStorage.getItem(STUDIO_LAYOUT_KEY)
+            || window.localStorage.getItem('causyne/web/studioLayout/v1');
         if (!raw)
             return defaults;
         const parsed = JSON.parse(raw);
         const primaryTab = isValidStudioTab(parsed.primaryTab) ? parsed.primaryTab : defaults.primaryTab;
         const splitActive = Boolean(parsed.splitActive);
-        const secondaryTab = pickDistinctSecondaryTab(primaryTab, parsed.secondaryTab);
-        const openTabs = normalizeOpenTabs(parsed.openTabs, primaryTab, splitActive, secondaryTab);
+        const openSeed = Array.isArray(parsed.openTabs)
+            ? parsed.openTabs.filter((t) => isValidStudioTab(t))
+            : [];
+        const secondaryTab = pickDistinctSecondaryTab(primaryTab, parsed.secondaryTab, openSeed);
+        const openTabs = normalizeOpenTabs(openSeed, primaryTab, splitActive, secondaryTab);
         return {
             openTabs,
             primaryTab,
-            splitActive,
+            splitActive: splitActive && canCoexistInSplit(primaryTab, secondaryTab),
             secondaryTab,
             splitRatio: clampSplitRatio(parsed.splitRatio)
         };

@@ -11,6 +11,7 @@ import {
   bindStudioResizer,
   bindStudioSplitDivider,
   closeAllPopovers,
+  closeFocusedStudioTab,
   closeStudio,
   configureStudioTabHandlers,
   endStudioResize,
@@ -25,6 +26,7 @@ import {
   toggleStudioNav,
   toggleStudioSplit
 } from './studioShell.js';
+import { isFileTabId } from './studioLayout.js';
 import {
   bindStudioStartEvents,
   configureStudioStartCallbacks
@@ -42,9 +44,12 @@ import {
   bindFilesAndCanvasEvents,
   configureFilesAndCanvasCallbacks,
   loadFiles,
+  onDocumentTabActivated,
+  onDocumentTabClosed,
   openFile,
   openInCanvas,
-  saveFile
+  saveFile,
+  togglePreviewFileNavigator
 } from './filesAndCanvas.js';
 import {
   bindDiffPanelEvents,
@@ -120,7 +125,9 @@ function wireModuleCallbacks(): void {
     openBrowserArtifact
   });
   configureStudioTabHandlers({
-    onFilesTab: () => { void loadFiles(state.currentDir, dom.fileFilterEl.value || ''); },
+    onFilesTab: () => { void loadFiles('', dom.fileFilterEl.value || ''); },
+    onFileTabActivate: (relPath) => { onDocumentTabActivated(relPath); },
+    onFileTabClose: (relPath) => { onDocumentTabClosed(relPath); },
     onDiffTab: () => { void loadDiff(); },
     onCliTab: () => { void loadCliOverview(); },
     onTerminalActivate: () => {
@@ -131,8 +138,10 @@ function wireModuleCallbacks(): void {
     onTerminalDeactivate: deactivateTerminalPanel,
     onTerminalClose: () => { void closeAllTerminalSessions(); },
     onBrowserActivate: () => {
-      void refreshLiveBrowserState(false).then(() => { syncBrowserViewportToStage(false); });
-      startLiveBrowserStream();
+      if (state.browserEngine === 'agent') {
+        void refreshLiveBrowserState(false).then(() => { syncBrowserViewportToStage(false); });
+        startLiveBrowserStream();
+      }
     },
     onBrowserDeactivate: stopLiveBrowserStream,
     onBrowserClose: () => { void closeBrowserWorkspace(); },
@@ -270,8 +279,17 @@ function bindShellAndNavigationEvents(): void {
       && !dom.permPopover.contains(target) && !dom.permTriggerBtn.contains(target)
       && !dom.browserMorePopover.contains(target) && !dom.browserMoreBtn.contains(target)
       && !dom.mentionPopover.contains(target)
+      && !(dom.studioContextMenu && dom.studioContextMenu.contains(target))
     ) {
       closeAllPopovers();
+    }
+    if (
+      dom.filesSearchSettingsPop && !dom.filesSearchSettingsPop.hidden
+      && !dom.filesSearchSettingsPop.contains(target)
+      && !(dom.filesSearchSettingsBtn && dom.filesSearchSettingsBtn.contains(target))
+    ) {
+      dom.filesSearchSettingsPop.hidden = true;
+      dom.filesSearchSettingsBtn?.setAttribute('aria-expanded', 'false');
     }
   });
 
@@ -294,12 +312,21 @@ function bindShellAndNavigationEvents(): void {
       else focusActiveTerminal();
     } else if (mod && e.altKey && e.key.toLowerCase() === 'p') {
       e.preventDefault();
-      openStudio('files');
-      dom.fileFilterEl.focus();
+      if (dom.appEl.classList.contains('studio-open') && (isFileTabId(state.studioTab) || state.studioTab === 'canvas')) {
+        togglePreviewFileNavigator(true);
+      } else {
+        openStudio('files');
+        dom.fileFilterEl.focus();
+      }
     } else if (mod && e.altKey && e.key.toLowerCase() === 't') {
       e.preventDefault();
       openStudio('browser');
       dom.browserUrlInput.focus();
+    } else if (mod && e.altKey && e.key.toLowerCase() === 'w') {
+      if (dom.appEl.classList.contains('studio-open')) {
+        e.preventDefault();
+        closeFocusedStudioTab();
+      }
     } else if (mod && e.altKey && e.key === 'Enter') {
       e.preventDefault();
       if (!dom.appEl.classList.contains('studio-open')) openStudio(state.studioTab || 'start');
@@ -315,19 +342,25 @@ function bindShellAndNavigationEvents(): void {
     } else if (mod && e.shiftKey && e.key.toLowerCase() === 'o') {
       e.preventDefault();
       void startFreshChat();
-    } else if (mod && e.key.toLowerCase() === 's' && dom.appEl.classList.contains('studio-open') && state.studioTab === 'canvas') {
+    } else if (mod && e.key.toLowerCase() === 's' && dom.appEl.classList.contains('studio-open') && isStudioTabVisible('canvas')) {
       e.preventDefault();
       void saveFile();
     } else if (e.key === 'Escape') {
       if (isStudioResizing()) { endStudioResize(true); return; }
       if (dom.permConfirmModal.classList.contains('open')) { closePermissionConfirmModal(); return; }
       if (dom.settingsModal.classList.contains('open')) { dom.settingsModal.classList.remove('open'); return; }
+      if (dom.filesSearchSettingsPop && !dom.filesSearchSettingsPop.hidden) {
+        dom.filesSearchSettingsPop.hidden = true;
+        dom.filesSearchSettingsBtn?.setAttribute('aria-expanded', 'false');
+        return;
+      }
       if (
         dom.modelPopover.classList.contains('open')
         || dom.plusPopover.classList.contains('open')
         || dom.permPopover.classList.contains('open')
         || dom.browserMorePopover.classList.contains('open')
         || dom.mentionPopover.classList.contains('open')
+        || Boolean(dom.studioContextMenu && dom.studioContextMenu.classList.contains('open'))
       ) {
         closeAllPopovers();
         return;

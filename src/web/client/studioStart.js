@@ -37,6 +37,15 @@ function applyPlatformShortcutLabels() {
     if (dom.startKbdBrowser)
         dom.startKbdBrowser.textContent = isMac ? '⌘⌥T' : 'Ctrl+Alt+T';
 }
+export function setStartWorkspaceLabel(name) {
+    if (dom.startWorkspaceLabel) {
+        dom.startWorkspaceLabel.textContent = name || 'Workspace tools';
+    }
+    if (dom.filesRootLabel) {
+        dom.filesRootLabel.textContent = name || 'Workspace';
+        dom.filesRootLabel.title = name || 'Workspace';
+    }
+}
 export function bindStudioStartEvents() {
     applyPlatformShortcutLabels();
     dom.startFilesBtn?.addEventListener('click', () => {
@@ -61,6 +70,7 @@ export function bindStudioStartEvents() {
             return;
         const nextOpen = !shelf.classList.contains('open');
         shelf.classList.toggle('open', nextOpen);
+        dom.startMoreBtn.classList.toggle('open', nextOpen);
         dom.startMoreBtn.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
     });
     dom.startEditorBtn?.addEventListener('click', () => {

@@ -12,7 +12,7 @@ import {
 import type { WorkspaceFileHrefInfo } from './types.js';
 
 export interface MarkdownCallbacks {
-  openFile(relPath: string): void | Promise<void>;
+  openFile(relPath: string, line?: number): void | Promise<void>;
   openInCanvas(suggestedPath: string, content: string, preferPreview: boolean): void;
   openBrowserArtifact(title: string, htmlOrSvg: string): void;
 }
@@ -76,7 +76,11 @@ export function createInlineFileChip(label: string, fileInfo: WorkspaceFileHrefI
   }
   if (fileInfo.relPath) {
     const targetRel = fileInfo.relPath;
-    btn.addEventListener('click', () => { void markdownCallbacks.openFile(targetRel); });
+    const parsedLine = fileInfo.lineBadge
+      ? Number(fileInfo.lineBadge.replace(/^:/, '').split('-')[0])
+      : NaN;
+    const lineNum = Number.isInteger(parsedLine) && parsedLine >= 1 ? parsedLine : undefined;
+    btn.addEventListener('click', () => { void markdownCallbacks.openFile(targetRel, lineNum); });
   }
   return btn;
 }

@@ -59,7 +59,11 @@ export function createInlineFileChip(label, fileInfo) {
     }
     if (fileInfo.relPath) {
         const targetRel = fileInfo.relPath;
-        btn.addEventListener('click', () => { void markdownCallbacks.openFile(targetRel); });
+        const parsedLine = fileInfo.lineBadge
+            ? Number(fileInfo.lineBadge.replace(/^:/, '').split('-')[0])
+            : NaN;
+        const lineNum = Number.isInteger(parsedLine) && parsedLine >= 1 ? parsedLine : undefined;
+        btn.addEventListener('click', () => { void markdownCallbacks.openFile(targetRel, lineNum); });
     }
     return btn;
 }

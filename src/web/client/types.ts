@@ -88,6 +88,8 @@ export interface WorkspaceEntry {
   name: string;
   type: 'dir' | 'file';
   size?: number;
+  mtimeMs?: number;
+  hidden?: boolean;
 }
 
 export interface MentionEntry {

@@ -1329,7 +1329,10 @@ export class CausyneBrowser {
     this.idleGeneration++;
     if (this.idleTimer) clearTimeout(this.idleTimer);
     this.idleTimer = null;
-    await this.stopLiveStreamTransport(true);
+    await Promise.race([
+      this.stopLiveStreamTransport(true).catch(() => {}),
+      new Promise<void>((resolve) => setTimeout(resolve, 1500))
+    ]);
     const session = this.session;
     this.session = null;
     this.activeEngine = null;
@@ -1345,7 +1348,12 @@ export class CausyneBrowser {
     this.cachedTabSummaries = [];
     this.cachedUrl = '';
     this.cachedTitle = '';
-    if (session) await session.close().catch(() => {});
+    if (session) {
+      await Promise.race([
+        session.close().catch(() => {}),
+        new Promise<void>((resolve) => setTimeout(resolve, 3000))
+      ]);
+    }
   }
 
   isActive(): boolean {
@@ -1914,35 +1922,36 @@ export class CausyneBrowser {
   }
 
   async closeLiveSession(): Promise<LiveBrowserFrame> {
-    return this.enqueueOperation(async () => {
-      await this.close();
-      return this.captureLiveFrameUnlocked({ ensureStarted: false });
-    });
+    // Close immediately without waiting behind stalled navigation/screenshot ops in opChain.
+    // Closing the active browser session cancels any in-flight page operations cleanly.
+    await this.close();
+    return this.captureLiveFrameUnlocked({ ensureStarted: false });
   }
 
   async closeLiveTab(tabId: string): Promise<LiveBrowserFrame> {
-    return this.enqueueOperation(async () => {
-      if (!this.isSessionHealthy()) {
-        return this.captureLiveFrameUnlocked({ ensureStarted: false });
-      }
-      const target = this.tabs.get(tabId);
-      if (target) {
-        if (!target.page.isClosed()) {
-          await target.page.close().catch(() => {});
-        }
-        this.tabs.delete(tabId);
-        if (this.activeTabId === tabId) this.activeTabId = null;
-      }
-      const liveTabs = [...this.tabs.values()].filter((t) => !t.page.isClosed() && !t.crashed);
-      if (liveTabs.length === 0) {
-        await this.close();
-        return this.captureLiveFrameUnlocked({ ensureStarted: false });
-      }
-      if (!this.activeTabId || !this.tabs.has(this.activeTabId)) {
-        this.activeTabId = liveTabs[liveTabs.length - 1]!.id;
-      }
+    if (!this.isSessionHealthy()) {
       return this.captureLiveFrameUnlocked({ ensureStarted: false });
-    });
+    }
+    const target = this.tabs.get(tabId);
+    if (target) {
+      this.tabs.delete(tabId);
+      if (this.activeTabId === tabId) this.activeTabId = null;
+      if (!target.page.isClosed()) {
+        await Promise.race([
+          target.page.close().catch(() => {}),
+          new Promise<void>((resolve) => setTimeout(resolve, 2000))
+        ]);
+      }
+    }
+    const liveTabs = [...this.tabs.values()].filter((t) => !t.page.isClosed() && !t.crashed);
+    if (liveTabs.length === 0) {
+      await this.close();
+      return this.captureLiveFrameUnlocked({ ensureStarted: false });
+    }
+    if (!this.activeTabId || !this.tabs.has(this.activeTabId)) {
+      this.activeTabId = liveTabs[liveTabs.length - 1]!.id;
+    }
+    return this.captureLiveFrameUnlocked({ ensureStarted: false });
   }
 
   private async captureLiveFrameUnlocked(options: { ensureStarted?: boolean | undefined } = {}): Promise<LiveBrowserFrame> {

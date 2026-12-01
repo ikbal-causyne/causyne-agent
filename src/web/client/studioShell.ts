@@ -6,17 +6,34 @@ import {
   syncExpandedStudioWidth
 } from './state.js';
 import {
+  canCoexistInSplit,
   clampSplitRatio,
+  filePathFromTabId,
   halvesFitWidth,
+  isFileTabId,
   isValidStudioTab,
   loadPersistedStudioLayout,
+  makeFileTabId,
   normalizeOpenTabs,
+  paneHostKind,
   persistStudioLayout,
   pickDistinctSecondaryTab
 } from './studioLayout.js';
+import { classifyFileKind, createFileKindSvg } from './fileIcons.js';
+
+export interface StudioContextMenuItem {
+  readonly label: string;
+  readonly shortcut?: string;
+  readonly danger?: boolean;
+  readonly disabled?: boolean;
+  readonly separatorBefore?: boolean;
+  readonly onSelect: () => void;
+}
 
 export interface StudioTabHandlers {
   onFilesTab(): void;
+  onFileTabActivate(relPath: string | null): void;
+  onFileTabClose(relPath: string): void;
   onDiffTab(): void;
   onCliTab(): void;
   onTerminalActivate(): void;
@@ -40,9 +57,12 @@ const DEFAULT_TAB_LABELS: Record<string, string> = {
 
 const dynamicTabTitles = new Map<string, string>();
 let lastActiveStudioTab: string | null = null;
+let flashToggle = false;
 
 let tabHandlers: StudioTabHandlers = {
   onFilesTab: () => {},
+  onFileTabActivate: () => {},
+  onFileTabClose: () => {},
   onDiffTab: () => {},
   onCliTab: () => {},
   onTerminalActivate: () => {},
@@ -58,6 +78,61 @@ export function configureStudioTabHandlers(handlers: StudioTabHandlers): void {
   tabHandlers = handlers;
 }
 
+export function closeStudioContextMenu(): void {
+  const menu = dom.studioContextMenu;
+  if (!menu) return;
+  menu.hidden = true;
+  menu.classList.remove('open');
+  menu.textContent = '';
+}
+
+export function openStudioContextMenu(
+  x: number,
+  y: number,
+  items: readonly StudioContextMenuItem[]
+): void {
+  const menu = dom.studioContextMenu;
+  if (!menu || items.length === 0) return;
+  closeAllPopovers();
+  menu.textContent = '';
+  for (const item of items) {
+    if (item.separatorBefore && menu.childElementCount > 0) {
+      const sep = document.createElement('div');
+      sep.className = 'studio-ctx-sep';
+      sep.setAttribute('role', 'separator');
+      menu.appendChild(sep);
+    }
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `studio-ctx-item${item.danger ? ' danger' : ''}`;
+    btn.setAttribute('role', 'menuitem');
+    btn.disabled = Boolean(item.disabled);
+    const label = document.createElement('span');
+    label.textContent = item.label;
+    btn.appendChild(label);
+    if (item.shortcut) {
+      const kbd = document.createElement('span');
+      kbd.className = 'studio-ctx-kbd';
+      kbd.textContent = item.shortcut;
+      btn.appendChild(kbd);
+    }
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      closeStudioContextMenu();
+      if (!item.disabled) item.onSelect();
+    });
+    menu.appendChild(btn);
+  }
+  menu.hidden = false;
+  menu.classList.add('open');
+  const mw = menu.offsetWidth || 190;
+  const mh = menu.offsetHeight || 140;
+  const left = Math.max(8, Math.min(window.innerWidth - mw - 8, x));
+  const top = Math.max(8, Math.min(window.innerHeight - mh - 8, y));
+  menu.style.left = `${left}px`;
+  menu.style.top = `${top}px`;
+}
+
 export function closeAllPopovers(): void {
   dom.modelPopover.classList.remove('open');
   dom.plusPopover.classList.remove('open');
@@ -69,6 +144,7 @@ export function closeAllPopovers(): void {
   dom.plusBtn.setAttribute('aria-expanded', 'false');
   dom.permTriggerBtn.setAttribute('aria-expanded', 'false');
   dom.browserMoreBtn.setAttribute('aria-expanded', 'false');
+  closeStudioContextMenu();
 }
 
 export function positionPopover(pop: HTMLElement, anchor: HTMLElement, preferUp: boolean): void {
@@ -87,26 +163,46 @@ export function positionPopover(pop: HTMLElement, anchor: HTMLElement, preferUp:
 }
 
 export function isStudioTabVisible(tab: string): boolean {
-  return state.studioTab === tab || (state.studioSplit && state.studioSecondaryTab === tab);
+  const targetHost = paneHostKind(tab);
+  if (state.studioTab === tab || paneHostKind(state.studioTab) === targetHost) {
+    if (isFileTabId(tab)) return state.studioTab === tab || (state.studioSplit && state.studioSecondaryTab === tab);
+    return true;
+  }
+  if (state.studioSplit) {
+    if (state.studioSecondaryTab === tab) return true;
+    if (!isFileTabId(tab) && paneHostKind(state.studioSecondaryTab) === targetHost) return true;
+  }
+  return false;
+}
+
+export function activeDocumentTabPath(): string | null {
+  if (isFileTabId(state.studioTab)) return filePathFromTabId(state.studioTab);
+  if (state.studioSplit && isFileTabId(state.studioSecondaryTab)) {
+    return filePathFromTabId(state.studioSecondaryTab);
+  }
+  return null;
 }
 
 function createSvgElement(tag: string, attrs: Record<string, string>): SVGElement {
   const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
-  for (const [k, v] of Object.entries(attrs)) {
-    el.setAttribute(k, v);
-  }
+  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
   return el;
 }
 
 function createTabIconSvg(tab: string): SVGElement {
+  if (isFileTabId(tab)) {
+    const rel = filePathFromTabId(tab) || '';
+    return createFileKindSvg(classifyFileKind(rel, false), 'studio-tab-icon');
+  }
   const svg = createSvgElement('svg', {
     class: 'studio-tab-icon',
     viewBox: '0 0 24 24',
     'aria-hidden': 'true'
   });
   if (tab === 'start') {
-    svg.appendChild(createSvgElement('circle', { cx: '12', cy: '12', r: '9' }));
-    svg.appendChild(createSvgElement('polygon', { points: '16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76' }));
+    // Minimalist Causyne 6-spoke hexagonal aperture glyph (brand-native, not a compass)
+    svg.appendChild(createSvgElement('polygon', { points: '12 3 19.8 7.5 19.8 16.5 12 21 4.2 16.5 4.2 7.5' }));
+    svg.appendChild(createSvgElement('circle', { cx: '12', cy: '12', r: '2.6' }));
   } else if (tab === 'files') {
     svg.appendChild(createSvgElement('path', { d: 'M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z' }));
   } else if (tab === 'canvas') {
@@ -116,9 +212,8 @@ function createTabIconSvg(tab: string): SVGElement {
     svg.appendChild(createSvgElement('polyline', { points: '4 17 10 11 4 5' }));
     svg.appendChild(createSvgElement('line', { x1: '12', y1: '19', x2: '20', y2: '19' }));
   } else if (tab === 'browser') {
-    svg.appendChild(createSvgElement('circle', { cx: '12', cy: '12', r: '9' }));
-    svg.appendChild(createSvgElement('line', { x1: '3', y1: '12', x2: '21', y2: '12' }));
-    svg.appendChild(createSvgElement('path', { d: 'M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18' }));
+    svg.appendChild(createSvgElement('rect', { x: '3', y: '4', width: '18', height: '16', rx: '2.5' }));
+    svg.appendChild(createSvgElement('line', { x1: '3', y1: '9', x2: '21', y2: '9' }));
   } else if (tab === 'diff') {
     svg.appendChild(createSvgElement('circle', { cx: '18', cy: '18', r: '3' }));
     svg.appendChild(createSvgElement('circle', { cx: '6', cy: '6', r: '3' }));
@@ -130,18 +225,19 @@ function createTabIconSvg(tab: string): SVGElement {
 }
 
 function createCloseIconSvg(): SVGElement {
-  const svg = createSvgElement('svg', {
-    viewBox: '0 0 24 24',
-    'aria-hidden': 'true'
-  });
+  const svg = createSvgElement('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' });
   svg.appendChild(createSvgElement('line', { x1: '18', y1: '6', x2: '6', y2: '18' }));
   svg.appendChild(createSvgElement('line', { x1: '6', y1: '6', x2: '18', y2: '18' }));
   return svg;
 }
 
-function tabDisplayTitle(tab: string): string {
+export function tabDisplayTitle(tab: string): string {
   const dynamic = dynamicTabTitles.get(tab);
   if (dynamic && dynamic.trim()) return dynamic.trim();
+  if (isFileTabId(tab)) {
+    const rel = filePathFromTabId(tab) || '';
+    return rel.split('/').pop() || rel;
+  }
   return DEFAULT_TAB_LABELS[tab] || tab;
 }
 
@@ -166,20 +262,29 @@ function applySplitRatioVar(): void {
   }
 }
 
+export function flashStudioPane(tab: string): void {
+  const host = paneHostKind(tab);
+  const pane = document.querySelector<HTMLElement>(`.studio-pane[data-pane="${host}"]`);
+  if (!pane) return;
+  flashToggle = !flashToggle;
+  pane.setAttribute('data-reveal-flash', flashToggle ? 'odd' : 'even');
+}
+
 export function setStudioTabDynamicTitle(tab: string, title: string | null): void {
   if (!isValidStudioTab(tab)) return;
-  const clean = typeof title === 'string' ? title.trim().slice(0, 40) : '';
+  const clean = typeof title === 'string' ? title.trim().slice(0, 44) : '';
   const prev = dynamicTabTitles.get(tab) || '';
   if (clean === prev) return;
   if (clean) dynamicTabTitles.set(tab, clean);
   else dynamicTabTitles.delete(tab);
-  const labelEl = dom.studioTabs?.querySelector<HTMLElement>(`.studio-tab[data-tab="${tab}"] .studio-tab-label`);
-  if (labelEl) {
+  if (!dom.studioTabs) return;
+  dom.studioTabs.querySelectorAll<HTMLElement>('.studio-tab').forEach((chipEl) => {
+    if (chipEl.getAttribute('data-tab') !== tab) return;
+    const labelEl = chipEl.querySelector<HTMLElement>('.studio-tab-label');
     const nextText = tabDisplayTitle(tab);
-    labelEl.textContent = nextText;
-    const chipEl = labelEl.closest<HTMLElement>('.studio-tab');
-    if (chipEl) chipEl.title = nextText;
-  }
+    if (labelEl) labelEl.textContent = nextText;
+    chipEl.title = isFileTabId(tab) ? (filePathFromTabId(tab) || nextText) : nextText;
+  });
 }
 
 function scrollActiveTabIntoView(): void {
@@ -190,17 +295,276 @@ function scrollActiveTabIntoView(): void {
   const stripRect = strip.getBoundingClientRect();
   if (stripRect.width <= 0) return;
   const chipRect = activeChip.getBoundingClientRect();
-  if (chipRect.left < stripRect.left) {
-    strip.scrollLeft = Math.max(0, strip.scrollLeft - (stripRect.left - chipRect.left) - 6);
-  } else if (chipRect.right > stripRect.right) {
-    strip.scrollLeft = strip.scrollLeft + (chipRect.right - stripRect.right) + 6;
+  if (chipRect.left < stripRect.left + 16) {
+    strip.scrollLeft = Math.max(0, strip.scrollLeft - (stripRect.left + 16 - chipRect.left));
+  } else if (chipRect.right > stripRect.right - 16) {
+    strip.scrollLeft = strip.scrollLeft + (chipRect.right - (stripRect.right - 16));
   }
+}
+
+function rebuildSecondarySplitOptions(): void {
+  const sel = dom.studioSecondarySelect;
+  if (!sel) return;
+  const staticOpts: ReadonlyArray<readonly [string, string]> = [
+    ['terminal', 'Terminal'],
+    ['browser', 'Browser'],
+    ['files', 'Files'],
+    ['canvas', 'Editor'],
+    ['diff', 'Changes'],
+    ['cli', 'Commands'],
+    ['start', 'Start']
+  ];
+  sel.textContent = '';
+  const seen = new Set<string>();
+  for (const tab of state.studioOpenTabs) {
+    if (!isFileTabId(tab)) continue;
+    seen.add(tab);
+    const opt = document.createElement('option');
+    opt.value = tab;
+    opt.textContent = tabDisplayTitle(tab);
+    sel.appendChild(opt);
+  }
+  for (const [val, label] of staticOpts) {
+    if (seen.has(val)) continue;
+    const opt = document.createElement('option');
+    opt.value = val;
+    opt.textContent = label;
+    sel.appendChild(opt);
+  }
+  if (isValidStudioTab(state.studioSecondaryTab)) {
+    sel.value = state.studioSecondaryTab;
+  }
+}
+
+function closeOtherStudioTabs(keepTab: string): void {
+  const toClose = state.studioOpenTabs.filter((t) => t !== keepTab);
+  for (const tab of toClose) {
+    teardownTabResource(tab);
+  }
+  state.studioOpenTabs = [keepTab];
+  state.studioTab = keepTab;
+  state.studioSplit = false;
+  persistCurrentLayout();
+  syncStudioPanes();
+  syncPanelChromeState();
+  notifyVisibleTabs();
+}
+
+function closeStudioTabsToRight(anchorTab: string): void {
+  const idx = state.studioOpenTabs.indexOf(anchorTab);
+  if (idx === -1 || idx >= state.studioOpenTabs.length - 1) return;
+  const toClose = state.studioOpenTabs.slice(idx + 1);
+  for (const tab of toClose) {
+    teardownTabResource(tab);
+  }
+  const remaining = state.studioOpenTabs.slice(0, idx + 1);
+  state.studioOpenTabs = remaining;
+  if (!remaining.includes(state.studioTab)) {
+    state.studioTab = anchorTab;
+  }
+  if (state.studioSplit && (!remaining.includes(state.studioSecondaryTab) || !canCoexistInSplit(state.studioTab, state.studioSecondaryTab))) {
+    state.studioSplit = false;
+  }
+  persistCurrentLayout();
+  syncStudioPanes();
+  syncPanelChromeState();
+  notifyVisibleTabs();
+}
+
+function openTabContextMenu(tab: string, x: number, y: number): void {
+  const idx = state.studioOpenTabs.indexOf(tab);
+  const isQuietLoneStart = state.studioOpenTabs.length === 1 && state.studioOpenTabs[0] === 'start' && !state.studioSplit;
+  const hasOthers = state.studioOpenTabs.length > 1;
+  const hasRight = idx >= 0 && idx < state.studioOpenTabs.length - 1;
+  const items: StudioContextMenuItem[] = [];
+  if (!isQuietLoneStart) {
+    items.push({
+      label: 'Close tab',
+      shortcut: '⌘⌥W',
+      onSelect: () => closeStudioTab(tab)
+    });
+  }
+  if (hasOthers) {
+    items.push({
+      label: 'Close other tabs',
+      onSelect: () => closeOtherStudioTabs(tab)
+    });
+  }
+  if (hasRight) {
+    items.push({
+      label: 'Close tabs to the right',
+      onSelect: () => closeStudioTabsToRight(tab)
+    });
+  }
+  if (canCoexistInSplit(state.studioTab, tab) || state.studioOpenTabs.some((t) => canCoexistInSplit(t, tab))) {
+    items.push({
+      label: state.studioSplit && state.studioSecondaryTab === tab ? 'Exit split view' : 'Open in split view',
+      separatorBefore: items.length > 0,
+      onSelect: () => {
+        if (state.studioSplit && state.studioSecondaryTab === tab) {
+          toggleStudioSplit(false);
+        } else if (tab === state.studioTab) {
+          toggleStudioSplit(true);
+        } else {
+          state.studioSplit = true;
+          setSecondaryStudioTab(tab);
+        }
+      }
+    });
+  }
+  if (items.length > 0) openStudioContextMenu(x, y, items);
+}
+
+// Tab drag-to-reorder & body left/right split drop
+interface ActiveTabDrag {
+  tab: string;
+  startX: number;
+  startY: number;
+  active: boolean;
+  insertIndex: number | null;
+  dropHalf: 'left' | 'right' | null;
+}
+
+let activeDrag: ActiveTabDrag | null = null;
+
+function clearDragIndicators(): void {
+  dom.studioTabs?.querySelectorAll('.studio-tab-slot.caret').forEach((s) => s.classList.remove('caret'));
+  dom.studioTabs?.querySelectorAll('.studio-tab.dragging').forEach((t) => t.classList.remove('dragging'));
+  if (dom.studioDropOverlay) {
+    dom.studioDropOverlay.classList.remove('visible');
+    dom.studioDropOverlay.querySelectorAll('.studio-drop-half').forEach((h) => h.classList.remove('active'));
+  }
+}
+
+function beginTabPointerDrag(chip: HTMLElement, tab: string, e: PointerEvent): void {
+  if (e.button !== 0) return;
+  const target = e.target as HTMLElement | null;
+  if (target && target.closest('.studio-tab-close')) return;
+  if (state.studioOpenTabs.length <= 1) return;
+
+  activeDrag = {
+    tab,
+    startX: e.clientX,
+    startY: e.clientY,
+    active: false,
+    insertIndex: null,
+    dropHalf: null
+  };
+
+  const onMove = (ev: PointerEvent): void => {
+    if (!activeDrag) return;
+    const dx = ev.clientX - activeDrag.startX;
+    const dy = ev.clientY - activeDrag.startY;
+    if (!activeDrag.active) {
+      if (Math.abs(dx) < 5 && Math.abs(dy) < 5) return;
+      activeDrag.active = true;
+      chip.classList.add('dragging');
+    }
+    clearDragIndicators();
+    chip.classList.add('dragging');
+
+    const strip = dom.studioTabs;
+    const stripRect = strip?.getBoundingClientRect();
+    const gridRect = dom.studioPanesGrid?.getBoundingClientRect();
+
+    if (strip && stripRect && ev.clientY >= stripRect.top - 14 && ev.clientY <= stripRect.bottom + 14) {
+      const chips = [...strip.querySelectorAll<HTMLElement>('.studio-tab')];
+      let targetIdx = chips.length;
+      for (let i = 0; i < chips.length; i += 1) {
+        const r = chips[i]!.getBoundingClientRect();
+        if (ev.clientX < r.left + r.width / 2) {
+          targetIdx = i;
+          break;
+        }
+      }
+      const fromIdx = state.studioOpenTabs.indexOf(activeDrag.tab);
+      if (targetIdx !== fromIdx && targetIdx !== fromIdx + 1) {
+        activeDrag.insertIndex = targetIdx;
+        activeDrag.dropHalf = null;
+        const slot = strip.querySelector<HTMLElement>(`.studio-tab-slot[data-slot-idx="${targetIdx}"]`);
+        if (slot) slot.classList.add('caret');
+      } else {
+        activeDrag.insertIndex = null;
+        activeDrag.dropHalf = null;
+      }
+      return;
+    }
+
+    if (gridRect && dom.studioDropOverlay
+      && ev.clientX >= gridRect.left && ev.clientX <= gridRect.right
+      && ev.clientY >= gridRect.top && ev.clientY <= gridRect.bottom) {
+      const otherCandidate = state.studioOpenTabs.find((t) => canCoexistInSplit(t, activeDrag!.tab));
+      if (otherCandidate) {
+        const half: 'left' | 'right' = ev.clientX < gridRect.left + gridRect.width / 2 ? 'left' : 'right';
+        activeDrag.dropHalf = half;
+        activeDrag.insertIndex = null;
+        dom.studioDropOverlay.classList.add('visible');
+        dom.studioDropOverlay.querySelectorAll<HTMLElement>('.studio-drop-half').forEach((h) => {
+          h.classList.toggle('active', h.dataset.dropHalf === half);
+        });
+        return;
+      }
+    }
+
+    activeDrag.insertIndex = null;
+    activeDrag.dropHalf = null;
+  };
+
+  const finish = (cancelled: boolean): void => {
+    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('pointerup', onUp);
+    window.removeEventListener('pointercancel', onCancel);
+    const drag = activeDrag;
+    activeDrag = null;
+    clearDragIndicators();
+    if (cancelled || !drag || !drag.active) return;
+
+    if (drag.insertIndex !== null) {
+      const fromIdx = state.studioOpenTabs.indexOf(drag.tab);
+      if (fromIdx >= 0) {
+        const next = state.studioOpenTabs.slice();
+        next.splice(fromIdx, 1);
+        const dest = drag.insertIndex > fromIdx ? drag.insertIndex - 1 : drag.insertIndex;
+        next.splice(Math.max(0, Math.min(next.length, dest)), 0, drag.tab);
+        state.studioOpenTabs = next;
+        persistCurrentLayout();
+        renderStudioTabs();
+      }
+      return;
+    }
+
+    if (drag.dropHalf) {
+      const companion = state.studioTab !== drag.tab && canCoexistInSplit(state.studioTab, drag.tab)
+        ? state.studioTab
+        : pickDistinctSecondaryTab(drag.tab, state.studioSecondaryTab, state.studioOpenTabs);
+      if (canCoexistInSplit(drag.tab, companion)) {
+        if (drag.dropHalf === 'left') {
+          state.studioTab = drag.tab;
+          state.studioSecondaryTab = companion;
+        } else {
+          state.studioTab = companion;
+          state.studioSecondaryTab = drag.tab;
+        }
+        state.studioSplit = true;
+        persistCurrentLayout();
+        syncStudioPanes();
+        syncPanelChromeState();
+        notifyVisibleTabs();
+      }
+    }
+  };
+
+  const onUp = (): void => finish(false);
+  const onCancel = (): void => finish(true);
+  window.addEventListener('pointermove', onMove);
+  window.addEventListener('pointerup', onUp);
+  window.addEventListener('pointercancel', onCancel);
 }
 
 export function renderStudioTabs(): void {
   const strip = dom.studioTabs;
   if (!strip) return;
-  const effectiveSplit = state.studioSplit && state.studioSecondaryTab !== state.studioTab;
+  const effectiveSplit = state.studioSplit && canCoexistInSplit(state.studioTab, state.studioSecondaryTab);
   const openTabs = normalizeOpenTabs(
     state.studioOpenTabs,
     state.studioTab,
@@ -212,13 +576,18 @@ export function renderStudioTabs(): void {
   const isQuietLoneStart = openTabs.length === 1 && openTabs[0] === 'start' && !effectiveSplit;
   strip.textContent = '';
 
+  const makeSlot = (slotIdx: number, edge = false): HTMLSpanElement => {
+    const slot = document.createElement('span');
+    slot.className = `studio-tab-slot${edge ? ' edge' : ''}`;
+    slot.setAttribute('data-slot-idx', String(slotIdx));
+    slot.setAttribute('aria-hidden', 'true');
+    return slot;
+  };
+
+  strip.appendChild(makeSlot(0, true));
+
   openTabs.forEach((tab, index) => {
-    if (index > 0) {
-      const slot = document.createElement('span');
-      slot.className = 'studio-tab-slot';
-      slot.setAttribute('aria-hidden', 'true');
-      strip.appendChild(slot);
-    }
+    if (index > 0) strip.appendChild(makeSlot(index, false));
 
     const isPrimary = tab === state.studioTab;
     const isSecondary = effectiveSplit && tab === state.studioSecondaryTab;
@@ -234,7 +603,7 @@ export function renderStudioTabs(): void {
     chip.setAttribute('role', 'tab');
     chip.setAttribute('aria-selected', isPrimary ? 'true' : 'false');
     chip.tabIndex = isPrimary ? 0 : -1;
-    chip.title = labelText;
+    chip.title = isFileTabId(tab) ? (filePathFromTabId(tab) || labelText) : labelText;
 
     const titleWrap = document.createElement('span');
     titleWrap.className = 'studio-tab-title';
@@ -245,21 +614,47 @@ export function renderStudioTabs(): void {
     titleWrap.appendChild(label);
     chip.appendChild(titleWrap);
 
+    chip.addEventListener('pointerdown', (e) => beginTabPointerDrag(chip, tab, e));
+    chip.addEventListener('mousedown', (e) => {
+      if (e.button === 1) e.preventDefault();
+    });
     chip.addEventListener('click', (e) => {
       const target = e.target as HTMLElement | null;
       if (target && target.closest('.studio-tab-close')) return;
       setStudioTab(tab);
     });
+    chip.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openTabContextMenu(tab, e.clientX, e.clientY);
+    });
     chip.addEventListener('keydown', (e) => {
+      if (e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
+      const chips = [...strip.querySelectorAll<HTMLElement>('.studio-tab')];
+      const curIdx = chips.indexOf(chip);
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
         setStudioTab(tab);
+      } else if (e.key === 'ArrowRight' && chips.length > 1) {
+        e.preventDefault();
+        chips[(curIdx + 1) % chips.length]?.focus();
+      } else if (e.key === 'ArrowLeft' && chips.length > 1) {
+        e.preventDefault();
+        chips[(curIdx - 1 + chips.length) % chips.length]?.focus();
+      } else if (e.key === 'Home' && chips.length > 0) {
+        e.preventDefault();
+        chips[0]?.focus();
+      } else if (e.key === 'End' && chips.length > 0) {
+        e.preventDefault();
+        chips[chips.length - 1]?.focus();
       }
     });
+
     if (closable) {
       chip.addEventListener('auxclick', (e) => {
-        if (e.button === 1) {
+        if (e.button === 1 && e.buttons === 0) {
           e.preventDefault();
+          e.stopPropagation();
           closeStudioTab(tab);
         }
       });
@@ -270,6 +665,10 @@ export function renderStudioTabs(): void {
       closeBtn.setAttribute('aria-label', `Close ${labelText}`);
       closeBtn.title = `Close ${labelText}`;
       closeBtn.appendChild(createCloseIconSvg());
+      closeBtn.addEventListener('pointerdown', (e) => {
+        // Prevent pressing × from initiating tab drag or capturing pointer
+        e.stopPropagation();
+      });
       closeBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         closeStudioTab(tab);
@@ -280,12 +679,21 @@ export function renderStudioTabs(): void {
     strip.appendChild(chip);
   });
 
+  strip.appendChild(makeSlot(openTabs.length, true));
+
+  // Hide "+" Start launcher button when Start tab is already open in strip
+  if (dom.studioNewTabBtn) {
+    dom.studioNewTabBtn.hidden = openTabs.includes('start');
+  }
+
+  rebuildSecondarySplitOptions();
   scrollActiveTabIntoView();
   window.requestAnimationFrame(scrollActiveTabIntoView);
 }
 
 function syncStudioPanes(): void {
-  const effectiveSplit = state.studioSplit && state.studioSecondaryTab !== state.studioTab;
+  const effectiveSplit = state.studioSplit && canCoexistInSplit(state.studioTab, state.studioSecondaryTab);
+  state.studioSplit = effectiveSplit;
   dom.appEl.classList.toggle('studio-split', effectiveSplit);
   applySplitRatioVar();
   if (dom.studioSplitBar) dom.studioSplitBar.classList.toggle('open', effectiveSplit);
@@ -293,16 +701,16 @@ function syncStudioPanes(): void {
     dom.studioSplitBtn.classList.toggle('active', effectiveSplit);
     dom.studioSplitBtn.setAttribute('aria-pressed', effectiveSplit ? 'true' : 'false');
   }
-  if (dom.studioSecondarySelect && dom.studioSecondarySelect.value !== state.studioSecondaryTab) {
-    dom.studioSecondarySelect.value = state.studioSecondaryTab;
-  }
 
   renderStudioTabs();
 
+  const primaryHost = paneHostKind(state.studioTab);
+  const secondaryHost = effectiveSplit ? paneHostKind(state.studioSecondaryTab) : '';
+
   document.querySelectorAll('.studio-pane').forEach((p) => {
     const t = p.getAttribute('data-pane') || '';
-    const isPrimary = t === state.studioTab;
-    const isSecondary = effectiveSplit && t === state.studioSecondaryTab;
+    const isPrimary = t === primaryHost;
+    const isSecondary = effectiveSplit && t === secondaryHost;
     p.classList.toggle('active', isPrimary || isSecondary);
     p.classList.toggle('pane-primary', isPrimary);
     p.classList.toggle('pane-secondary', isSecondary);
@@ -312,12 +720,15 @@ function syncStudioPanes(): void {
 function notifyVisibleTabs(): void {
   if (!dom.appEl.classList.contains('studio-open')) return;
   if (isStudioTabVisible('files')) tabHandlers.onFilesTab();
+  if (isStudioTabVisible('canvas')) {
+    tabHandlers.onFileTabActivate(activeDocumentTabPath());
+  }
   if (isStudioTabVisible('diff')) tabHandlers.onDiffTab();
   if (isStudioTabVisible('cli')) tabHandlers.onCliTab();
   if (isStudioTabVisible('terminal')) tabHandlers.onTerminalActivate();
   else tabHandlers.onTerminalDeactivate();
 
-  if (isStudioTabVisible('browser') && state.browserEngine === 'agent') {
+  if (isStudioTabVisible('browser')) {
     tabHandlers.onBrowserActivate();
   } else {
     tabHandlers.onBrowserDeactivate();
@@ -359,12 +770,14 @@ export function restoreStudioLayoutPreference(): void {
 
 export function setStudioTab(tab: string): void {
   const nextTab = isValidStudioTab(tab) ? tab : 'start';
+  const wasOpen = dom.appEl.classList.contains('studio-open');
+  const alreadyVisible = wasOpen && (
+    state.studioTab === nextTab || (state.studioSplit && state.studioSecondaryTab === nextTab)
+  );
   if (state.studioTab && state.studioTab !== nextTab && state.studioTab !== 'start') {
     lastActiveStudioTab = state.studioTab;
   }
   if (!state.studioOpenTabs.includes(nextTab)) {
-    // Opening a concrete tool from a lone Start tab replaces Start smoothly,
-    // while opening Start via "+" appends it as a launch tab.
     if (
       nextTab !== 'start'
       && state.studioOpenTabs.length === 1
@@ -376,14 +789,80 @@ export function setStudioTab(tab: string): void {
       state.studioOpenTabs = [...state.studioOpenTabs, nextTab];
     }
   }
-  if (state.studioSplit && nextTab === state.studioSecondaryTab) {
-    state.studioSecondaryTab = pickDistinctSecondaryTab(nextTab, state.studioTab);
+  if (state.studioSplit && !canCoexistInSplit(nextTab, state.studioSecondaryTab)) {
+    if (state.studioSecondaryTab === nextTab) {
+      // Promote secondary tab cleanly by swapping primary & secondary
+      state.studioSecondaryTab = state.studioTab;
+    } else {
+      // Two file:* tabs share the canvas host; keep the split companion on another host
+      state.studioSecondaryTab = pickDistinctSecondaryTab(nextTab, state.studioTab, state.studioOpenTabs);
+    }
   }
   state.studioTab = nextTab;
   persistCurrentLayout();
   syncStudioPanes();
   syncPanelChromeState();
   notifyVisibleTabs();
+  if (alreadyVisible) flashStudioPane(nextTab);
+}
+
+export function openFileTab(
+  relPath: string,
+  options: { replaceCurrent?: boolean; splitRight?: boolean } = {}
+): string {
+  const tabId = makeFileTabId(relPath);
+  const alreadyOpen = state.studioOpenTabs.includes(tabId);
+  const wasOpen = dom.appEl.classList.contains('studio-open');
+  const alreadyVisible = wasOpen && alreadyOpen && (
+    state.studioTab === tabId || (state.studioSplit && state.studioSecondaryTab === tabId)
+  );
+
+  if (options.replaceCurrent && !alreadyOpen && isFileTabId(state.studioTab)) {
+    const oldTab = state.studioTab;
+    const oldPath = filePathFromTabId(oldTab);
+    const idx = state.studioOpenTabs.indexOf(oldTab);
+    if (idx !== -1) {
+      const next = state.studioOpenTabs.slice();
+      next[idx] = tabId;
+      state.studioOpenTabs = next;
+      state.studioTab = tabId;
+      if (oldPath) tabHandlers.onFileTabClose(oldPath);
+    }
+  } else if (options.splitRight && state.studioTab !== tabId && canCoexistInSplit(state.studioTab, tabId)) {
+    if (!dom.appEl.classList.contains('studio-open')) openStudio(state.studioTab || 'files');
+    if (!state.studioOpenTabs.includes(tabId)) {
+      state.studioOpenTabs = [...state.studioOpenTabs, tabId];
+    }
+    state.studioSplit = true;
+    state.studioSecondaryTab = tabId;
+  } else {
+    openStudio(tabId);
+    if (alreadyVisible) flashStudioPane(tabId);
+    return tabId;
+  }
+
+  if (!dom.appEl.classList.contains('studio-open')) {
+    openStudio();
+  } else {
+    persistCurrentLayout();
+    syncStudioPanes();
+    syncPanelChromeState();
+    notifyVisibleTabs();
+    if (alreadyVisible) flashStudioPane(tabId);
+  }
+  return tabId;
+}
+
+function teardownTabResource(tab: string): void {
+  dynamicTabTitles.delete(tab);
+  if (tab === 'browser') {
+    tabHandlers.onBrowserClose();
+  } else if (tab === 'terminal') {
+    tabHandlers.onTerminalClose();
+  } else if (isFileTabId(tab)) {
+    const rel = filePathFromTabId(tab);
+    if (rel) tabHandlers.onFileTabClose(rel);
+  }
 }
 
 export function closeStudioTab(tab: string): void {
@@ -391,44 +870,73 @@ export function closeStudioTab(tab: string): void {
   const idx = state.studioOpenTabs.indexOf(tab);
   if (idx === -1) return;
 
-  if (tab === 'browser') {
-    dynamicTabTitles.delete('browser');
-    tabHandlers.onBrowserClose();
-  } else if (tab === 'terminal') {
-    dynamicTabTitles.delete('terminal');
-    tabHandlers.onTerminalClose();
-  } else if (tab === 'canvas') {
-    dynamicTabTitles.delete('canvas');
+  const isSoleTab = state.studioOpenTabs.length === 1 && !state.studioSplit;
+  if (isSoleTab && tab === 'start') {
+    return;
   }
+
+  teardownTabResource(tab);
 
   const remaining = state.studioOpenTabs.filter((t) => t !== tab);
   if (remaining.length === 0) {
+    // Sole non-start tab closed: reset to quiet Start and collapse panel cleanly
     state.studioOpenTabs = ['start'];
     state.studioTab = 'start';
     state.studioSplit = false;
-  } else {
-    state.studioOpenTabs = remaining;
-    if (state.studioSplit) {
-      if (remaining.length < 2) {
-        state.studioSplit = false;
-        state.studioTab = remaining[0] || 'start';
-      } else if (tab === state.studioTab) {
-        const nextPrimary = remaining.find((t) => t !== state.studioSecondaryTab) || remaining[0] || 'start';
-        state.studioTab = nextPrimary;
-      } else if (tab === state.studioSecondaryTab) {
-        const nextSecondary = remaining.find((t) => t !== state.studioTab) || pickDistinctSecondaryTab(state.studioTab);
-        state.studioSecondaryTab = nextSecondary;
-      }
+    persistCurrentLayout();
+    syncStudioPanes();
+    closeStudio();
+    return;
+  }
+
+  state.studioOpenTabs = remaining;
+  if (state.studioSplit) {
+    if (remaining.length < 2) {
+      state.studioSplit = false;
+      state.studioTab = remaining[0] || 'start';
     } else if (tab === state.studioTab) {
-      const nextIdx = Math.min(idx, remaining.length - 1);
-      state.studioTab = remaining[nextIdx] || 'start';
+      const nextPrimary = remaining.find((t) => canCoexistInSplit(t, state.studioSecondaryTab))
+        || remaining[0]
+        || 'start';
+      state.studioTab = nextPrimary;
+      if (!canCoexistInSplit(state.studioTab, state.studioSecondaryTab)) {
+        state.studioSplit = false;
+      }
+    } else if (tab === state.studioSecondaryTab) {
+      const nextSecondary = remaining.find((t) => canCoexistInSplit(state.studioTab, t));
+      if (nextSecondary) {
+        state.studioSecondaryTab = nextSecondary;
+      } else {
+        state.studioSplit = false;
+      }
     }
+  } else if (tab === state.studioTab) {
+    // Neighbor selection: left neighbor if available, else right neighbor
+    const nextIdx = Math.max(0, Math.min(idx - 1, remaining.length - 1));
+    state.studioTab = remaining[nextIdx] || 'start';
   }
 
   persistCurrentLayout();
   syncStudioPanes();
   syncPanelChromeState();
   notifyVisibleTabs();
+
+  // Keep focus inside studio panel for consecutive keyboard close shortcuts
+  if (dom.studioRoot && dom.appEl.classList.contains('studio-open')) {
+    const activeEl = document.activeElement;
+    if (!activeEl || activeEl === document.body || !dom.studioRoot.contains(activeEl)) {
+      dom.studioRoot.focus({ preventScroll: true });
+    }
+  }
+}
+
+export function closeFocusedStudioTab(): void {
+  if (!dom.appEl.classList.contains('studio-open')) return;
+  if (state.studioOpenTabs.length === 1 && state.studioOpenTabs[0] === 'start' && !state.studioSplit) {
+    closeStudio();
+    return;
+  }
+  closeStudioTab(state.studioTab);
 }
 
 export function setSecondaryStudioTab(tab: string): void {
@@ -436,10 +944,15 @@ export function setSecondaryStudioTab(tab: string): void {
   if (!state.studioOpenTabs.includes(tab)) {
     state.studioOpenTabs = [...state.studioOpenTabs, tab];
   }
-  if (tab === state.studioTab) {
+  if (!canCoexistInSplit(state.studioTab, tab)) {
     const prevPrimary = state.studioTab;
-    state.studioTab = state.studioSecondaryTab;
-    state.studioSecondaryTab = prevPrimary;
+    if (canCoexistInSplit(tab, state.studioSecondaryTab)) {
+      state.studioTab = state.studioSecondaryTab;
+      state.studioSecondaryTab = tab;
+    } else {
+      state.studioTab = tab;
+      state.studioSecondaryTab = pickDistinctSecondaryTab(tab, prevPrimary, state.studioOpenTabs);
+    }
   } else {
     state.studioSecondaryTab = tab;
   }
@@ -465,14 +978,18 @@ export function toggleStudioSplit(force?: boolean): void {
       dom.appEl.classList.toggle('studio-expanded', true);
     }
     const recentCandidate = lastActiveStudioTab
-      && lastActiveStudioTab !== state.studioTab
+      && canCoexistInSplit(state.studioTab, lastActiveStudioTab)
       && state.studioOpenTabs.includes(lastActiveStudioTab)
       ? lastActiveStudioTab
       : undefined;
     const otherOpen = recentCandidate
-      || state.studioOpenTabs.find((t) => t !== state.studioTab && t !== 'start')
-      || state.studioOpenTabs.find((t) => t !== state.studioTab);
-    state.studioSecondaryTab = pickDistinctSecondaryTab(state.studioTab, otherOpen || state.studioSecondaryTab);
+      || state.studioOpenTabs.find((t) => t !== 'start' && canCoexistInSplit(state.studioTab, t))
+      || state.studioOpenTabs.find((t) => canCoexistInSplit(state.studioTab, t));
+    state.studioSecondaryTab = pickDistinctSecondaryTab(
+      state.studioTab,
+      otherOpen || state.studioSecondaryTab,
+      state.studioOpenTabs
+    );
     if (!state.studioOpenTabs.includes(state.studioSecondaryTab)) {
       state.studioOpenTabs = [...state.studioOpenTabs, state.studioSecondaryTab];
     }
@@ -516,6 +1033,7 @@ export function openStudio(tab?: string): void {
 }
 
 export function closeStudio(): void {
+  closeStudioContextMenu();
   state.studioExpanded = false;
   dom.appEl.classList.remove('studio-open', 'studio-expanded', 'studio-resizing');
   dom.studioResizer.classList.remove('dragging', 'snap-close');

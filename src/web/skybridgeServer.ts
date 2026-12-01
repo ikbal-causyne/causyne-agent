@@ -206,8 +206,8 @@ export async function startSkybridgeServer(options: StartSkybridgeOptions = {}):
       res.setHeader(
         'Content-Security-Policy',
         `default-src 'self'; script-src 'self' 'nonce-${cspNonce}'; `
-        + `style-src 'self' 'unsafe-inline'; img-src 'self' data:; `
-        + `frame-src http://127.0.0.1:* http://localhost:*; `
+        + `style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; `
+        + `frame-src http: https: blob:; `
         + `connect-src 'self'; frame-ancestors 'none'`
       );
       res.setHeader('Content-Type', 'text/html; charset=utf-8');

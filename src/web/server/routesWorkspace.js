@@ -15,7 +15,7 @@ import { listWorktrees } from '../../worktreeManager.js';
 import { backgroundTaskManager } from '../../backgroundTasks.js';
 import { causyneBrowser } from '../../browser/causyneBrowser.js';
 import { SAFE_SESSION_ID_RE, readJsonBody, sendJson } from './security.js';
-import { MAX_FILE_READ_BYTES, MAX_FILE_WRITE_BYTES, buildSynthesizedWriteHunk, formatByteSize, listWorkspaceEntries, packLocalHtmlPreview, readLastGitCommitDiffForFile, resolveWorkspaceRelativePath, workspaceMatchesSession } from './workspaceFiles.js';
+import { DEFAULT_SEARCH_EXCLUDES, MAX_FILE_READ_BYTES, MAX_FILE_WRITE_BYTES, MAX_RAW_FILE_BYTES, buildSynthesizedWriteHunk, fileVersionTag, formatByteSize, inferSafeMimeType, listWorkspaceDirectory, listWorkspaceEntries, looksLikeBinaryBuffer, packLocalHtmlPreview, readLastGitCommitDiffForFile, resolveWorkspaceRelativePath, searchWorkspaceEntries, workspaceMatchesSession } from './workspaceFiles.js';
 import { deleteSessionFeedback, getSessionFeedback, setMessageFeedback } from './messageFeedback.js';
 import { extractSessionDisplayMessages, extractSessionFileEvidence, extractSessionTouchedFiles, parseSessionIdRoute, parseSessionStreamRoute, parseSessionSubRoute } from './sessionTranscript.js';
 export async function handleWorkspaceRoutes(req, res, parsedUrl, ctx) {
@@ -233,14 +233,117 @@ export async function handleWorkspaceRoutes(req, res, parsedUrl, ctx) {
     if (req.method === 'GET' && pathname === '/api/files') {
         const dir = parsedUrl.searchParams.get('dir') || '';
         const q = parsedUrl.searchParams.get('q') || '';
-        const entries = listWorkspaceEntries(workspaceRoot, dir, q);
+        const showHidden = parsedUrl.searchParams.get('showHidden') === '1';
+        if (!q.trim()) {
+            const result = listWorkspaceDirectory(workspaceRoot, dir, { showHidden });
+            sendJson(res, 200, {
+                ok: true,
+                dir: result.dir,
+                parentDir: result.parentDir,
+                entries: result.entries,
+                truncated: result.truncated,
+                hiddenCount: result.hiddenCount
+            });
+            return true;
+        }
+        const entries = listWorkspaceEntries(workspaceRoot, dir, q, { showHidden });
         const parentDir = dir ? path.posix.dirname(dir.replace(/\\/g, '/')) : '';
         sendJson(res, 200, {
             ok: true,
             dir,
             parentDir: parentDir === '.' ? '' : parentDir,
-            entries
+            entries,
+            truncated: false,
+            hiddenCount: 0
         });
+        return true;
+    }
+    if (req.method === 'GET' && pathname === '/api/files/search') {
+        const q = (parsedUrl.searchParams.get('q') || '').trim();
+        if (!q) {
+            sendJson(res, 200, { ok: true, query: '', matches: [], truncated: false, incomplete: false });
+            return true;
+        }
+        const showHidden = parsedUrl.searchParams.get('showHidden') === '1';
+        const respectGitignore = parsedUrl.searchParams.get('respectGitignore') !== '0';
+        const hasCustomExclude = parsedUrl.searchParams.has('exclude');
+        const excludeParams = parsedUrl.searchParams.getAll('exclude');
+        const excludePaths = hasCustomExclude
+            ? excludeParams.flatMap((v) => v.split(',')).map((s) => s.trim()).filter(Boolean)
+            : [...DEFAULT_SEARCH_EXCLUDES];
+        const result = searchWorkspaceEntries(workspaceRoot, {
+            query: q,
+            showHidden,
+            respectGitignore,
+            excludePaths
+        });
+        sendJson(res, 200, { ok: true, ...result });
+        return true;
+    }
+    if (req.method === 'GET' && pathname === '/api/file/stat') {
+        const rel = parsedUrl.searchParams.get('path') || '';
+        const abs = resolveWorkspaceRelativePath(workspaceRoot, rel);
+        if (!abs) {
+            sendJson(res, 403, { error: 'Path is outside the locked workspace boundary.' });
+            return true;
+        }
+        if (isIgnoredByCausyneIgnore(abs, workspaceRoot, false)) {
+            sendJson(res, 403, { error: 'File path is blocked by .causyneignore.' });
+            return true;
+        }
+        try {
+            const stat = fs.lstatSync(abs);
+            if (stat.isSymbolicLink() || !stat.isFile()) {
+                sendJson(res, 200, { ok: true, exists: false, isFile: false, path: rel });
+                return true;
+            }
+            const normRel = path.relative(workspaceRoot, abs).split(path.sep).join('/');
+            sendJson(res, 200, {
+                ok: true,
+                exists: true,
+                isFile: true,
+                path: normRel,
+                size: stat.size,
+                mtimeMs: Math.trunc(stat.mtimeMs),
+                version: fileVersionTag(stat),
+                mimeType: inferSafeMimeType(normRel)
+            });
+        }
+        catch {
+            sendJson(res, 200, { ok: true, exists: false, isFile: false, path: rel });
+        }
+        return true;
+    }
+    if (req.method === 'GET' && pathname === '/api/file/raw') {
+        const rel = parsedUrl.searchParams.get('path') || '';
+        const abs = resolveWorkspaceRelativePath(workspaceRoot, rel);
+        if (!abs) {
+            sendJson(res, 403, { error: 'Path is outside the locked workspace boundary.' });
+            return true;
+        }
+        if (isIgnoredByCausyneIgnore(abs, workspaceRoot, false)) {
+            sendJson(res, 403, { error: 'File path is blocked by .causyneignore.' });
+            return true;
+        }
+        const stat = fs.lstatSync(abs);
+        if (stat.isSymbolicLink() || !stat.isFile()) {
+            sendJson(res, 403, { error: 'Only regular workspace files can be streamed.' });
+            return true;
+        }
+        if (stat.size > MAX_RAW_FILE_BYTES) {
+            sendJson(res, 413, { error: `File exceeds ${formatByteSize(MAX_RAW_FILE_BYTES)} raw preview limit.` });
+            return true;
+        }
+        const normRel = path.relative(workspaceRoot, abs).split(path.sep).join('/');
+        const mimeType = inferSafeMimeType(normRel);
+        const buf = fs.readFileSync(abs);
+        res.statusCode = 200;
+        res.setHeader('Content-Type', mimeType);
+        res.setHeader('Content-Length', String(buf.length));
+        res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+        res.setHeader('X-File-Version', fileVersionTag(stat));
+        res.setHeader('X-File-Size', String(stat.size));
+        res.end(buf);
         return true;
     }
     if (req.method === 'GET' && pathname === '/api/file') {
@@ -250,20 +353,77 @@ export async function handleWorkspaceRoutes(req, res, parsedUrl, ctx) {
             sendJson(res, 403, { error: 'Path is outside the locked workspace boundary.' });
             return true;
         }
+        if (isIgnoredByCausyneIgnore(abs, workspaceRoot, false)) {
+            sendJson(res, 403, { error: 'File path is blocked by .causyneignore.' });
+            return true;
+        }
         const stat = fs.lstatSync(abs);
         if (stat.isSymbolicLink() || !stat.isFile()) {
             sendJson(res, 403, { error: 'Only regular workspace files can be read.' });
             return true;
         }
+        const normRel = path.relative(workspaceRoot, abs).split(path.sep).join('/');
+        const mimeType = inferSafeMimeType(normRel);
         if (stat.size > MAX_FILE_READ_BYTES) {
-            sendJson(res, 413, { error: `File exceeds ${MAX_FILE_READ_BYTES} byte preview limit.` });
+            sendJson(res, 413, {
+                ok: false,
+                code: 'too-large',
+                path: normRel,
+                size: stat.size,
+                limit: MAX_FILE_READ_BYTES,
+                mimeType,
+                error: `File exceeds ${formatByteSize(MAX_FILE_READ_BYTES)} text preview limit.`
+            });
             return true;
         }
-        const content = fs.readFileSync(abs, 'utf8');
+        const rawBuf = fs.readFileSync(abs);
+        if (looksLikeBinaryBuffer(rawBuf)) {
+            sendJson(res, 415, {
+                ok: false,
+                code: 'not-text',
+                path: normRel,
+                size: stat.size,
+                mtimeMs: Math.trunc(stat.mtimeMs),
+                version: fileVersionTag(stat),
+                mimeType,
+                error: 'Binary file cannot be read as UTF-8 text.'
+            });
+            return true;
+        }
+        const fullText = rawBuf.toString('utf8');
+        const rawOffset = Number(parsedUrl.searchParams.get('offset') || '');
+        const rawLimit = Number(parsedUrl.searchParams.get('limit') || '');
+        const hasPaging = Number.isInteger(rawOffset) && rawOffset >= 1 && Number.isInteger(rawLimit) && rawLimit >= 1;
+        let content = fullText;
+        let offset = 1;
+        let lineCount = 0;
+        let totalLines = 0;
+        let eof = true;
+        if (hasPaging) {
+            const allLines = fullText.split('\n');
+            totalLines = allLines.length;
+            offset = rawOffset;
+            const limit = Math.min(10_000, Math.max(1, rawLimit));
+            const slice = allLines.slice(offset - 1, offset - 1 + limit);
+            content = slice.join('\n');
+            lineCount = slice.length;
+            eof = offset - 1 + limit >= totalLines;
+        }
+        else {
+            totalLines = fullText ? fullText.split('\n').length : 0;
+            lineCount = totalLines;
+        }
         sendJson(res, 200, {
             ok: true,
-            path: path.relative(workspaceRoot, abs).split(path.sep).join('/'),
+            path: normRel,
             size: stat.size,
+            mtimeMs: Math.trunc(stat.mtimeMs),
+            version: fileVersionTag(stat),
+            mimeType,
+            offset,
+            lines: lineCount,
+            totalLines,
+            eof,
             content
         });
         return true;
