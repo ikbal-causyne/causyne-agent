@@ -15,9 +15,11 @@ export function parseLoopbackUrl(raw) {
         const normalized = /^https?:\/\//i.test(trimmed) ? trimmed : (`http://${trimmed}`);
         const u = new URL(normalized);
         const host = u.hostname.toLowerCase();
-        if (u.protocol !== 'http:')
+        if (u.protocol !== 'http:' && u.protocol !== 'https:')
             return null;
-        if (host !== '127.0.0.1' && host !== 'localhost')
+        if (host !== '127.0.0.1' && host !== 'localhost' && host !== '[::1]' && host !== '::1')
+            return null;
+        if (typeof window !== 'undefined' && window.location && u.origin === window.location.origin)
             return null;
         return u.href;
     }
@@ -27,7 +29,7 @@ export function parseLoopbackUrl(raw) {
 }
 export function extractLoopbackUrls(text) {
     const found = [];
-    const matches = String(text || '').match(/http:\/\/(?:127\.0\.0\.1|localhost):\d{2,5}(?:\/[^\s)\[\]'"`<>]*)?/gi) || [];
+    const matches = String(text || '').match(/https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d{2,5}(?:\/[^\s)\[\]'"`<>]*)?/gi) || [];
     for (const m of matches) {
         const cleaned = m.replace(/[.,;:!?\])]+$/g, '');
         const valid = parseLoopbackUrl(cleaned);
@@ -49,8 +51,9 @@ export function parseWorkspaceFileHref(rawHref, workspaceRoot) {
     if (!trimmed || trimmed.startsWith('#'))
         return null;
     const isFileScheme = trimmed.toLowerCase().startsWith('file://');
+    const isWinDrivePath = /^[a-zA-Z]:[\\/]/.test(trimmed);
     // Reject every non-file URI scheme (javascript:, data:, vbscript:, mailto:, http:, etc.)
-    if (!isFileScheme && /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed))
+    if (!isFileScheme && !isWinDrivePath && /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed))
         return null;
     let body = isFileScheme ? trimmed.slice(7) : trimmed;
     let lineBadge = '';

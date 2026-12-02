@@ -227,7 +227,7 @@ export const dom = {
     browserImportInput: byId('browser-import-input'),
     browserImportBtn: byId('browser-import-btn'),
     browserStartBtn: byId('browser-start-btn'),
-    browserStartNativeBtn: byId('browser-start-native-btn'),
+    browserStartNativeBtn: maybeById('browser-start-native-btn'),
     browserCloseEngineBtn: byId('browser-close-engine-btn'),
     browserSnapshotBtn: byId('browser-snapshot-btn'),
     browserEmpty: byId('browser-empty'),

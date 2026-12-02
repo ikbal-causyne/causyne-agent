@@ -146,10 +146,19 @@ export interface RestoredStep {
   output?: string;
 }
 
+export interface RestoredArtifact {
+  path: string;
+  operation?: 'Creating' | 'Editing' | 'Removing' | 'Moving';
+  status?: 'done' | 'failed';
+  existsOnDisk?: boolean;
+  lines?: number;
+}
+
 export interface RestoredBlock {
-  kind: 'reasoning' | 'steps' | 'text';
+  kind: 'reasoning' | 'steps' | 'artifacts' | 'text';
   content?: string;
   steps?: RestoredStep[];
+  artifacts?: RestoredArtifact[];
 }
 
 export interface RestoredMessage {
@@ -206,8 +215,15 @@ export interface StreamEventPayload {
   id?: string;
   path?: string;
   code?: string;
+  codeScope?: 'full' | 'patch';
+  fileLineCount?: number;
   phase?: string;
   operation?: string;
+  surfaceId?: string;
+  rootId?: string;
+  components?: unknown[];
+  dataModel?: Record<string, unknown>;
+  value?: unknown;
   request?: DecisionRequestPayload;
   totalTokens?: number;
   sessionTokens?: number;
@@ -237,6 +253,9 @@ export interface AssistantTurnHandle {
   addStepEnd(ev: StreamEventPayload, failed: boolean): void;
   addNativeStep(ev: StreamEventPayload, failed: boolean): void;
   upsertCodeProgress(ev: StreamEventPayload): void;
+  upsertUiSurface?(ev: StreamEventPayload): void;
+  updateUiSurfaceData?(surfaceId: string, path: string, value: unknown): void;
+  deleteUiSurface?(surfaceId: string): void;
   addApproval(ev: StreamEventPayload): void;
   addDecision(reqObj: DecisionRequestPayload): void;
   addNotice(msg: string): void;
@@ -293,6 +312,7 @@ export interface AppState {
   permissionPreset: PermissionPresetId;
   defaultPermissionPreset: PermissionPresetId;
   workspaceRoot: string;
+  previewBaseUrl: string;
   lastScrollTop: number;
   attachments: string[];
   currentDir: string;

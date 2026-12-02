@@ -77,6 +77,7 @@ export const state: AppState = {
   permissionPreset: 'workspace-write',
   defaultPermissionPreset: 'workspace-write',
   workspaceRoot: '',
+  previewBaseUrl: '',
   lastScrollTop: 0,
   attachments: [],
   currentDir: '',
@@ -131,14 +132,69 @@ export const state: AppState = {
   gameLaunching: false
 };
 
+function cleanLivenessLabel(raw: string): string {
+  const text = String(raw || '').trim();
+  if (!text) return 'Working';
+  const actingMatch = text.match(/^Acting:\s*([^\s]+)/i);
+  if (actingMatch) {
+    const tool = (actingMatch[1] || '').toLowerCase();
+    if (tool.includes('browser')) return 'Browsing';
+    if (tool.includes('sysrun') || tool.includes('bash') || tool.includes('shell')) return 'Running command';
+    if (tool.includes('read')) return 'Reading';
+    if (tool.includes('edit') || tool.includes('write') || tool.includes('patch')) return 'Editing';
+    if (tool.includes('search') || tool.includes('grep') || tool.includes('glob')) return 'Searching';
+    const clean = (actingMatch[1] || '').replace(/^causyne[-_]browser[_:]/i, '').replace(/[_-]+/g, ' ').trim();
+    return clean ? `${clean.charAt(0).toUpperCase()}${clean.slice(1)}` : 'Working';
+  }
+  const stripped = text.replace(/causyne[-_]browser[_:]/gi, '').replace(/\.\.\.$/, '').trim();
+  return stripped.length > 32 ? `${stripped.slice(0, 31).trimEnd()}…` : (stripped || 'Working');
+}
+
 export function setLiveness(active: boolean, label: string): void {
   const isActive = Boolean(active);
   dom.livenessPill.classList.toggle('active', isActive);
   dom.appEl.classList.toggle('is-processing', isActive);
-  if (label) dom.livenessText.textContent = label;
+  const cleanLabel = label ? cleanLivenessLabel(label) : '';
+  if (cleanLabel) dom.livenessText.textContent = cleanLabel;
   if (state.activeTurn && typeof state.activeTurn.setActivity === 'function') {
-    state.activeTurn.setActivity(isActive, label || 'Thinking...');
+    state.activeTurn.setActivity(isActive, cleanLabel || 'Thinking');
   }
+}
+
+export function toClientWorkspaceRelativePath(rawPath: string, workspaceRoot = state.workspaceRoot): string {
+  let cleaned = String(rawPath || '').trim().replace(/^["'`]+|["'`]+$/g, '');
+  if (!cleaned) return '';
+  if (cleaned.toLowerCase().startsWith('file://')) {
+    cleaned = cleaned.slice('file://'.length);
+    const hashIdx = cleaned.indexOf('#');
+    if (hashIdx >= 0) cleaned = cleaned.slice(0, hashIdx);
+    const queryIdx = cleaned.indexOf('?');
+    if (queryIdx >= 0) cleaned = cleaned.slice(0, queryIdx);
+    try { cleaned = decodeURIComponent(cleaned); } catch { /* keep raw */ }
+    if (/^\/[A-Za-z]:[\\/]/.test(cleaned)) cleaned = cleaned.slice(1);
+  }
+  cleaned = cleaned.replace(/^\\\\\?\\/, '').replace(/\\/g, '/').replace(/^\.\//, '');
+  const root = String(workspaceRoot || '').trim().replace(/^\\\\\?\\/, '').replace(/\\/g, '/').replace(/\/+$/, '');
+  if (root) {
+    const isWin = /^[A-Za-z]:\//.test(root);
+    const cmpPath = isWin ? cleaned.toLowerCase() : cleaned;
+    const cmpRoot = isWin ? root.toLowerCase() : root;
+    if (cmpPath.startsWith(`${cmpRoot}/`)) {
+      cleaned = cleaned.slice(root.length + 1);
+    } else if (cleaned.startsWith('/private/') && cmpPath.slice('/private'.length).startsWith(`${cmpRoot}/`)) {
+      cleaned = cleaned.slice('/private'.length + root.length + 1);
+    }
+  }
+  return cleaned.replace(/^\/+/, '').replace(/^\.\//, '');
+}
+
+export function buildWorkspacePreviewUrl(relPath: string, cacheBust = true): string | null {
+  const base = (state.previewBaseUrl || '').replace(/\/+$/, '');
+  const rel = toClientWorkspaceRelativePath(relPath);
+  if (!base || !rel || rel.includes('..') || rel.startsWith('/')) return null;
+  const encoded = rel.split('/').filter(Boolean).map((seg) => encodeURIComponent(seg)).join('/');
+  if (!encoded) return null;
+  return cacheBust ? `${base}/${encoded}?_v=${Date.now()}` : `${base}/${encoded}`;
 }
 
 export function applyTheme(theme: string): void {
@@ -203,18 +259,233 @@ export function updateComposerMetrics(): void {
   } catch { /* ignore */ }
 }
 
-export function scrollToBottom(force: boolean, smooth = false): void {
-  if (!dom.threadWrapEl) return;
-  if (force || (autoScrollEnabled && state.stickToBottom)) {
-    if (smooth && typeof dom.threadWrapEl.scrollTo === 'function') {
-      dom.threadWrapEl.scrollTo({ top: dom.threadWrapEl.scrollHeight, behavior: 'smooth' });
-    } else {
-      dom.threadWrapEl.scrollTop = dom.threadWrapEl.scrollHeight;
-    }
-    state.lastScrollTop = dom.threadWrapEl.scrollTop;
-    state.stickToBottom = true;
-    dom.scrollBottomBtn.classList.remove('visible');
+let threadSpacerEl: HTMLDivElement | null = null;
+let spacerHeightPx = 0;
+let pinnedScrollTop = 0;
+let lastProgrammaticTop: number | null = null;
+let smoothTargetTop: number | null = null;
+let threadResizeObserver: ResizeObserver | null = null;
+
+function ensureThreadSpacerEl(): HTMLDivElement | null {
+  if (!dom.threadWrapEl) return null;
+  if (!threadSpacerEl || !threadSpacerEl.isConnected) {
+    threadSpacerEl = document.createElement('div');
+    threadSpacerEl.id = 'thread-spacer';
+    threadSpacerEl.className = 'thread-spacer';
+    threadSpacerEl.setAttribute('aria-hidden', 'true');
+    threadSpacerEl.style.height = '0px';
+    threadSpacerEl.style.display = 'none';
+    spacerHeightPx = 0;
+    dom.threadWrapEl.appendChild(threadSpacerEl);
+  } else if (dom.threadWrapEl.lastElementChild !== threadSpacerEl) {
+    dom.threadWrapEl.appendChild(threadSpacerEl);
   }
+  return threadSpacerEl;
+}
+
+function setThreadSpacerHeight(px: number): void {
+  const next = Math.max(0, Math.round(px));
+  if (next === spacerHeightPx && threadSpacerEl) return;
+  const el = ensureThreadSpacerEl();
+  if (!el) return;
+  spacerHeightPx = next;
+  if (next <= 0) {
+    el.style.height = '0px';
+    el.style.display = 'none';
+  } else {
+    el.style.display = 'block';
+    el.style.height = `${next}px`;
+  }
+}
+
+function realContentMetrics(): { realContentHeight: number; realFloor: number; clientHeight: number } {
+  const scroller = dom.threadWrapEl;
+  if (!scroller) return { realContentHeight: 0, realFloor: 0, clientHeight: 0 };
+  const clientHeight = scroller.clientHeight;
+  const realContentHeight = Math.max(0, scroller.scrollHeight - spacerHeightPx);
+  const realFloor = Math.max(0, realContentHeight - clientHeight);
+  return { realContentHeight, realFloor, clientHeight };
+}
+
+export function resetThreadViewport(): void {
+  pinnedScrollTop = 0;
+  lastProgrammaticTop = null;
+  smoothTargetTop = null;
+  setThreadSpacerHeight(0);
+  state.stickToBottom = true;
+  if (dom.threadWrapEl) {
+    dom.threadWrapEl.scrollTop = 0;
+    state.lastScrollTop = 0;
+  }
+  dom.scrollBottomBtn?.classList.remove('visible');
+}
+
+export function reclaimThreadSpacer(): void {
+  if (!dom.threadWrapEl) return;
+  const { realFloor } = realContentMetrics();
+  if (pinnedScrollTop <= 0) {
+    if (spacerHeightPx > 0) {
+      const safeKeep = state.stickToBottom
+        ? 0
+        : Math.min(spacerHeightPx, Math.max(0, Math.round(dom.threadWrapEl.scrollTop - realFloor)));
+      setThreadSpacerHeight(safeKeep);
+    }
+    return;
+  }
+  if (realFloor >= pinnedScrollTop) {
+    pinnedScrollTop = 0;
+    setThreadSpacerHeight(0);
+    return;
+  }
+  setThreadSpacerHeight(Math.max(0, pinnedScrollTop - realFloor));
+}
+
+export function pinUserTurnInViewport(userTurnEl: HTMLElement): void {
+  const scroller = dom.threadWrapEl;
+  if (!scroller || !userTurnEl.isConnected) return;
+  const scrollerRect = scroller.getBoundingClientRect();
+  const userRect = userTurnEl.getBoundingClientRect();
+  const userOffsetInScroller = userRect.top - scrollerRect.top + scroller.scrollTop;
+  // First turn (or already near top of scroller): never install artificial spacer room or push the turn upward.
+  if (userOffsetInScroller <= 32) {
+    pinnedScrollTop = 0;
+    setThreadSpacerHeight(0);
+    state.stickToBottom = true;
+    lastProgrammaticTop = 0;
+    smoothTargetTop = null;
+    if (scroller.scrollTop !== 0) scroller.scrollTop = 0;
+    state.lastScrollTop = 0;
+    dom.scrollBottomBtn?.classList.remove('visible');
+    return;
+  }
+  const targetTop = Math.max(0, Math.round(userOffsetInScroller - 16));
+  const { realContentHeight, clientHeight } = realContentMetrics();
+  const neededSpacer = Math.max(0, Math.round(targetTop + clientHeight - realContentHeight));
+  pinnedScrollTop = targetTop;
+  setThreadSpacerHeight(neededSpacer);
+  state.stickToBottom = true;
+  const reducedMotion = typeof window !== 'undefined'
+    && typeof window.matchMedia === 'function'
+    && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (!reducedMotion && typeof scroller.scrollTo === 'function') {
+    smoothTargetTop = targetTop;
+    lastProgrammaticTop = targetTop;
+    scroller.scrollTo({ top: targetTop, behavior: 'smooth' });
+  } else {
+    smoothTargetTop = null;
+    lastProgrammaticTop = targetTop;
+    scroller.scrollTop = targetTop;
+  }
+  state.lastScrollTop = scroller.scrollTop;
+  dom.scrollBottomBtn?.classList.remove('visible');
+}
+
+export function bindThreadViewportObserver(): void {
+  if (!dom.threadWrapEl || !dom.threadEl) return;
+  ensureThreadSpacerEl();
+  const scroller = dom.threadWrapEl;
+  const cancelMotion = (): void => {
+    if (smoothTargetTop !== null) {
+      smoothTargetTop = null;
+      lastProgrammaticTop = null;
+      if (typeof scroller.scrollTo === 'function') {
+        scroller.scrollTo({ top: scroller.scrollTop, behavior: 'instant' as ScrollBehavior });
+      }
+    }
+  };
+  scroller.addEventListener('wheel', cancelMotion, { passive: true });
+  scroller.addEventListener('touchstart', cancelMotion, { passive: true });
+  scroller.addEventListener('pointerdown', cancelMotion, { passive: true });
+  scroller.addEventListener('scroll', () => {
+    const curTop = scroller.scrollTop;
+    if (smoothTargetTop !== null) {
+      if (Math.abs(curTop - smoothTargetTop) <= 4) {
+        smoothTargetTop = null;
+        lastProgrammaticTop = curTop;
+      }
+      state.lastScrollTop = curTop;
+      return;
+    }
+    if (lastProgrammaticTop !== null && Math.abs(curTop - lastProgrammaticTop) <= 2) {
+      lastProgrammaticTop = null;
+      state.lastScrollTop = curTop;
+      return;
+    }
+    lastProgrammaticTop = null;
+    const { realFloor } = realContentMetrics();
+    const effectiveFloor = Math.max(pinnedScrollTop, realFloor);
+    const gap = Math.max(0, effectiveFloor - curTop);
+    const scrollingUp = curTop < state.lastScrollTop - 1;
+    if (scrollingUp) {
+      if (pinnedScrollTop > 0 && curTop < pinnedScrollTop - 24) {
+        pinnedScrollTop = 0;
+        state.stickToBottom = false;
+      } else if (gap > 24) {
+        state.stickToBottom = false;
+      }
+      if (pinnedScrollTop === 0 && spacerHeightPx > 0) {
+        setThreadSpacerHeight(Math.min(spacerHeightPx, Math.max(0, Math.round(curTop - realFloor))));
+      }
+    } else if (gap <= 24 && (pinnedScrollTop > 0 || spacerHeightPx === 0)) {
+      state.stickToBottom = true;
+    }
+    state.lastScrollTop = curTop;
+    const updatedFloor = Math.max(pinnedScrollTop, realFloor);
+    const updatedGap = Math.max(0, updatedFloor - curTop);
+    dom.scrollBottomBtn?.classList.toggle('visible', updatedGap > 72 && !state.stickToBottom);
+  }, { passive: true });
+
+  if (typeof ResizeObserver !== 'undefined' && !threadResizeObserver) {
+    threadResizeObserver = new ResizeObserver(() => {
+      reclaimThreadSpacer();
+      if (autoScrollEnabled && state.stickToBottom && smoothTargetTop === null) {
+        const { realFloor } = realContentMetrics();
+        const target = Math.max(pinnedScrollTop, realFloor);
+        if (Math.abs(scroller.scrollTop - target) > 1) {
+          lastProgrammaticTop = target;
+          scroller.scrollTop = target;
+          state.lastScrollTop = scroller.scrollTop;
+        }
+      }
+    });
+    threadResizeObserver.observe(dom.threadEl);
+    threadResizeObserver.observe(scroller);
+  }
+}
+
+export function scrollToBottom(force: boolean, smooth = false, releasePin = false): void {
+  const scroller = dom.threadWrapEl;
+  if (!scroller) return;
+  if (releasePin) {
+    pinnedScrollTop = 0;
+  }
+  if (force) {
+    state.stickToBottom = true;
+  }
+  reclaimThreadSpacer();
+  if (!force && !(autoScrollEnabled && state.stickToBottom)) return;
+  const { realFloor } = realContentMetrics();
+  const target = Math.max(pinnedScrollTop, realFloor);
+  if (!force && !releasePin && smoothTargetTop !== null && target <= smoothTargetTop + 2) {
+    return;
+  }
+  const reducedMotion = typeof window !== 'undefined'
+    && typeof window.matchMedia === 'function'
+    && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (smooth && !reducedMotion && typeof scroller.scrollTo === 'function' && Math.abs(scroller.scrollTop - target) > 24) {
+    smoothTargetTop = target;
+    lastProgrammaticTop = target;
+    scroller.scrollTo({ top: target, behavior: 'smooth' });
+  } else {
+    smoothTargetTop = null;
+    lastProgrammaticTop = target;
+    if (Math.abs(scroller.scrollTop - target) > 0.5) {
+      scroller.scrollTop = target;
+    }
+  }
+  state.lastScrollTop = scroller.scrollTop;
+  state.stickToBottom = true;
+  dom.scrollBottomBtn?.classList.remove('visible');
 }
 
 export function syncUsagePill(tokens: number): void {

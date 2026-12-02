@@ -1,6 +1,9 @@
 import { byId, dom } from './dom.js';
 import {
+  apiUrl,
   applyStudioWidth,
+  authHeaders,
+  bindThreadViewportObserver,
   restorePersistedPreferences,
   scrollToBottom,
   state,
@@ -61,6 +64,7 @@ import {
   closeBrowserWorkspace,
   openBrowserArtifact,
   openBrowserUrl,
+  openWorkspaceHtmlPreview,
   refreshLiveBrowserState,
   startLiveBrowserStream,
   stopLiveBrowserStream,
@@ -139,7 +143,10 @@ function wireModuleCallbacks(): void {
     onTerminalClose: () => { void closeAllTerminalSessions(); },
     onBrowserActivate: () => {
       if (state.browserEngine === 'agent') {
-        void refreshLiveBrowserState(false).then(() => { syncBrowserViewportToStage(false); });
+        void refreshLiveBrowserState(false).then(() => {
+          syncBrowserViewportToStage(false);
+          if (state.liveBrowserActive) dom.liveViewportSurface.focus();
+        });
         startLiveBrowserStream();
       }
     },
@@ -158,7 +165,7 @@ function wireModuleCallbacks(): void {
   configureFilesAndCanvasCallbacks({
     attachWorkspaceFile,
     saveCurrentSessionWorkspace,
-    refreshDiffIfOpen: () => { if (state.studioTab === 'diff') void loadDiff(); }
+    refreshDiffIfOpen: () => { if (isStudioTabVisible('diff')) void loadDiff(); }
   });
   configureDiffPanelCallbacks({
     openFile,
@@ -183,6 +190,7 @@ function wireModuleCallbacks(): void {
   configureTurnViewCallbacks({
     openFile,
     openInCanvas,
+    openWorkspaceHtmlPreview,
     openBrowserUrl,
     openBrowserArtifact,
     openSettingsForUpgrade: () => openSettingsModal('billing'),
@@ -201,17 +209,8 @@ function wireModuleCallbacks(): void {
 }
 
 function bindShellAndNavigationEvents(): void {
-  dom.threadWrapEl.addEventListener('scroll', () => {
-    const curTop = dom.threadWrapEl.scrollTop;
-    const gap = dom.threadWrapEl.scrollHeight - curTop - dom.threadWrapEl.clientHeight;
-    const atBottom = gap <= 24;
-    const scrollingDown = curTop >= state.lastScrollTop;
-    if (atBottom && scrollingDown) state.stickToBottom = true;
-    else if (!atBottom && !scrollingDown) state.stickToBottom = false;
-    state.lastScrollTop = curTop;
-    dom.scrollBottomBtn.classList.toggle('visible', gap > 72 && !state.stickToBottom);
-  }, { passive: true });
-  dom.scrollBottomBtn.addEventListener('click', () => scrollToBottom(true, true));
+  bindThreadViewportObserver();
+  dom.scrollBottomBtn.addEventListener('click', () => scrollToBottom(true, true, true));
 
   dom.closeSidebarBtn.addEventListener('click', () => {
     dom.appEl.classList.add('sidebar-collapsed');
@@ -296,7 +295,15 @@ function bindShellAndNavigationEvents(): void {
   dom.sessionSearchEl.addEventListener('input', renderSessionList);
 
   document.addEventListener('keydown', (e) => {
-    if (document.activeElement === dom.liveViewportSurface && state.liveBrowserActive) return;
+    const activeEl = document.activeElement;
+    if (
+      activeEl
+      && (
+        (dom.liveViewportSurface.contains(activeEl) && state.liveBrowserActive)
+        || activeEl === dom.canvasHtmlFrame
+        || activeEl === dom.browserFrame
+      )
+    ) return;
     const inTerminal = Boolean(
       dom.termViewport
       && document.activeElement
@@ -400,6 +407,71 @@ function startBackgroundPollers(): void {
   }, 4000);
 }
 
+function startGuiWindowPresence(): void {
+  const clientId = (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')
+    ? `gui-${crypto.randomUUID()}`
+    : `gui-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  let unloading = false;
+  let activeAbort: AbortController | null = null;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const connect = async (): Promise<void> => {
+    if (unloading) return;
+    if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+    const ctrl = new AbortController();
+    activeAbort = ctrl;
+    try {
+      const res = await fetch(apiUrl(`/api/gui/presence?clientId=${encodeURIComponent(clientId)}`), {
+        headers: authHeaders(),
+        signal: ctrl.signal
+      });
+      if (!res.ok || !res.body) {
+        if (res.status === 401 || res.status === 403) return;
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const reader = res.body.getReader();
+      while (!unloading) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+      }
+    } catch {
+      // Transient drop or unload abort
+    } finally {
+      if (activeAbort === ctrl) activeAbort = null;
+      if (!unloading) {
+        reconnectTimer = setTimeout(() => { void connect(); }, 1500);
+      }
+    }
+  };
+
+  const notifyClosing = (): void => {
+    if (unloading) return;
+    unloading = true;
+    if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+    try { activeAbort?.abort(); } catch { /* ignore */ }
+    try {
+      void fetch(apiUrl('/api/gui/window-closing'), {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ clientId }),
+        keepalive: true
+      });
+    } catch {
+      // ignore unload network errors
+    }
+  };
+
+  window.addEventListener('pagehide', notifyClosing);
+  window.addEventListener('beforeunload', notifyClosing);
+  window.addEventListener('pageshow', (ev) => {
+    if (ev.persisted) {
+      unloading = false;
+      void connect();
+    }
+  });
+  void connect();
+}
+
 function bootstrap(): void {
   restorePersistedPreferences();
   restoreStudioLayoutPreference();
@@ -419,6 +491,7 @@ function bootstrap(): void {
   bindComposerEvents();
   bindShellAndNavigationEvents();
   startBackgroundPollers();
+  startGuiWindowPresence();
 
   applyPermissionPresetUi(state.permissionPreset);
   updateComposerMetrics();

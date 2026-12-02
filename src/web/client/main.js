@@ -1,5 +1,5 @@
 import { byId, dom } from './dom.js';
-import { applyStudioWidth, restorePersistedPreferences, scrollToBottom, state, updateComposerMetrics } from './state.js';
+import { apiUrl, applyStudioWidth, authHeaders, bindThreadViewportObserver, restorePersistedPreferences, scrollToBottom, state, updateComposerMetrics } from './state.js';
 import { configureMarkdownCallbacks } from './markdown.js';
 import { bindStudioResizer, bindStudioSplitDivider, closeAllPopovers, closeFocusedStudioTab, closeStudio, configureStudioTabHandlers, endStudioResize, isStudioResizing, isStudioTabVisible, openStudio, positionPopover, restoreStudioLayoutPreference, setSecondaryStudioTab, swapStudioSplitPanes, toggleStudioMaximize, toggleStudioNav, toggleStudioSplit } from './studioShell.js';
 import { isFileTabId } from './studioLayout.js';
@@ -7,7 +7,7 @@ import { bindStudioStartEvents, configureStudioStartCallbacks } from './studioSt
 import { bindTerminalPanelEvents, closeAllTerminalSessions, deactivateTerminalPanel, fitActiveTerminal, focusActiveTerminal, loadTerminalSessions, openNewTerminalSession } from './terminalPanel.js';
 import { bindFilesAndCanvasEvents, configureFilesAndCanvasCallbacks, loadFiles, onDocumentTabActivated, onDocumentTabClosed, openFile, openInCanvas, saveFile, togglePreviewFileNavigator } from './filesAndCanvas.js';
 import { bindDiffPanelEvents, configureDiffPanelCallbacks, loadDiff } from './diffPanel.js';
-import { bindBrowserPanelEvents, closeBrowserWorkspace, openBrowserArtifact, openBrowserUrl, refreshLiveBrowserState, startLiveBrowserStream, stopLiveBrowserStream, syncBrowserViewportToStage } from './browserPanel.js';
+import { bindBrowserPanelEvents, closeBrowserWorkspace, openBrowserArtifact, openBrowserUrl, openWorkspaceHtmlPreview, refreshLiveBrowserState, startLiveBrowserStream, stopLiveBrowserStream, syncBrowserViewportToStage } from './browserPanel.js';
 import { bindCliPanelEvents, configureCliPanelCallbacks, loadCliCommands, loadCliOverview, renderCliQuickGrid, runCliCommand } from './cliPanel.js';
 import { bindGameLauncherEvents, loadGameStatus } from './gameLauncherUi.js';
 import { bindModelPickerEvents, configureModelPickerCallbacks, loadHealth, loadModels } from './modelPicker.js';
@@ -38,7 +38,11 @@ function wireModuleCallbacks() {
         onTerminalClose: () => { void closeAllTerminalSessions(); },
         onBrowserActivate: () => {
             if (state.browserEngine === 'agent') {
-                void refreshLiveBrowserState(false).then(() => { syncBrowserViewportToStage(false); });
+                void refreshLiveBrowserState(false).then(() => {
+                    syncBrowserViewportToStage(false);
+                    if (state.liveBrowserActive)
+                        dom.liveViewportSurface.focus();
+                });
                 startLiveBrowserStream();
             }
         },
@@ -57,7 +61,7 @@ function wireModuleCallbacks() {
     configureFilesAndCanvasCallbacks({
         attachWorkspaceFile,
         saveCurrentSessionWorkspace,
-        refreshDiffIfOpen: () => { if (state.studioTab === 'diff')
+        refreshDiffIfOpen: () => { if (isStudioTabVisible('diff'))
             void loadDiff(); }
     });
     configureDiffPanelCallbacks({
@@ -83,6 +87,7 @@ function wireModuleCallbacks() {
     configureTurnViewCallbacks({
         openFile,
         openInCanvas,
+        openWorkspaceHtmlPreview,
         openBrowserUrl,
         openBrowserArtifact,
         openSettingsForUpgrade: () => openSettingsModal('billing'),
@@ -100,19 +105,8 @@ function wireModuleCallbacks() {
     });
 }
 function bindShellAndNavigationEvents() {
-    dom.threadWrapEl.addEventListener('scroll', () => {
-        const curTop = dom.threadWrapEl.scrollTop;
-        const gap = dom.threadWrapEl.scrollHeight - curTop - dom.threadWrapEl.clientHeight;
-        const atBottom = gap <= 24;
-        const scrollingDown = curTop >= state.lastScrollTop;
-        if (atBottom && scrollingDown)
-            state.stickToBottom = true;
-        else if (!atBottom && !scrollingDown)
-            state.stickToBottom = false;
-        state.lastScrollTop = curTop;
-        dom.scrollBottomBtn.classList.toggle('visible', gap > 72 && !state.stickToBottom);
-    }, { passive: true });
-    dom.scrollBottomBtn.addEventListener('click', () => scrollToBottom(true, true));
+    bindThreadViewportObserver();
+    dom.scrollBottomBtn.addEventListener('click', () => scrollToBottom(true, true, true));
     dom.closeSidebarBtn.addEventListener('click', () => {
         dom.appEl.classList.add('sidebar-collapsed');
         if (dom.appEl.classList.contains('studio-open'))
@@ -194,7 +188,11 @@ function bindShellAndNavigationEvents() {
     });
     dom.sessionSearchEl.addEventListener('input', renderSessionList);
     document.addEventListener('keydown', (e) => {
-        if (document.activeElement === dom.liveViewportSurface && state.liveBrowserActive)
+        const activeEl = document.activeElement;
+        if (activeEl
+            && ((dom.liveViewportSurface.contains(activeEl) && state.liveBrowserActive)
+                || activeEl === dom.canvasHtmlFrame
+                || activeEl === dom.browserFrame))
             return;
         const inTerminal = Boolean(dom.termViewport
             && document.activeElement
@@ -319,6 +317,84 @@ function startBackgroundPollers() {
         }
     }, 4000);
 }
+function startGuiWindowPresence() {
+    const clientId = (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')
+        ? `gui-${crypto.randomUUID()}`
+        : `gui-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    let unloading = false;
+    let activeAbort = null;
+    let reconnectTimer = null;
+    const connect = async () => {
+        if (unloading)
+            return;
+        if (reconnectTimer) {
+            clearTimeout(reconnectTimer);
+            reconnectTimer = null;
+        }
+        const ctrl = new AbortController();
+        activeAbort = ctrl;
+        try {
+            const res = await fetch(apiUrl(`/api/gui/presence?clientId=${encodeURIComponent(clientId)}`), {
+                headers: authHeaders(),
+                signal: ctrl.signal
+            });
+            if (!res.ok || !res.body) {
+                if (res.status === 401 || res.status === 403)
+                    return;
+                throw new Error(`HTTP ${res.status}`);
+            }
+            const reader = res.body.getReader();
+            while (!unloading) {
+                const chunk = await reader.read();
+                if (chunk.done)
+                    break;
+            }
+        }
+        catch {
+            // Transient drop or unload abort
+        }
+        finally {
+            if (activeAbort === ctrl)
+                activeAbort = null;
+            if (!unloading) {
+                reconnectTimer = setTimeout(() => { void connect(); }, 1500);
+            }
+        }
+    };
+    const notifyClosing = () => {
+        if (unloading)
+            return;
+        unloading = true;
+        if (reconnectTimer) {
+            clearTimeout(reconnectTimer);
+            reconnectTimer = null;
+        }
+        try {
+            activeAbort?.abort();
+        }
+        catch { /* ignore */ }
+        try {
+            void fetch(apiUrl('/api/gui/window-closing'), {
+                method: 'POST',
+                headers: authHeaders({ 'Content-Type': 'application/json' }),
+                body: JSON.stringify({ clientId }),
+                keepalive: true
+            });
+        }
+        catch {
+            // ignore unload network errors
+        }
+    };
+    window.addEventListener('pagehide', notifyClosing);
+    window.addEventListener('beforeunload', notifyClosing);
+    window.addEventListener('pageshow', (ev) => {
+        if (ev.persisted) {
+            unloading = false;
+            void connect();
+        }
+    });
+    void connect();
+}
 function bootstrap() {
     restorePersistedPreferences();
     restoreStudioLayoutPreference();
@@ -338,6 +414,7 @@ function bootstrap() {
     bindComposerEvents();
     bindShellAndNavigationEvents();
     startBackgroundPollers();
+    startGuiWindowPresence();
     applyPermissionPresetUi(state.permissionPreset);
     updateComposerMetrics();
     renderCliQuickGrid();
