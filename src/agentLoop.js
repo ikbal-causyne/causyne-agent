@@ -10,7 +10,7 @@ import { normalizeAgentFailure } from './agent/providerFailure.js';
 import { classifyAgentError, getRetryHintForError } from './agent/errorClassifier.js';
 import { isActionableTaskPrompt, isGenericHandoffResponse, isDesktopWallpaperChangePrompt, isExecutionOrLaunchTaskPrompt, isCodeAuthoringTaskPrompt, extractSkillIdFromPrompt, isDirectGameTask, isProviderPlanOrQuotaRefusal, isMidTaskProgressText } from './agent/promptIntent.js';
 import { validateAndNormalizeToolArgs } from './agent/toolArgValidator.js';
-import { physicalPath, isWithinPhysicalPath } from './agent/workspaceBoundary.js';
+import { physicalPath, isWithinPhysicalPath, stripWindowsExtendedPrefix, toWorkspaceRelativePath } from './agent/workspaceBoundary.js';
 import { resolveTaskTokenCeiling, peerCallTokenCeiling, isAntigravityPeer, isTerminalBudgetFailure, desktopDeadline, remainingDesktopTime, DEFAULT_AGY_TASK_TOKENS } from './budget/budgetPolicy.js';
 import { PEER_COLLABORATION_POLICY } from './providers/collaborationPolicy.js';
 import { isAcpProvider } from './providers/acp.js';
@@ -80,7 +80,7 @@ import { redactProviderSecrets } from './providers/byokHttp.js';
 import { isNativeMutation } from './providers/antigravity.js';
 import { resolveMentionedContext } from './promptMentions.js';
 import { isLaunchOnlyPrompt, launchScopeError, isNoExecutionPrompt, isReadOnlyOrExplanatoryPrompt, readOnlyScopeError } from './launchIntent.js';
-import { StreamingCodePreview, NativeCodeObserver, codeProgressFromAction } from './tui/codeProgress.js';
+import { StreamingCodePreview, NativeCodeObserver, codeProgressFromAction, countCodeLines, extractActionPath } from './tui/codeProgress.js';
 import { StallGuardController } from './stallGuard.js';
 import { buildRecoverableDroppedSummary, pruneStaleToolObservations, shortenOversizedToolObservations, pruneExecutedToolArguments } from './historyPruner.js';
 import { isOutputRecoveryRead } from './outputRecovery.js';
@@ -1155,11 +1155,11 @@ export class AgentLoop {
                 ancestor = parent;
             }
         }
-        const physical = path.resolve(fsSync.realpathSync(ancestor), path.relative(ancestor, target));
+        const physical = stripWindowsExtendedPrefix(path.resolve(fsSync.realpathSync(ancestor), path.relative(ancestor, target)));
         const allowed = this.sandbox.grantAllAccess || this.sandbox.workspacePaths.some((root) => {
             try {
-                const relative = path.relative(fsSync.realpathSync(root), physical);
-                return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
+                const realRoot = stripWindowsExtendedPrefix(fsSync.realpathSync(root));
+                return isWithinPhysicalPath(physical, realRoot);
             }
             catch {
                 return false;
@@ -1461,6 +1461,9 @@ export class AgentLoop {
         }
         const prompt = (this.currentTaskPrompt || this.userPrompt || '').trim();
         if (!isActionableTaskPrompt(prompt))
+            return;
+        // Never fabricate a generic coding Execution Plan card for interactive browser or pure Q&A research turns.
+        if (this.taskShape?.archetype === 'browse' || this.taskShape?.archetype === 'research')
             return;
         const phases = this.taskShape?.phases;
         const effectivePhases = Array.isArray(phases) && phases.length >= 2
@@ -2932,8 +2935,14 @@ Verify Web/UI/3D work programmatically via browser_act (DOM snapshot + runtimeEr
                                 this.webVerificationState.browserActUsed = true;
                             }
                         }
-                        const nativeCode = codeProgressFromAction(action.name, { ...(action.parameters && typeof action.parameters === 'object' ? action.parameters : {}),
-                            path: action.parameters?.path || action.parameters?.Path || action.detail || '' }, `provider:${action.name}:${action.detail || ''}`, action.status === 'completed' ? 'done' : action.status === 'failed' ? 'failed' : 'working', 'provider');
+                        const rawActionParams = action.parameters && typeof action.parameters === 'object'
+                            ? { ...action.parameters }
+                            : {};
+                        if (!extractActionPath(rawActionParams) && action.detail) {
+                            rawActionParams.path = action.detail;
+                        }
+                        const nativeActionId = action.id || `provider:${action.name}:${action.detail || ''}`;
+                        const nativeCode = codeProgressFromAction(action.name, rawActionParams, nativeActionId, action.status === 'completed' ? 'done' : action.status === 'failed' ? 'failed' : 'working', 'provider', this.workspaceRoot);
                         if (nativeCode || action.status === 'completed' || action.status === 'failed') {
                             finalizeReasoningSegment();
                         }
@@ -4224,9 +4233,14 @@ Verify Web/UI/3D work programmatically via browser_act (DOM snapshot + runtimeEr
                         });
                     }
                     this.emitEvent({ type: 'step_start', tool: functionName, args: args, toolCallId: toolCall.id });
-                    const codeAction = codeProgressFromAction(functionName, args || {}, toolCall.id);
-                    if (codeAction)
-                        this.emitEvent(codeAction);
+                    const patchTargets = functionName === 'apply_patch' && typeof args?.patch === 'string'
+                        ? extractPatchTargetPaths(args.patch).paths
+                        : [];
+                    const codeActionArgs = patchTargets.length > 0 && !extractActionPath(args || {})
+                        ? { ...(args || {}), path: patchTargets[0] }
+                        : (args || {});
+                    const codeAction = codeProgressFromAction(functionName, codeActionArgs, toolCall.id, 'working', 'tool', this.workspaceRoot);
+                    let codeActionEmitted = false;
                     this.consecutiveCommands++;
                     // Sovereign Game Pre-Flight Interceptor (v1.3.13)
                     const isGameTaskExec = !isLaunchOnlyPrompt(this.taskIntentPrompt || this.currentTaskPrompt || this.userPrompt || '') && isGameIntent(this.taskIntentPrompt || this.currentTaskPrompt || this.userPrompt || '');
@@ -4569,6 +4583,10 @@ Verify Web/UI/3D work programmatically via browser_act (DOM snapshot + runtimeEr
                             step: this.stepsCompleted
                         });
                     }
+                    if (codeAction) {
+                        this.emitEvent(codeAction);
+                        codeActionEmitted = true;
+                    }
                     // TimeMachine tracks actual failures across tool results and thrown
                     // errors. It only rewinds reasoning; it never replays side effects.
                     let result;
@@ -4745,9 +4763,53 @@ Verify Web/UI/3D work programmatically via browser_act (DOM snapshot + runtimeEr
                     // Buffer output for disconnect resilience
                     await this.taskBuffer.appendOutput(this.taskId, { tool: functionName, result: observedResult });
                     const isErrorOutcome = isToolErrorResult(result);
-                    if (codeAction)
-                        this.emitEvent({ ...codeAction,
-                            phase: isErrorOutcome ? 'failed' : 'done' });
+                    if (codeAction && codeActionEmitted) {
+                        const hydrateCompletedFile = (relCandidate) => {
+                            if (isErrorOutcome || !relCandidate || !['Creating', 'Editing'].includes(codeAction.operation))
+                                return {};
+                            const rel = toWorkspaceRelativePath(relCandidate, this.workspaceRoot);
+                            if (!rel)
+                                return {};
+                            const baseName = path.basename(rel).toLowerCase();
+                            if (/^(\.env(?:\.|$)|.*\.(?:pem|key|p12|pfx)$)/u.test(baseName))
+                                return {};
+                            try {
+                                const abs = path.resolve(this.workspaceRoot, rel);
+                                const realRoot = physicalPath(this.workspaceRoot);
+                                const realFile = physicalPath(abs);
+                                if (!realRoot || !realFile || !isWithinPhysicalPath(realFile, realRoot))
+                                    return {};
+                                const stat = fsSync.lstatSync(realFile);
+                                if (stat.isSymbolicLink() || !stat.isFile() || stat.size > 256_000)
+                                    return {};
+                                const buf = fsSync.readFileSync(realFile);
+                                if (buf.includes(0))
+                                    return {};
+                                const fullText = buf.toString('utf8');
+                                return { code: fullText, codeScope: 'full', fileLineCount: countCodeLines(fullText) };
+                            }
+                            catch {
+                                return {};
+                            }
+                        };
+                        const hydrated = hydrateCompletedFile(codeAction.path);
+                        this.emitEvent({
+                            ...codeAction,
+                            ...hydrated,
+                            phase: isErrorOutcome ? 'failed' : 'done'
+                        });
+                        if (!isErrorOutcome && patchTargets.length > 1) {
+                            for (let pi = 1; pi < patchTargets.length; pi++) {
+                                const extraPath = toWorkspaceRelativePath(patchTargets[pi] || '', this.workspaceRoot);
+                                if (!extraPath)
+                                    continue;
+                                const extraHydrated = hydrateCompletedFile(extraPath);
+                                const extraEvent = codeProgressFromAction(functionName, { path: extraPath }, `${toolCall.id}:patch:${pi}`, 'done', 'tool', this.workspaceRoot);
+                                if (extraEvent)
+                                    this.emitEvent({ ...extraEvent, ...extraHydrated, phase: 'done' });
+                            }
+                        }
+                    }
                     const eventResult = result?._is_image_marker
                         ? { success: !isErrorOutcome, output: result.output || `Image captured: ${result.filename || 'image'} (${result.mimeType || 'image/png'})` }
                         : result;

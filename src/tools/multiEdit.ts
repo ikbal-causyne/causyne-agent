@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { atomicWriteFileSync } from '../infra/atomicWriter.js';
+import { isWithinPhysicalPath, stripWindowsExtendedPrefix } from '../agent/workspaceBoundary.js';
 import { collectActivePostEditDiagnostics, formatDiagnosticsCompact } from '../lsp/lspClient.js';
 import { applyDeterministicEdit } from './fsEdit.js';
 
@@ -42,8 +43,7 @@ function expandHome(value: string): string {
 }
 
 function insideRoot(root: string, target: string): boolean {
-  const rel = path.relative(root, target);
-  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+  return isWithinPhysicalPath(stripWindowsExtendedPrefix(target), stripWindowsExtendedPrefix(root));
 }
 
 async function assertWithinScope(target: string, context?: MultiEditContext): Promise<void> {

@@ -109,3 +109,79 @@ export function isPhysicalPathAllowed(
     return realRoot !== null && isWithinPhysicalPath(realTarget, realRoot);
   });
 }
+
+/**
+ * Normalize a relative path, in-workspace absolute path, Windows backslash path,
+ * or file:// URI into a canonical POSIX workspace-relative path (e.g. "games/tetris.html").
+ * Returns null if the candidate escapes workspaceRoot, points to a protected OS path,
+ * or resolves to workspaceRoot itself.
+ */
+export function toWorkspaceRelativePath(
+  rawPath: string,
+  workspaceRoot: string,
+  baseDir?: string
+): string | null {
+  if (typeof rawPath !== 'string' || typeof workspaceRoot !== 'string') return null;
+  if (!workspaceRoot.trim() || rawPath.includes('\0')) return null;
+  let cleaned = rawPath.trim().replace(/^["'`]+|["'`]+$/g, '');
+  if (!cleaned || cleaned.length > 1024) return null;
+  if (/^https?:\/\//i.test(cleaned)) return null;
+  // Strip actual control newlines if present (never strip literal backslash-n for Windows paths).
+  const realNl = cleaned.search(/[\r\n]/);
+  if (realNl >= 0) cleaned = cleaned.slice(0, realNl).trim();
+  if (!cleaned) return null;
+
+  if (cleaned.toLowerCase().startsWith('file://')) {
+    cleaned = cleaned.slice('file://'.length);
+    const hashIdx = cleaned.indexOf('#');
+    if (hashIdx >= 0) cleaned = cleaned.slice(0, hashIdx);
+    const queryIdx = cleaned.indexOf('?');
+    if (queryIdx >= 0) cleaned = cleaned.slice(0, queryIdx);
+    try {
+      cleaned = decodeURIComponent(cleaned);
+    } catch {
+      // Keep raw decoded text if percent-encoding is malformed.
+    }
+    if (/^\/[A-Za-z]:[\\/]/.test(cleaned)) {
+      cleaned = cleaned.slice(1);
+    }
+  } else {
+    const lineAnchor = cleaned.match(/^(.+?\.[a-zA-Z0-9]{1,8})#L\d+(?:-L?\d+)?$/);
+    if (lineAnchor?.[1]) cleaned = lineAnchor[1];
+  }
+
+  cleaned = stripWindowsExtendedPrefix(cleaned).trim();
+  if (!cleaned || cleaned === '.' || cleaned === '/') return null;
+
+  const isWinAbs = /^[A-Za-z]:[\\/]/.test(cleaned) || cleaned.startsWith('\\\\');
+  if (!isWinAbs && process.platform !== 'win32' && cleaned.includes('\\')) {
+    cleaned = cleaned.replace(/\\/g, '/');
+  }
+
+  const realRoot = physicalPath(workspaceRoot);
+  if (!realRoot) return null;
+
+  let candidate: string;
+  if (path.isAbsolute(cleaned) || isWinAbs) {
+    candidate = path.resolve(cleaned);
+  } else if (baseDir && path.isAbsolute(baseDir)) {
+    candidate = path.resolve(baseDir, cleaned);
+  } else {
+    candidate = path.resolve(realRoot, cleaned);
+  }
+
+  const realTarget = physicalPath(candidate);
+  if (!realTarget || isProtectedPhysicalPath(candidate) || isProtectedPhysicalPath(realTarget)) {
+    return null;
+  }
+  if (!isWithinPhysicalPath(realTarget, realRoot)) {
+    return null;
+  }
+  const relCmp = path.relative(normalizePathForCompare(realRoot), normalizePathForCompare(realTarget));
+  if (!relCmp || relCmp === '.' || relCmp === '..' || relCmp.startsWith(`..${path.sep}`) || path.isAbsolute(relCmp)) {
+    return null;
+  }
+  const casedRel = realTarget.slice(realTarget.length - relCmp.length);
+  const posixRel = casedRel.split(/[\\/]+/).filter(Boolean).join('/');
+  return posixRel || null;
+}

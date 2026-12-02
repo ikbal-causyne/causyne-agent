@@ -3,10 +3,12 @@ import { safeDisplay, truncate, padEnd } from './text.js';
 // The terminal theme is still a standalone JavaScript module in the TS migration.
 import { COLOR_DEPTH, IS_LIGHT, paint } from './theme.js';
 import { diffLines, MAX_SIDE_LINES } from './diff.js';
+import { isPhysicalPathAllowed, physicalPath, toWorkspaceRelativePath } from '../agent/workspaceBoundary.js';
 import fs from 'node:fs';
 import path from 'node:path';
 
 export type CodePhase = 'draft' | 'working' | 'done' | 'failed';
+export type CodeScope = 'full' | 'patch';
 
 export interface CodeProgressEvent {
   [key: string]: unknown;
@@ -18,8 +20,18 @@ export interface CodeProgressEvent {
   description: string;
   code?: string;
   before?: string;
+  codeScope?: CodeScope;
+  fileLineCount?: number;
   codeTruncated?: boolean;
   source: 'model' | 'tool' | 'provider';
+}
+
+export function countCodeLines(text: string): number {
+  if (!text) return 0;
+  const normalized = text.replace(/\r\n?/g, '\n');
+  const lines = normalized.split('\n');
+  if (lines.length > 1 && lines[lines.length - 1] === '') lines.pop();
+  return lines.length;
 }
 
 export const CODE_PANEL_LINES = 10;
@@ -44,30 +56,32 @@ function stringField(value: unknown): string {
   return typeof value === 'string' ? value : '';
 }
 
-function codeFromArgs(args: Record<string, unknown>): string {
-  const direct = args.content ?? args.Content ?? args.CodeContent ?? args.codeContent ?? args.code ?? args.Code
-    ?? args.new_string ?? args.new_str ?? args.newText ?? args.NewText ?? args.replaceContent ?? args.ReplaceContent
-    ?? args.replacementContent ?? args.ReplacementContent ?? args.replacement_content ?? args.text ?? args.Text
-    ?? args.after ?? args.After;
-  if (typeof direct === 'string') return direct;
+function codeFromArgs(args: Record<string, unknown>): { code: string; isPatchField: boolean } {
+  const fullDirect = args.content ?? args.Content ?? args.CodeContent ?? args.codeContent ?? args.code ?? args.Code;
+  if (typeof fullDirect === 'string') return { code: fullDirect, isPatchField: false };
+  const patchDirect = args.new_string ?? args.newString ?? args.new_str ?? args.newText ?? args.NewText
+    ?? args.replaceContent ?? args.ReplaceContent ?? args.replacementContent ?? args.ReplacementContent
+    ?? args.replacement_content ?? args.text ?? args.Text ?? args.after ?? args.After;
+  if (typeof patchDirect === 'string') return { code: patchDirect, isPatchField: true };
   const edits = args.edits ?? args.ReplacementChunks ?? args.chunks ?? args.Chunks;
   if (Array.isArray(edits)) {
-    return edits.map((item: unknown) => {
+    const joined = edits.map((item: unknown) => {
       if (!item || typeof item !== 'object') return '';
       const entry = item as Record<string, unknown>;
       return stringField(
-        entry.new_string ?? entry.new_str ?? entry.newText ?? entry.NewText
+        entry.new_string ?? entry.newString ?? entry.new_str ?? entry.newText ?? entry.NewText
         ?? entry.replaceContent ?? entry.ReplaceContent ?? entry.replacementContent
         ?? entry.ReplacementContent ?? entry.replacement_content ?? entry.content ?? entry.Content
         ?? entry.text ?? entry.Text ?? entry.after ?? entry.After
       );
     }).join('\n');
+    return { code: joined, isPatchField: true };
   }
-  return '';
+  return { code: '', isPatchField: false };
 }
 
 function previousCodeFromArgs(args: Record<string, unknown>): string | undefined {
-  const direct = args.old_string ?? args.old_str ?? args.oldText ?? args.OldText
+  const direct = args.old_string ?? args.oldString ?? args.old_str ?? args.oldText ?? args.OldText
     ?? args.searchContent ?? args.SearchContent ?? args.targetContent ?? args.TargetContent
     ?? args.target_content ?? args.oldContent ?? args.OldContent ?? args.old_content
     ?? args.before ?? args.Before;
@@ -77,7 +91,7 @@ function previousCodeFromArgs(args: Record<string, unknown>): string | undefined
   const previous = edits.map((item: unknown) => {
     if (!item || typeof item !== 'object') return undefined;
     const entry = item as Record<string, unknown>;
-    const value = entry.old_string ?? entry.old_str ?? entry.oldText ?? entry.OldText
+    const value = entry.old_string ?? entry.oldString ?? entry.old_str ?? entry.oldText ?? entry.OldText
       ?? entry.searchContent ?? entry.SearchContent ?? entry.targetContent ?? entry.TargetContent
       ?? entry.target_content ?? entry.oldContent ?? entry.OldContent ?? entry.old_content
       ?? entry.before ?? entry.Before;
@@ -86,28 +100,54 @@ function previousCodeFromArgs(args: Record<string, unknown>): string | undefined
   return previous.length && previous.every(value => value !== undefined) ? previous.join('\n') : undefined;
 }
 
+export function extractActionPath(args: Record<string, unknown>, operation?: string): string {
+  const raw = operation === 'Moving'
+    ? (args.destination ?? args.Destination ?? args.target ?? args.path ?? args.Path ?? args.source)
+    : (args.path ?? args.Path ?? args.file_path ?? args.filePath ?? args.FilePath
+      ?? args.filepath ?? args.AbsolutePath ?? args.absolutePath
+      ?? args.TargetFile ?? args.targetFile ?? args.target_file
+      ?? args.outputPath ?? args.output_path ?? args.destination ?? args.source);
+  return stringField(raw).trim();
+}
+
 export function codeProgressFromAction(
   tool: string,
   args: Record<string, unknown>,
   id: string,
   phase: CodePhase = 'working',
-  source: CodeProgressEvent['source'] = 'tool'
+  source: CodeProgressEvent['source'] = 'tool',
+  workspaceRoot?: string
 ): CodeProgressEvent | null {
   if (typeof tool !== 'string' || !Object.hasOwn(FILE_TOOLS, tool)) return null;
   const operation = FILE_TOOLS[tool]!;
   const safeArgs: Record<string, unknown> = args && typeof args === 'object' ? args : {};
-  const path = stringField(safeArgs.path ?? safeArgs.Path ?? safeArgs.file_path ?? safeArgs.FilePath ?? safeArgs.AbsolutePath ?? safeArgs.TargetFile ?? safeArgs.source);
-  const destination = stringField(safeArgs.destination);
-  const label = path ? path.split(/[/\\]/).pop() || path : 'file';
-  const description = operation === 'Moving' && destination
-    ? `Moving ${label} to ${destination}`
+  const rawPath = extractActionPath(safeArgs, operation);
+  const normalizedPath = rawPath && workspaceRoot
+    ? (toWorkspaceRelativePath(rawPath, workspaceRoot) ?? rawPath)
+    : rawPath;
+  const rawSource = stringField(safeArgs.source).trim();
+  const rawDestination = stringField(safeArgs.destination ?? safeArgs.Destination).trim();
+  const normSource = rawSource && workspaceRoot ? (toWorkspaceRelativePath(rawSource, workspaceRoot) ?? rawSource) : rawSource;
+  const normDestination = rawDestination && workspaceRoot ? (toWorkspaceRelativePath(rawDestination, workspaceRoot) ?? rawDestination) : rawDestination;
+  const labelTarget = operation === 'Moving' && normSource ? normSource : normalizedPath;
+  const label = labelTarget ? labelTarget.split(/[/\\]/).pop() || labelTarget : 'file';
+  const description = operation === 'Moving' && normDestination
+    ? `Moving ${label} to ${normDestination}`
     : `${operation} ${label}`;
   const before = previousCodeFromArgs(safeArgs);
-  const code = codeFromArgs(safeArgs);
+  const { code, isPatchField } = codeFromArgs(safeArgs);
+  const hasCodePayload = Boolean(code || before !== undefined);
+  const codeScope: CodeScope | undefined = hasCodePayload
+    ? (operation === 'Editing' || isPatchField || before !== undefined ? 'patch' : 'full')
+    : undefined;
   return {
     type: 'code_progress', id, phase, operation,
-    ...(path ? { path } : {}), description,
-    ...(code || before !== undefined ? { code } : {}), ...(before !== undefined ? { before } : {}), source
+    ...(normalizedPath ? { path: normalizedPath } : {}), description,
+    ...(hasCodePayload ? { code } : {}),
+    ...(before !== undefined ? { before } : {}),
+    ...(codeScope ? { codeScope } : {}),
+    ...(codeScope === 'full' && code ? { fileLineCount: countCodeLines(code) } : {}),
+    source
   };
 }
 
@@ -189,31 +229,35 @@ export class NativeCodeObserver {
 
   handle(event: CodeProgressEvent): void {
     if (!event || typeof event !== 'object' || !event.path || !['Creating', 'Editing'].includes(event.operation)) return;
-    if (event.code !== undefined || event.phase === 'failed') {
+    if ((event.code !== undefined && event.codeScope !== 'patch') || event.phase === 'failed') {
       this.stop(event.id);
       return;
     }
-    const target = this.resolveTarget(event.path);
-    if (!target) {
+    const resolved = this.resolveTarget(event.path);
+    if (!resolved) {
       this.stop(event.id);
       return;
     }
+    const { abs: target, rel } = resolved;
+    const normalizedEvent: CodeProgressEvent = { ...event, path: rel };
     if (event.phase === 'working') {
       this.stop(event.id);
       const previous = this.read(target);
       const timer = setInterval(() => this.poll(event.id), 100);
       timer.unref();
-      this.active.set(event.id, { event, path: target, previous, lastShown: null, timer });
+      this.active.set(event.id, { event: normalizedEvent, path: target, previous, lastShown: null, timer });
       return;
     }
     if (event.phase === 'done') {
       this.poll(event.id);
       const entry = this.active.get(event.id);
       const current = this.read(target);
-      if (current !== null && (current !== entry?.previous || event.operation === 'Creating')) {
+      if (current !== null && (current !== entry?.previous || event.operation === 'Creating' || event.codeScope === 'patch')) {
         this.emit({
-          ...event,
+          ...normalizedEvent,
           code: current,
+          codeScope: 'full',
+          fileLineCount: countCodeLines(current),
           ...(entry?.previous !== null && entry?.previous !== undefined && event.operation !== 'Creating'
             ? { before: entry.previous }
             : {})
@@ -232,6 +276,8 @@ export class NativeCodeObserver {
     this.emit({
       ...entry.event,
       code: current,
+      codeScope: 'full',
+      fileLineCount: countCodeLines(current),
       ...(entry.previous !== null && entry.event.operation !== 'Creating' ? { before: entry.previous } : {})
     });
   }
@@ -246,24 +292,23 @@ export class NativeCodeObserver {
     this.active.delete(id);
   }
 
-  private resolveTarget(rawPath: string): string | null {
-    const root = path.resolve(this.workspaceRoot);
-    const target = path.resolve(root, rawPath);
-    const rel = path.relative(root, target);
-    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null;
-    return target;
+  private resolveTarget(rawPath: string): { abs: string; rel: string } | null {
+    const rel = toWorkspaceRelativePath(rawPath, this.workspaceRoot);
+    if (!rel) return null;
+    const abs = path.resolve(this.workspaceRoot, rel);
+    if (!isPhysicalPathAllowed(abs, [this.workspaceRoot], false)) return null;
+    return { abs, rel };
   }
 
   private read(file: string): string | null {
     try {
       const name = path.basename(file).toLowerCase();
       if (/^(\.env(?:\.|$)|.*\.(?:pem|key|p12|pfx)$)/u.test(name)) return null;
-      const realRoot = fs.realpathSync(this.workspaceRoot);
-      const realFile = fs.realpathSync(file);
-      const rel = path.relative(realRoot, realFile);
-      if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null;
+      const realRoot = physicalPath(this.workspaceRoot);
+      const realFile = physicalPath(file);
+      if (!realRoot || !realFile || !isPhysicalPathAllowed(realFile, [realRoot], false)) return null;
       const stat = fs.lstatSync(realFile);
-      if (!stat.isFile() || stat.size > 256_000) return null;
+      if (stat.isSymbolicLink() || !stat.isFile() || stat.size > 256_000) return null;
       const bytes = fs.readFileSync(realFile);
       if (bytes.includes(0)) return null;
       return bytes.toString('utf8');

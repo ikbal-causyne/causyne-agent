@@ -131,11 +131,41 @@ export class MemoryManager {
             if (typeof content === 'string' && content.length > MAX_SINGLE_MESSAGE_CHARS) {
                 content = content.slice(0, MAX_SINGLE_MESSAGE_CHARS) + '\n[... truncated on save ...]';
             }
-            const length = contentLength(content);
+            let externalActions = msg.external_actions;
+            if (Array.isArray(externalActions) && externalActions.length > 0) {
+                externalActions = externalActions.map((act) => {
+                    if (!act || typeof act !== 'object' || !act.parameters || typeof act.parameters !== 'object')
+                        return act;
+                    const nextParams = {};
+                    let changed = false;
+                    for (const [k, v] of Object.entries(act.parameters)) {
+                        if (k === '__pendingStub') {
+                            changed = true;
+                            continue;
+                        }
+                        if (typeof v === 'string' && v.length > 4000) {
+                            nextParams[k] = `${v.slice(0, 4000)}\n[... truncated on save ...]`;
+                            changed = true;
+                        }
+                        else {
+                            nextParams[k] = v;
+                        }
+                    }
+                    return changed ? { ...act, parameters: nextParams } : act;
+                });
+            }
+            const nextMsg = (content === msg.content && externalActions === msg.external_actions)
+                ? msg
+                : {
+                    ...msg,
+                    content,
+                    ...(externalActions !== undefined ? { external_actions: externalActions } : {})
+                };
+            const length = contentLength(content) + (externalActions ? Math.min(MAX_SINGLE_MESSAGE_CHARS, JSON.stringify(externalActions).length) : 0);
             if (totalChars + length > MAX_PERSISTED_CHARS && bounded.length > 0)
                 break;
             totalChars += length;
-            bounded.unshift(content === msg.content ? msg : { ...msg, content });
+            bounded.unshift(nextMsg);
         }
         while (bounded.length > 0 && bounded[0]?.role === 'tool') {
             bounded.shift();

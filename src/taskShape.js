@@ -29,6 +29,22 @@ const PACK_THRESHOLD = 3;
 // the tools that matter in each phase.
 // ---------------------------------------------------------------------------
 const ARCHETYPES = {
+    browse: {
+        label: 'Browse and interact with a live web page',
+        match: {
+            strong: [
+                'http://', 'https://', 'in browser', 'in the browser', 'on browser', 'di browser',
+                'open browser', 'open website', 'search web', 'web search', 'play this game',
+                'play the game', 'play game', 'browse ', 'visit '
+            ],
+            weak: ['browser', 'website', 'webpage', 'youtube', 'google', 'tab', 'url', 'link', 'watch', 'play']
+        },
+        phases: [
+            { name: 'Inspect page', tools: ['browser_act', 'web_search'], note: 'Open the target page or search cleanly and inspect interactive controls.' },
+            { name: 'Interact', tools: ['browser_act'], note: 'Click, type, or navigate based on live page state.' },
+            { name: 'Verify result', tools: ['browser_act'], note: 'Confirm the visible browser outcome before concluding.' }
+        ]
+    },
     integrate: {
         label: 'Build an application that integrates live external data',
         match: {
@@ -219,6 +235,13 @@ export function analyzeTask(prompt, workspaceContext = null) {
         bestArchetype = 'integrate';
         bestScore = integrationScore;
     }
+    const explicitBuildOrCode = /\b(?:build\s+me|create\s+a|make\s+me|develop\s+a|from\s+scratch|new\s+app|new\s+project|scaffold|implement|refactor|write\s+code|fix\s+(?:the\s+)?(?:bug|error|test|build)|compile|deploy|commit|bump\s+version)\b/i.test(text);
+    const explicitBrowserUrlOrPlay = /https?:\/\/\S+/i.test(text)
+        || /\b(?:in\s+(?:the\s+)?browser|di\s+browser|play\s+(?:this\s+|the\s+)?game|search\s+(?:the\s+)?web|open\s+(?:this\s+)?(?:site|website|page|link|url))\b/i.test(text);
+    if (!lightweightLookup && explicitBrowserUrlOrPlay && !explicitBuildOrCode) {
+        bestArchetype = 'browse';
+        bestScore = Math.max(bestScore, STRONG_WEIGHT * 2);
+    }
     const hasExistingRepo = Boolean(workspaceContext && ((Array.isArray(workspaceContext.keyFiles) && workspaceContext.keyFiles.length > 0)
         || (Array.isArray(workspaceContext.buildFiles) && workspaceContext.buildFiles.length > 0)
         || (Array.isArray(workspaceContext.docFiles) && workspaceContext.docFiles.length > 0)
@@ -227,7 +250,7 @@ export function analyzeTask(prompt, workspaceContext = null) {
         || (workspaceContext.projectType && !/^(?:none|unknown)$/i.test(String(workspaceContext.projectType)))));
     const explicitGreenfield = /\b(?:from\s+scratch|new\s+app(?:lication)?|new\s+project|greenfield|scaffold)\b/.test(text);
     const explicitRepoReleaseOrModify = /\b(?:aab|apk|gradle|android|release|bump|versioncode|version|export|rebuild|update|upgrade|modify|extend|add\s+feature|existing|script)\b/.test(text);
-    if (!lightweightLookup && hasExistingRepo && (bestArchetype === 'build_app' || !bestArchetype) && !explicitGreenfield) {
+    if (!lightweightLookup && bestArchetype !== 'browse' && hasExistingRepo && (bestArchetype === 'build_app' || !bestArchetype) && !explicitGreenfield) {
         if (bestArchetype !== 'build_app' || explicitRepoReleaseOrModify) {
             bestArchetype = 'modify_repo';
             bestScore = Math.max(bestScore, STRONG_WEIGHT);
@@ -264,11 +287,11 @@ export function buildTaskBrief(shape, availableToolNames) {
     const lines = [];
     lines.push('# TASK SHAPE (analysed from your request)');
     lines.push(`Work type: ${shape.archetypeLabel}.`);
-    lines.push('Follow this sequence. Do not skip ahead — each phase de-risks the next.');
+    lines.push('Follow this sequence. Do not skip ahead, because each phase de-risks the next.');
     shape.phases.forEach((phase, index) => {
         const tools = (phase.tools || []).filter(name => available.has(name));
         const toolList = tools.length > 0 ? ` [${tools.join(', ')}]` : '';
-        lines.push(`${index + 1}. ${phase.name}${toolList} — ${phase.note}`);
+        lines.push(`${index + 1}. ${phase.name}${toolList}: ${phase.note}`);
     });
     lines.push('Tools outside this list remain fully available; search for them with tool_search when a phase genuinely needs one.');
     return lines.join('\n');
