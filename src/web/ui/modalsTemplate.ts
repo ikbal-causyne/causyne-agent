@@ -4,7 +4,7 @@ export function renderModalsHtml(): string {
     '<div id="browser-more-popover" class="popover" role="menu" aria-label="Browser options">',
     '  <div class="pop-section">Mode</div>',
     '  <button id="bmode-agent-btn" class="pop-item active" type="button"><span>Live browser</span><span class="pop-sub">Shared</span></button>',
-    '  <button id="bmode-frame-btn" class="pop-item" type="button"><span>Local HTML preview</span><span class="pop-sub">Static</span></button>',
+    '  <button id="bmode-frame-btn" class="pop-item" type="button"><span>Embedded preview</span><span class="pop-sub">Frame</span></button>',
     '  <div class="pop-divider"></div>',
     '  <div class="pop-row">',
     '    <span>Engine</span>',

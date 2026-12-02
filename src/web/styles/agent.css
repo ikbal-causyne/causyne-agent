@@ -1,68 +1,105 @@
-/* Agent Loop Timeline, Thinking Accordion, Plan, Artifacts, Approvals & Scroll Button */
-.collapsible-card { border-radius: 10px; }
+/* Agent Loop Timeline, Thinking Disclosure, Plan, Artifacts, Approvals & Scroll Button */
+.collapsible-card { border-radius: 8px; }
 .collapsible-trigger {
   width: 100%;
-  border: 1px solid transparent;
-  border-radius: 9px;
+  border: none;
+  border-radius: 7px;
   background: transparent;
-  color: var(--text-2);
-  padding: 6px 10px;
+  color: var(--text-dim);
+  padding: 4px 6px;
+  min-height: 28px;
   font-size: 13px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   text-align: left;
-  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+  transition: background 100ms ease, color 100ms ease;
 }
-.collapsible-trigger:hover { background: var(--surface); border-color: var(--border); color: var(--text); }
-.collapsible-card.is-open > .collapsible-trigger { background: var(--surface); border-color: var(--border); }
-.collapsible-trigger-left { display: inline-flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
-.collapsible-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 450; }
+.collapsible-trigger:hover { background: var(--surface); color: var(--text-2); }
+.collapsible-card.is-open > .collapsible-trigger { color: var(--text-2); }
+.collapsible-trigger-left { display: inline-flex; align-items: center; gap: 7px; min-width: 0; flex: 1; }
+.collapsible-label {
+  flex: none;
+  font-weight: 450;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.collapsible-preview-sep {
+  display: none;
+  flex: none;
+  width: 2px;
+  height: 2px;
+  border-radius: 50%;
+  background: var(--text-dim);
+  opacity: 0.65;
+}
+.collapsible-preview {
+  display: none;
+  min-width: 0;
+  flex: 1 1 auto;
+  font-size: 12.5px;
+  color: var(--text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.collapsible-card.has-preview:not(.is-open) .collapsible-preview-sep,
+.collapsible-card.has-preview:not(.is-open) .collapsible-preview {
+  display: block;
+}
+.collapsible-preview.is-streaming {
+  text-overflow: clip;
+  mask-image: linear-gradient(to right, black calc(100% - 44px), transparent);
+  -webkit-mask-image: linear-gradient(to right, black calc(100% - 44px), transparent);
+}
 .collapsible-card.is-active .collapsible-label {
-  background: linear-gradient(90deg, var(--text-2) 0%, var(--text) 45%, var(--text-2) 100%);
-  background-size: 220% 100%;
+  background: linear-gradient(105deg, var(--text-dim) 0%, var(--text) 45%, var(--text-dim) 100%);
+  background-size: 240% 100%;
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
-  animation: thinking-shimmer 2.2s linear infinite;
+  animation: thinking-shimmer 1.8s linear infinite;
 }
 .collapsible-chevron {
-  width: 14px;
-  height: 14px;
+  width: 13px;
+  height: 13px;
   stroke: var(--text-dim);
   fill: none;
   stroke-width: 1.8;
   stroke-linecap: round;
   stroke-linejoin: round;
   flex-shrink: 0;
-  transition: transform 0.2s cubic-bezier(0.19, 1, 0.22, 1);
+  opacity: 0.65;
+  transition: transform 160ms cubic-bezier(0.4, 0, 0.2, 1), opacity 100ms ease;
 }
+.collapsible-trigger:hover .collapsible-chevron,
+.collapsible-card.is-open > .collapsible-trigger .collapsible-chevron { opacity: 1; }
 .collapsible-card.is-open > .collapsible-trigger .collapsible-chevron { transform: rotate(90deg); }
 .collapsible-body {
   display: grid;
   grid-template-rows: 0fr;
   opacity: 0;
-  transition: grid-template-rows 0.2s cubic-bezier(0.19, 1, 0.22, 1), opacity 0.16s ease-out;
+  transition: grid-template-rows 160ms cubic-bezier(0.4, 0, 0.2, 1), opacity 120ms ease-out;
 }
 .collapsible-card.is-open > .collapsible-body { grid-template-rows: 1fr; opacity: 1; }
 .collapsible-inner { overflow: hidden; min-height: 0; }
 .reason-body {
-  margin: 6px 0 2px 10px;
-  padding: 6px 12px;
-  font-size: 13px;
-  line-height: 1.6;
+  margin: 4px 0 4px 9px;
+  padding: 4px 12px;
+  font-size: 12.8px;
+  line-height: 1.58;
   color: var(--text-dim);
   white-space: pre-wrap;
-  border-left: 2px solid var(--border);
+  border-left: 1px solid var(--border);
   max-height: 240px;
   overflow-y: auto;
 }
-.status-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-dim); flex-shrink: 0; }
-.status-dot.running { background: var(--lime); animation: dframe-dot-pulse 1.5s ease-in-out infinite; }
-.status-dot.done { background: var(--ok); }
+.status-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--text-dim); flex-shrink: 0; }
+.status-dot.running { background: var(--lime); animation: dframe-dot-pulse 1.4s ease-in-out infinite; }
+.status-dot.done { background: var(--ok); opacity: 0.78; }
 .status-dot.failed { background: var(--err); }
-.status-dot.thinking { background: var(--text-2); animation: dframe-clay-breathe 2.4s ease-in-out infinite; }
+.status-dot.thinking { background: var(--lime); animation: dframe-dot-pulse 1.8s ease-in-out infinite; }
 
 .plan-card {
   border: 1px solid var(--border);
@@ -72,21 +109,79 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
-  animation: timeline-block-enter 0.3s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  animation: step-row-enter 140ms cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
 }
-.plan-head { font-size: 12px; font-weight: 500; color: var(--text-dim); display: flex; justify-content: space-between; }
+.plan-head { font-size: 12px; font-weight: 500; color: var(--text-dim); display: flex; justify-content: space-between; font-variant-numeric: tabular-nums; }
 .plan-step { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-2); }
 .plan-step.done { color: var(--text-dim); text-decoration: line-through; }
 .plan-step.active { color: var(--text); font-weight: 500; }
 .step-icon { width: 14px; text-align: center; font-size: 12px; color: var(--text-2); }
 
 .timeline-steps {
-  margin: 6px 0 2px 10px;
-  padding: 2px 0 2px 12px;
+  margin: 2px 0 4px 9px;
+  padding: 2px 0 2px 11px;
   border-left: 1px solid var(--border);
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 2px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+.step-row {
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-size: 12.5px;
+  color: var(--text-2);
+  transition: background 100ms ease;
+  animation: step-row-enter 120ms cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+}
+.step-row:hover { background: var(--surface); }
+.step-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 20px;
+}
+.step-row-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+.step-row-verb {
+  font-size: 12.5px;
+  color: var(--text-2);
+  font-weight: 450;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.step-row.is-running .step-row-verb {
+  background: linear-gradient(105deg, var(--text-2) 0%, var(--text) 46%, var(--text-2) 100%);
+  background-size: 240% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: thinking-shimmer 1.8s linear infinite;
+}
+.step-row-target {
+  font-family: var(--font-mono);
+  font-size: 11.8px;
+  color: var(--text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1;
+}
+.step-row-state {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+  opacity: 0.85;
 }
 .tool-card {
   border: 1px solid var(--border);
@@ -95,7 +190,7 @@
   padding: 7px 10px;
   font-size: 12.5px;
   color: var(--text-2);
-  animation: timeline-block-enter 0.32s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  animation: step-row-enter 120ms cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
 }
 .tool-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .tool-head-left { display: inline-flex; align-items: center; gap: 7px; min-width: 0; flex: 1; }
@@ -421,12 +516,13 @@
 .stage.is-empty .scroll-bottom-btn { display: none; }
 
 @media (prefers-reduced-motion: reduce) {
-  .thread.chat-fade-in, .turn.turn-enter, .tool-card, .plan-card, .stream-fade,
+  .thread.chat-fade-in, .turn.turn-enter, .tool-card, .step-row, .plan-card, .stream-fade,
   .stream-word-in, .turn-live-dot, .status-dot.running, .status-dot.thinking,
-  .assistant-row.is-awaiting .assistant-avatar,
+  .turn-live-row.is-active .turn-live-mark .causyne-rotor,
   .liveness-pill.active .liveness-mark .causyne-rotor,
-  .causyne-blade, .turn-live-label, .collapsible-card.is-active .collapsible-label {
+  .causyne-blade, .turn-live-label, .step-row.is-running .step-row-verb,
+  .collapsible-card.is-active .collapsible-label {
     animation: none !important;
   }
-  .collapsible-body, .collapsible-chevron, .scroll-bottom-btn, .msg-action-icon-btn { transition: none !important; }
+  .collapsible-body, .collapsible-chevron, .scroll-bottom-btn, .msg-action-icon-btn, .turn-live-divider { transition: none !important; }
 }

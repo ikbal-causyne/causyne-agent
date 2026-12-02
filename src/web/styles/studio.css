@@ -60,7 +60,7 @@
   font-weight: 500;
 }
 .seg-btn.active { background: var(--surface-3); color: var(--text); }
-.canvas-iframe { flex: 1; min-height: 0; width: 100%; border: none; background: #ffffff; display: none; }
+.canvas-iframe { flex: 1; min-height: 0; width: 100%; border: none; background: var(--bg); display: none; }
 
 /* Clean Minimal Browser Chrome (2-Row Native Geometry) */
 .browser-tabs-row {
@@ -258,6 +258,9 @@
   overflow: hidden;
   outline: none;
 }
+.live-viewport-wrap:focus-visible {
+  box-shadow: inset 0 0 0 1.5px rgba(159, 224, 67, 0.55);
+}
 .live-viewport-wrap[hidden] { display: none; }
 .browser-frame-host {
   flex: 1;
@@ -306,7 +309,7 @@
   user-select: none;
   cursor: pointer;
   display: none;
-  background: #ffffff;
+  background: var(--bg);
 }
 .live-agent-cursor {
   position: absolute;
@@ -380,7 +383,7 @@
   height: 100%;
   min-height: 420px;
   border: none;
-  background: #ffffff;
+  background: var(--bg);
   transition: width 0.16s ease;
 }
 .browser-frame.vp-tablet {
