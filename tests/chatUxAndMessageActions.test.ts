@@ -301,8 +301,9 @@ describe('Chat UX Redesign, Incremental Markdown & Session Fork/Feedback APIs', 
     const agentCss = fs.readFileSync(path.join(process.cwd(), 'src/web/styles/agent.css'), 'utf8');
     const shellCss = fs.readFileSync(path.join(process.cwd(), 'src/web/styles/shell.css'), 'utf8');
 
-    // No duplicate Causyne logo in turn-live-row
-    assert.ok(!turnViewTs.includes('turn-live-mark'), 'turn-live-mark second Causyne SVG must be removed');
+    // Single live looping aperture indicator with shimmer label and elapsed clock
+    assert.match(turnViewTs, /turn-live-mark/);
+    assert.match(turnViewTs, /turn-live-clock/);
     assert.match(turnViewTs, /turn-live-dot/);
     assert.match(turnViewTs, /action:\s*'copy'/);
     assert.match(turnViewTs, /action:\s*'like'/);

@@ -9,7 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { runCommand, resolveCommand } from '../src/commands.js';
 import { loadConfig, saveConfig } from '../src/config.js';
 import { openBrowserUrl } from '../src/utils/browserOpen.js';
-import { getGuiServerStatus, stopGuiServer } from '../src/web/guiLauncher.js';
+import { getGuiServerStatus, launchGuiServer, stopGuiServer } from '../src/web/guiLauncher.js';
+import { startSkybridgeServer } from '../src/web/skybridgeServer.js';
 import { renderSkybridgeHtml, getCausyneFaviconSvg } from '../src/web/skybridgeUi.js';
 import { StatusLine } from '../src/tui/statusLine.js';
 import { ChatPrompt } from '../src/tui/prompt.js';
@@ -62,6 +63,125 @@ describe('CLI Public Release Readiness — /gui, Variant Pill, Shortcuts, Doctor
       const stopRes = await runCommand('gui', ['stop'], {});
       assert.equal(stopRes.ok, true);
       assert.equal(getGuiServerStatus().running, false);
+    } finally {
+      await stopGuiServer();
+      fs.rmSync(tmpWs, { recursive: true, force: true });
+    }
+  });
+
+  test('Decoupled window-bound GUI runs in separate process, survives reload, and aborts active loops on window close', async () => {
+    const tmpWs = fs.mkdtempSync(path.join(os.tmpdir(), 'causyne-gui-window-'));
+    try {
+      // 1. Detached GUI launches in an independent PID (not tied to CLI process) and exits cleanly after window close
+      const launched = await launchGuiServer({
+        workspaceRoot: tmpWs,
+        openBrowser: false,
+        copyToClipboard: false,
+        startupGraceMs: 10_000,
+        closeGraceMs: 250
+      });
+      assert.ok(launched.pid && launched.pid !== process.pid, `Expected separate GUI PID, got ${launched.pid}`);
+      const presenceCtrl = new AbortController();
+      const presenceRes = await fetch(`${launched.handle.origin}/api/gui/presence?clientId=tab-1`, {
+        headers: { Authorization: `Bearer ${launched.handle.token}` },
+        signal: presenceCtrl.signal
+      });
+      assert.equal(presenceRes.status, 200);
+      // Read initial SSE frame so registration is confirmed
+      const reader = presenceRes.body!.getReader();
+      await reader.read();
+
+      // Simulate browser tab close -> window-closing beacon + stream abort
+      await fetch(`${launched.handle.origin}/api/gui/window-closing`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${launched.handle.token}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ clientId: 'tab-1' })
+      });
+      presenceCtrl.abort();
+
+      // Standalone GUI process must self-terminate promptly with zero zombie
+      const exitDeadline = Date.now() + 4000;
+      let exited = false;
+      while (Date.now() < exitDeadline) {
+        if (!getGuiServerStatus().running) {
+          exited = true;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 80));
+      }
+      assert.equal(exited, true, 'Window-bound GUI server must shut down automatically after window closes');
+
+      // 2. Verify active running loop is preserved across page reload reconnect, then force-aborted on real window close
+      let loopAborted = false;
+      let autoShutdownReason = '';
+      const sky = await startSkybridgeServer({
+        workspaceRoot: tmpWs,
+        port: 0,
+        windowBound: true,
+        startupGraceMs: 5000,
+        closeGraceMs: 250,
+        onAutoShutdown: (reason) => { autoShutdownReason = reason; },
+        loopFactory: (sink) => ({
+          run: () => new Promise<void>((resolve) => {
+            sink.send(JSON.stringify({ type: 'status', message: 'Thinking' }));
+            const t = setInterval(() => {
+              if (loopAborted) {
+                clearInterval(t);
+                resolve();
+              }
+            }, 20);
+            t.unref?.();
+          }),
+          abort: () => { loopAborted = true; }
+        })
+      });
+      try {
+        const tabA = new AbortController();
+        const resA = await fetch(`${sky.origin}/api/gui/presence?clientId=reload-1`, {
+          headers: { Authorization: `Bearer ${sky.token}` },
+          signal: tabA.signal
+        });
+        await resA.body!.getReader().read();
+
+        // Start a chat loop
+        const chatCtrl = new AbortController();
+        void fetch(`${sky.origin}/api/chat`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${sky.token}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ prompt: 'long loop test' }),
+          signal: chatCtrl.signal
+        }).catch(() => {});
+        await new Promise((r) => setTimeout(r, 60));
+
+        // Simulate quick page reload: close reload-1 then immediately open reload-2 inside closeGraceMs
+        tabA.abort();
+        const tabB = new AbortController();
+        const resB = await fetch(`${sky.origin}/api/gui/presence?clientId=reload-2`, {
+          headers: { Authorization: `Bearer ${sky.token}` },
+          signal: tabB.signal
+        });
+        await resB.body!.getReader().read();
+        await new Promise((r) => setTimeout(r, 350));
+        assert.equal(loopAborted, false, 'Quick browser reload must NOT abort active loop');
+
+        // Now close the last tab for real -> must abort the running loop and trigger autoShutdown
+        tabB.abort();
+        chatCtrl.abort();
+        const abortDeadline = Date.now() + 2000;
+        while (Date.now() < abortDeadline && (!loopAborted || !autoShutdownReason)) {
+          await new Promise((r) => setTimeout(r, 40));
+        }
+        assert.equal(loopAborted, true, 'Closing GUI window must abort active running agent loops');
+        assert.equal(autoShutdownReason, 'gui_window_closed');
+      } finally {
+        await sky.close();
+      }
     } finally {
       await stopGuiServer();
       fs.rmSync(tmpWs, { recursive: true, force: true });

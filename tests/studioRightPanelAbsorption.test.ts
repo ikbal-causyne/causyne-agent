@@ -5,6 +5,12 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { startSkybridgeServer } from '../src/web/skybridgeServer.js';
+import { toWorkspaceRelativePath } from '../src/agent/workspaceBoundary.js';
+import { codeProgressFromAction, NativeCodeObserver } from '../src/tui/codeProgress.js';
+import { packLocalHtmlPreview, resolveWorkspaceRelativePath } from '../src/web/server/workspaceFiles.js';
+import { extractSessionDisplayMessages, normalizeWorkspaceRelCandidate } from '../src/web/server/sessionTranscript.js';
+import { UiSurfaceStore } from '../src/web/client/uiSurface/store.js';
+import { buildArtifactDeckSurface, buildServerLaunchSurface } from '../src/web/client/uiSurface/catalog.js';
 import {
   canCoexistInSplit,
   filePathFromTabId,
@@ -18,8 +24,24 @@ import { classifyFileKind, isKnownUnpreviewableBinary, languageLabelForPath } fr
 import { buildSharedBrowserAwarenessPrompt } from '../src/agentLoop.js';
 import { selfRepairToolCall } from '../src/tools/toolSelfRepair.js';
 import { CAUSYNE_BROWSER_MCP_TOOLS } from '../src/web/skybridgeBrowserMcp.js';
+import {
+  classifyBrowserNavigationInput,
+  isDeadContextError,
+  isExecutionContextDestroyedError,
+  isRecoverableNavigationAbortError,
+  resolveBrowserNavigationInput,
+  sanitizeChromiumProfileForLaunch
+} from '../src/browser/causyneBrowser.js';
+import {
+  buildDirectChromiumArgs,
+  detectVerificationGate,
+  normalizeHeadlessUserAgent,
+  renderCausyneSearchResultsHtml
+} from '../src/browser/cdpBrowserEngine.js';
+import { BUILTIN_PEER_PRESETS } from '../src/acp/agentCatalog.js';
+import { analyzeTask } from '../src/taskShape.js';
 
-describe('Causyne Studio Right Panel — Multi-Tab Dock, Workspace Files, Preview & Browser', () => {
+describe('Causyne Studio Right Panel: Multi-Tab Dock, Workspace Files, Preview & Browser', () => {
   test('Skybridge exposes workspace tree, recursive search, binary detection, raw streaming, stat, and Causyne Start Deck without innerHTML', async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'causyne-studio-panel-'));
     fs.mkdirSync(path.join(tmp, 'src', 'nested'), { recursive: true });
@@ -52,6 +74,7 @@ describe('Causyne Studio Right Panel — Multi-Tab Dock, Workspace Files, Previe
       assert.match(html, /start-deck-bento/);
       assert.doesNotMatch(html, /start-deck-header/);
       assert.doesNotMatch(html, /CAUSYNE STUDIO/);
+      assert.doesNotMatch(html, /browser-start-native-btn/);
       assert.doesNotMatch(html, /16\.24 7\.76 14\.12 14\.12/);
       assert.equal(html.includes('innerHTML'), false);
 
@@ -256,6 +279,313 @@ describe('Causyne Studio Right Panel — Multi-Tab Dock, Workspace Files, Previe
       assert.match(emptyErr.error, /Enter a URL/i);
     } finally {
       await handle.close();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test('Chromium profile sanitizer, URL/search resolver, and ERR_ABORTED recovery prevent Chrome Finch deadlocks', async () => {
+    // 1. Profile sanitizer removes root Finch variation seeds while preserving Default/ cookies & storage
+    const prof = fs.mkdtempSync(path.join(os.tmpdir(), 'causyne-prof-sanitize-'));
+    try {
+      fs.mkdirSync(path.join(prof, 'Default'), { recursive: true });
+      fs.writeFileSync(path.join(prof, 'VariationsSeedV2'), 'stale-seed', 'utf8');
+      fs.writeFileSync(path.join(prof, 'VariationsSafeSeedV2'), 'stale-safe', 'utf8');
+      fs.writeFileSync(path.join(prof, 'Variations'), 'stale-var', 'utf8');
+      fs.writeFileSync(path.join(prof, 'Local State'), '{"variations_crash_streak":4}', 'utf8');
+      fs.writeFileSync(path.join(prof, 'Default', 'Cookies'), 'user-session-cookie', 'utf8');
+      fs.writeFileSync(path.join(prof, 'Default', 'Preferences'), '{"ok":true}', 'utf8');
+
+      await sanitizeChromiumProfileForLaunch(prof);
+
+      assert.equal(fs.existsSync(path.join(prof, 'VariationsSeedV2')), false);
+      assert.equal(fs.existsSync(path.join(prof, 'VariationsSafeSeedV2')), false);
+      assert.equal(fs.existsSync(path.join(prof, 'Variations')), false);
+      assert.equal(fs.existsSync(path.join(prof, 'Local State')), false);
+      assert.equal(fs.readFileSync(path.join(prof, 'Default', 'Cookies'), 'utf8'), 'user-session-cookie');
+      assert.equal(fs.readFileSync(path.join(prof, 'Default', 'Preferences'), 'utf8'), '{"ok":true}');
+    } finally {
+      fs.rmSync(prof, { recursive: true, force: true });
+    }
+
+    // 2. Canonical URL & bare-query resolution works identically across human address bar, MCP, and agent actions
+    assert.equal(resolveBrowserNavigationInput('youtube'), 'https://duckduckgo.com/?q=youtube');
+    assert.equal(resolveBrowserNavigationInput('causyne agent github'), 'https://duckduckgo.com/?q=causyne%20agent%20github');
+    assert.equal(resolveBrowserNavigationInput('google.com'), 'https://google.com');
+    assert.equal(resolveBrowserNavigationInput('localhost:3000/app'), 'http://localhost:3000/app');
+    assert.equal(resolveBrowserNavigationInput('https://www.youtube.com/watch?v=123'), 'https://www.youtube.com/watch?v=123');
+    assert.equal(resolveBrowserNavigationInput('@youtube_search lofi'), 'https://www.youtube.com/results?search_query=lofi');
+
+    // 3. Detached-frame & ERR_ABORTED errors are classified for automatic session self-healing
+    assert.equal(isRecoverableNavigationAbortError(new Error('page.goto: net::ERR_ABORTED; maybe frame was detached?')), true);
+    assert.equal(isExecutionContextDestroyedError(new Error('page.goto: net::ERR_ABORTED; maybe frame was detached?')), true);
+    assert.equal(isDeadContextError(new Error('Target closed')), true);
+  });
+
+  test('Direct Chromium CDP engine args, UA normalization, verification gate detection, and search results safety', async () => {
+    // 1. Clean direct Chromium flags omit AutomationControlled and respect headless toggle
+    const headlessArgs = buildDirectChromiumArgs({
+      executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      userDataDir: '/tmp/causyne-test-prof',
+      headless: true,
+      viewportWidth: 1280,
+      viewportHeight: 800
+    });
+    assert.ok(headlessArgs.includes('--remote-debugging-port=0'));
+    assert.ok(headlessArgs.includes('--headless=new'));
+    assert.ok(headlessArgs.includes('--allow-pre-commit-input'));
+    assert.equal(headlessArgs.some((a) => /AutomationControlled/i.test(a)), false);
+
+    const headedArgs = buildDirectChromiumArgs({
+      executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      userDataDir: '/tmp/causyne-test-prof',
+      headless: false
+    });
+    assert.equal(headedArgs.includes('--headless=new'), false);
+
+    // 2. HeadlessChrome UA normalization over CDP
+    const sentCommands: Array<{ method: string; params?: Record<string, unknown> }> = [];
+    await normalizeHeadlessUserAgent({
+      async send(method, params) {
+        sentCommands.push({ method, ...(params ? { params } : {}) });
+        if (method === 'Browser.getVersion') {
+          return { userAgent: 'Mozilla/5.0 (Macintosh) AppleWebKit/537.36 HeadlessChrome/158.0.1.2 Safari/537.36' };
+        }
+        return {};
+      }
+    });
+    assert.equal(sentCommands.length, 2);
+    assert.equal(sentCommands[1]?.method, 'Emulation.setUserAgentOverride');
+    assert.equal(String(sentCommands[1]?.params?.userAgent).includes('HeadlessChrome'), false);
+    assert.equal(String(sentCommands[1]?.params?.userAgent).includes('Chrome/158.0.1.2'), true);
+
+    // 3. Verification-gate detection accurately identifies CAPTCHA/anti-bot pages and ignores normal pages
+    assert.equal(
+      detectVerificationGate({
+        url: 'https://www.google.com/sorry/index?continue=https://www.google.com/search?q=test',
+        title: 'Sorry',
+        visibleText: 'Our systems have detected unusual traffic from your computer network.'
+      }).detected,
+      true
+    );
+    assert.equal(
+      detectVerificationGate({
+        url: 'https://duckduckgo.com/?q=seafood',
+        title: 'DuckDuckGo',
+        visibleText: 'Unfortunately, bots use DuckDuckGo too. Select all squares containing a duck:'
+      }).detected,
+      true
+    );
+    assert.equal(
+      detectVerificationGate({
+        url: 'https://www.ecosia.org/search?q=test&__cf_chl_rt_tk=abc',
+        title: 'Ecosia Firewall',
+        visibleText: 'Confirm you\u2019re not a robot'
+      }).detected,
+      true
+    );
+    assert.equal(
+      detectVerificationGate({
+        url: 'https://www.youtube.com/',
+        title: 'YouTube',
+        visibleText: 'Home Shorts Subscriptions Trending videos'
+      }).detected,
+      false
+    );
+
+    // 4. Bare search queries vs URLs classification
+    const searchInput = classifyBrowserNavigationInput('boil seafood recipe');
+    assert.equal(searchInput.kind, 'search');
+    assert.equal(searchInput.query, 'boil seafood recipe');
+    const urlInput = classifyBrowserNavigationInput('google.com');
+    assert.equal(urlInput.kind, 'url');
+    assert.equal(urlInput.url, 'https://google.com');
+
+    // 5. Native Causyne search results HTML escapes XSS, filters private/unsafe URLs, and contains zero em-dashes
+    const html = renderCausyneSearchResultsHtml('<script>alert(1)</script> boil', [
+      { title: '<b>Safe Recipe</b>', url: 'https://example.org/seafood', snippet: 'Garlic & butter', engine: 'duckduckgo-html' },
+      { title: 'Private Leak', url: 'http://127.0.0.1:8080/secret', snippet: 'bad', engine: 'duckduckgo-html' },
+      { title: 'JS XSS', url: 'javascript:alert(1)', snippet: 'bad', engine: 'duckduckgo-html' }
+    ]);
+    assert.equal(html.includes('<script>alert(1)</script>'), false);
+    assert.equal(html.includes('127.0.0.1'), false);
+    assert.equal(html.includes('javascript:alert'), false);
+    assert.equal(html.includes('https://example.org/seafood'), true);
+    assert.equal(html.includes('—'), false);
+  });
+
+  test('Fleet-wide ACP presets avoid 180s mid-task timeout traps and browse tasks never trigger fake Scaffold plans', () => {
+    // 1. All built-in ACP peer presets give active multi-step turns >= 900s nominal window
+    for (const [id, preset] of Object.entries(BUILTIN_PEER_PRESETS)) {
+      assert.ok(
+        typeof preset.timeoutSeconds === 'number' && preset.timeoutSeconds >= 900,
+        `ACP preset "${id}" must have timeoutSeconds >= 900, got ${preset.timeoutSeconds}`
+      );
+    }
+
+    // 2. Interactive browser & web-game prompts classify as "browse" instead of coding "build_app" (Scaffold/Implement)
+    const marioShape = analyzeTask('play this game for me untik win https://supermarioplay.com/');
+    assert.equal(marioShape.archetype, 'browse');
+    assert.equal(marioShape.phases.some((p) => /scaffold/i.test(p.name)), false);
+
+    const searchShape = analyzeTask('di browser tolong searching boil seafood recipe');
+    assert.equal(searchShape.archetype, 'browse');
+
+    // 3. Genuine build-from-scratch requests still classify as "build_app"
+    const codingShape = analyzeTask('build me a retro platformer game from scratch');
+    assert.equal(codingShape.archetype, 'build_app');
+  });
+
+  test('Isolated HTTP preview server, cross-OS workspace path normalization, code_progress patch hydration, and Causyne declarative UI surfaces', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'causyne-preview-iso-'));
+    try {
+      fs.mkdirSync(path.join(tmp, 'games', 'notes'), { recursive: true });
+      const htmlPath = path.join(tmp, 'games', 'tetris.html');
+      const fullHtml = [
+        '<!doctype html><html><head><title>Tetris Test</title></head><body>',
+        '<canvas id="c" width="200" height="200"></canvas>',
+        '<script>',
+        '// don\'t break HTML scanner with apostrophe or string "<base href=\'/bad\'>"',
+        'const fakeBase = "<base href=\\"/\\">";',
+        'localStorage.setItem("tetris_test", "ok");',
+        '</script></body></html>'
+      ].join('\n');
+      fs.writeFileSync(htmlPath, fullHtml, 'utf8');
+      fs.writeFileSync(path.join(tmp, 'games', 'notes', 'readme.txt'), 'notes ok', 'utf8');
+      fs.writeFileSync(path.join(tmp, '.env'), 'SECRET_KEY=topsecret', 'utf8');
+      fs.writeFileSync(path.join(tmp, '.causyneignore'), 'ignored.html\n', 'utf8');
+      fs.writeFileSync(path.join(tmp, 'ignored.html'), '<h1>Secret</h1>', 'utf8');
+
+      // 1. Cross-OS workspace path normalization handles absolute paths, file:// URIs, and Windows \n path segments safely
+      assert.equal(toWorkspaceRelativePath(htmlPath, tmp), 'games/tetris.html');
+      assert.equal(toWorkspaceRelativePath(`file://${htmlPath}#L10-L20`, tmp), 'games/tetris.html');
+      assert.equal(toWorkspaceRelativePath('games\\notes\\readme.txt', tmp), 'games/notes/readme.txt');
+      assert.equal(normalizeWorkspaceRelCandidate(tmp, 'games\\notes\\readme.txt'), 'games/notes/readme.txt');
+      assert.equal(toWorkspaceRelativePath('/etc/passwd', tmp), null);
+      assert.equal(toWorkspaceRelativePath('../outside.html', tmp), null);
+      assert.ok(resolveWorkspaceRelativePath(tmp, htmlPath));
+      assert.equal(resolveWorkspaceRelativePath(tmp, '/etc/passwd'), null);
+
+      // 2. codeProgressFromAction sets codeScope='patch' for edits (never mistaking 3-line snippet for full file) and normalizes paths
+      const editEv = codeProgressFromAction(
+        'fs_edit',
+        { path: htmlPath, newString: 'score += dist * 2;\nupdateHUD();\nlock();' },
+        'tc-edit-1',
+        'working',
+        'provider',
+        tmp
+      );
+      assert.ok(editEv);
+      assert.equal(editEv!.path, 'games/tetris.html');
+      assert.equal(editEv!.codeScope, 'patch');
+      assert.equal(editEv!.fileLineCount, undefined);
+
+      // NativeCodeObserver MUST still hydrate full post-edit file + line count on done even when codeScope==='patch'
+      const emitted: Array<Record<string, unknown>> = [];
+      const observer = new NativeCodeObserver(tmp, (ev) => emitted.push(ev));
+      observer.handle(editEv!);
+      observer.handle({ ...editEv!, phase: 'done' });
+      observer.dispose();
+      assert.ok(emitted.length >= 1, 'Expected NativeCodeObserver to hydrate full file on patch done');
+      const lastHydrated = emitted[emitted.length - 1]!;
+      assert.equal(lastHydrated.path, 'games/tetris.html');
+      assert.equal(lastHydrated.codeScope, 'full');
+      assert.equal(lastHydrated.fileLineCount, 7);
+      assert.equal(String(lastHydrated.code).includes('<!doctype html>'), true);
+
+      // 3. packLocalHtmlPreview skips inline <script> strings/comments and enforces .causyneignore on entry HTML
+      const packed = packLocalHtmlPreview(tmp, htmlPath);
+      assert.equal(packed.html.includes('localStorage.setItem'), true);
+      assert.throws(() => packLocalHtmlPreview(tmp, 'ignored.html'), /excluded by workspace ignore rules/);
+
+      // 4. Isolated HTTP workspace preview server runs on a distinct port from Skybridge Studio with strict guards
+      const sky = await startSkybridgeServer({ workspaceRoot: tmp, port: 0 });
+      try {
+        assert.ok(sky.previewBaseUrl.startsWith('http://127.0.0.1:'));
+        const studioUrl = new URL(sky.origin);
+        const previewOriginUrl = new URL(sky.previewBaseUrl);
+        assert.notEqual(previewOriginUrl.port, studioUrl.port, 'Preview server must run on distinct origin/port from Studio');
+
+        // Health endpoint exposes previewBaseUrl
+        const healthRes = await fetch(`${sky.origin}/api/health`, {
+          headers: { Authorization: `Bearer ${sky.token}` }
+        });
+        assert.equal(healthRes.status, 200);
+        const healthJson = await healthRes.json() as { previewBaseUrl?: string };
+        assert.equal(healthJson.previewBaseUrl, sky.previewBaseUrl);
+
+        // Valid workspace HTML serves with frame-ancestors for Studio and NO X-Frame-Options: DENY
+        const htmlRes = await fetch(`${sky.previewBaseUrl}/games/tetris.html`);
+        assert.equal(htmlRes.status, 200);
+        assert.match(htmlRes.headers.get('content-type') || '', /text\/html/);
+        assert.equal(htmlRes.headers.get('x-frame-options'), null);
+        assert.match(htmlRes.headers.get('content-security-policy') || '', new RegExp(`frame-ancestors .*http://127\\.0\\.0\\.1:${sky.port}`));
+        const body = await htmlRes.text();
+        assert.equal(body.includes('localStorage.setItem'), true);
+
+        // Invalid token, .env, .causyneignore, and traversal are strictly rejected
+        const badTokRes = await fetch(`${previewOriginUrl.origin}/p/wrongtoken/games/tetris.html`);
+        assert.equal(badTokRes.status, 403);
+        const envRes = await fetch(`${sky.previewBaseUrl}/.env`);
+        assert.equal(envRes.status, 403);
+        const ignRes = await fetch(`${sky.previewBaseUrl}/ignored.html`);
+        assert.equal(ignRes.status, 403);
+        const travRes = await fetch(`${sky.previewBaseUrl}/..%2F..%2Fetc%2Fpasswd`);
+        assert.ok(travRes.status === 400 || travRes.status === 403);
+      } finally {
+        await sky.close();
+      }
+
+      // 5. Session transcript restoration emits normalized workspace-relative artifacts with real disk line count
+      const restored = extractSessionDisplayMessages([
+        { role: 'user', content: 'make tetris' },
+        {
+          role: 'assistant',
+          content: 'Done!',
+          external_actions: [
+            { id: 'acp:1', name: 'fs_write', status: 'completed', detail: htmlPath, parameters: { path: htmlPath } },
+            { id: 'acp:2', name: 'fs_edit', status: 'completed', detail: htmlPath, parameters: { path: htmlPath } }
+          ]
+        }
+      ], tmp);
+      const assistantMsg = restored.find((m) => m.role === 'assistant');
+      assert.ok(assistantMsg?.blocks);
+      const artBlk = assistantMsg!.blocks!.find((b) => b.kind === 'artifacts');
+      assert.ok(artBlk && artBlk.kind === 'artifacts');
+      assert.equal(artBlk.artifacts.length, 1);
+      assert.equal(artBlk.artifacts[0]?.path, 'games/tetris.html');
+      assert.equal(artBlk.artifacts[0]?.existsOnDisk, true);
+      assert.equal(artBlk.artifacts[0]?.lines, 7);
+
+      // 6. Causyne Declarative UI Surface store blocks prototype pollution and builds clean specs
+      const deckSpec = buildArtifactDeckSurface('artifact-deck', [{
+        path: 'games/tetris.html',
+        filename: 'tetris.html',
+        directory: 'games/',
+        badge: 'HTML',
+        kindLabel: 'Interactive HTML',
+        statusLabel: 'Ready',
+        statusTone: 'ok',
+        metaSummary: 'Created · Interactive HTML · 7 lines',
+        canPreview: true,
+        canOpenCode: true,
+        isWorking: false,
+        snippetTail: ''
+      }]);
+      const store = new UiSurfaceStore(deckSpec);
+      assert.equal(store.resolvePointer('/items/0/filename'), 'tetris.html');
+      assert.equal(store.resolvePointer('filename', '/items/0'), 'tetris.html');
+      store.updateDataModel('/__proto__/polluted', true);
+      store.updateDataModel('/constructor/polluted', true);
+      assert.equal(({} as Record<string, unknown>).polluted, undefined);
+
+      const launchSpec = buildServerLaunchSurface('server-launch', [{
+        url: 'http://localhost:8099/tetris.html',
+        hostLabel: 'localhost:8099',
+        pathLabel: '/tetris.html'
+      }]);
+      const launchStore = new UiSurfaceStore(launchSpec);
+      assert.equal(launchStore.resolvePointer('/servers/0/hostLabel'), 'localhost:8099');
+    } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });

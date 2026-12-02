@@ -179,7 +179,7 @@ process.stdin.on('end', () => {
       });
       assert.equal(response.content, 'created cake.html');
       assert.deepEqual(response.externalActions, [
-        { name: 'write_file', status: 'completed', detail: 'cake.html' }
+        { name: 'write_file', status: 'completed', detail: 'cake.html', parameters: { Path: 'cake.html' } }
       ]);
       assert.deepEqual(seen.map((action) => action.status), ['running', 'completed']);
     } finally {
@@ -213,7 +213,7 @@ process.stdin.on('end', () => {
       assert.equal(response.toolCalls?.[0]?.function.name, 'sysRun');
       assert.deepEqual(JSON.parse(response.toolCalls?.[0]?.function.arguments), { command: 'pwd' });
       assert.deepEqual(response.externalActions, [
-        { name: 'run_command', status: 'failed', detail: 'pwd' }
+        { name: 'run_command', status: 'failed', detail: 'pwd', parameters: { CommandLine: 'pwd' } }
       ]);
       assert.deepEqual(seen, ['running', 'completed', 'failed']);
     } finally {
