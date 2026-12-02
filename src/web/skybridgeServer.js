@@ -58,11 +58,13 @@ export async function startSkybridgeServer(options = {}) {
         updatedAt: 0
     };
     const windowBound = options.windowBound === true;
+    // Node fires timers above 2^31-1 ms after ~1 ms, which would shut the GUI down instantly.
+    const MAX_TIMER_MS = 2_147_483_647;
     const startupGraceMs = typeof options.startupGraceMs === 'number' && options.startupGraceMs >= 500
-        ? Math.round(options.startupGraceMs)
+        ? Math.min(MAX_TIMER_MS, Math.round(options.startupGraceMs))
         : 60_000;
     const closeGraceMs = typeof options.closeGraceMs === 'number' && options.closeGraceMs >= 100
-        ? Math.round(options.closeGraceMs)
+        ? Math.min(MAX_TIMER_MS, Math.round(options.closeGraceMs))
         : 3_500;
     const activeGuiClients = new Set();
     const guiClientStreams = new Map();
