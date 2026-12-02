@@ -385,8 +385,8 @@ function startGuiWindowPresence() {
             // ignore unload network errors
         }
     };
+    // pagehide is final; beforeunload can be cancelled and would leave presence torn down.
     window.addEventListener('pagehide', notifyClosing);
-    window.addEventListener('beforeunload', notifyClosing);
     window.addEventListener('pageshow', (ev) => {
         if (ev.persisted) {
             unloading = false;
