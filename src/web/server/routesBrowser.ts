@@ -2,6 +2,7 @@ import type http from 'node:http';
 import { auditLog } from '../../auditLog.js';
 import {
   causyneBrowser,
+  classifyBrowserNavigationInput,
   expandSearchMacro,
   type BrowserEnginePreference,
   type LiveBrowserInteraction
@@ -19,7 +20,7 @@ import { readJsonBody, readJsonPayload, sendJson } from './security.js';
 import type { SkybridgeContext } from './types.js';
 
 const ALLOWED_INPUT_KINDS = new Set([
-  'click', 'dblclick', 'contextmenu', 'mousedown', 'mousemove', 'mouseup', 'wheel', 'type', 'key', 'paste'
+  'click', 'dblclick', 'contextmenu', 'mousedown', 'mousemove', 'mouseup', 'wheel', 'type', 'key', 'keydown', 'keyup', 'paste'
 ]);
 
 export async function handleBrowserRoutes(
@@ -250,19 +251,62 @@ export async function handleBrowserRoutes(
     }
     if (action === 'start') {
       ctx.setBrowserControlOwner('human');
-      let frame = await browser.captureLiveFrame({ ensureStarted: true });
+      const initialRawUrl = typeof body.url === 'string' ? body.url.trim() : '';
       const reqW = Number(body.width);
       const reqH = Number(body.height);
-      if (frame.active && Number.isFinite(reqW) && Number.isFinite(reqH) && reqW >= 320 && reqH >= 240) {
-        const width = Math.max(320, Math.min(2560, Math.round(reqW)));
-        const height = Math.max(240, Math.min(1440, Math.round(reqH)));
+      const hasDims = Number.isFinite(reqW) && Number.isFinite(reqH) && reqW >= 320 && reqH >= 240;
+      const width = hasDims ? Math.max(320, Math.min(2560, Math.round(reqW))) : 0;
+      const height = hasDims ? Math.max(240, Math.min(1440, Math.round(reqH))) : 0;
+
+      if (initialRawUrl) {
+        if (initialRawUrl.startsWith('@')) {
+          const idx = initialRawUrl.indexOf(' ');
+          const macro = idx === -1 ? initialRawUrl : initialRawUrl.slice(0, idx);
+          const q = idx === -1 ? '' : initialRawUrl.slice(idx + 1).trim();
+          const expanded = expandSearchMacro(macro, q);
+          if (!expanded) {
+            sendJson(res, 400, { error: 'Unsupported browser search macro.' });
+            return true;
+          }
+          const startActions: Array<{ type: 'viewport'; width: number; height: number } | { type: 'goto'; url: string }> = [
+            ...(hasDims ? [{ type: 'viewport' as const, width, height }] : []),
+            { type: 'goto', url: expanded }
+          ];
+          await browser.run(startActions, { workspace: workspaceRoot });
+          browser.recordHumanAction(`User started browser and navigated to ${expanded}`);
+        } else {
+          const classified = classifyBrowserNavigationInput(initialRawUrl);
+          if (classified.kind === 'search') {
+            await browser.searchAndDisplay(classified.query, {
+              ...(hasDims ? { width, height } : {})
+            });
+            browser.recordHumanAction(`User searched for "${classified.query}"`);
+          } else {
+            const startActions: Array<{ type: 'viewport'; width: number; height: number } | { type: 'goto'; url: string }> = [
+              ...(hasDims ? [{ type: 'viewport' as const, width, height }] : []),
+              { type: 'goto', url: classified.url }
+            ];
+            await browser.run(startActions, { workspace: workspaceRoot });
+            browser.recordHumanAction(`User started browser and navigated to ${classified.url}`);
+          }
+        }
+        const frame = await browser.captureLiveFrame({ ensureStarted: true });
+        sendJson(res, 200, { ok: true, controlOwner: ctx.getBrowserControlOwner(), ...frame });
+        return true;
+      }
+
+      let frame = await browser.captureLiveFrame({ ensureStarted: true });
+      if (frame.active && hasDims) {
         try {
           await browser.run([{ type: 'viewport', width, height }], { workspace: workspaceRoot });
-          frame = await browser.captureLiveFrame({ ensureStarted: false });
         } catch {
           // Keep started frame if viewport resize raced with close.
         }
       }
+      if (frame.active && (!frame.url || frame.url === 'about:blank')) {
+        await browser.ensureInteractiveStartPage().catch(() => {});
+      }
+      frame = await browser.captureLiveFrame({ ensureStarted: false });
       sendJson(res, 200, { ok: true, controlOwner: ctx.getBrowserControlOwner(), ...frame });
       return true;
     }
@@ -278,53 +322,65 @@ export async function handleBrowserRoutes(
     }
     if (action === 'goto' || action === 'newTab') {
       ctx.setBrowserControlOwner('human');
-      let rawUrl = typeof body.url === 'string' ? body.url.trim() : '';
-      if (action === 'goto' && !rawUrl) {
+      const inputText = typeof body.url === 'string' ? body.url.trim() : '';
+      if (action === 'goto' && !inputText) {
         sendJson(res, 400, { error: 'Enter a URL or search query to navigate.' });
         return true;
       }
-      if (rawUrl.startsWith('@')) {
-        const idx = rawUrl.indexOf(' ');
-        const macro = idx === -1 ? rawUrl : rawUrl.slice(0, idx);
-        const q = idx === -1 ? '' : rawUrl.slice(idx + 1).trim();
+      const reqW = Number(body.width);
+      const reqH = Number(body.height);
+      const hasDims = Number.isFinite(reqW) && Number.isFinite(reqH) && reqW >= 320 && reqH >= 240;
+      const clampedW = hasDims ? Math.max(320, Math.min(2560, Math.round(reqW))) : 0;
+      const clampedH = hasDims ? Math.max(240, Math.min(1440, Math.round(reqH))) : 0;
+
+      let resolvedUrl = '';
+      let searchQuery: string | null = null;
+      if (inputText.startsWith('@')) {
+        const idx = inputText.indexOf(' ');
+        const macro = idx === -1 ? inputText : inputText.slice(0, idx);
+        const q = idx === -1 ? '' : inputText.slice(idx + 1).trim();
         const expanded = expandSearchMacro(macro, q);
         if (!expanded) {
           sendJson(res, 400, { error: 'Unsupported browser search macro.' });
           return true;
         }
-        rawUrl = expanded;
-      } else if (rawUrl && !/^[A-Za-z][A-Za-z\d+.-]*:(?!\d+(?:[/?#]|$))/.test(rawUrl)) {
-        const lower = rawUrl.toLowerCase();
-        const isLocal = lower.startsWith('localhost')
-          || lower.startsWith('127.0.0.1')
-          || lower.startsWith('[::1]');
-        if (isLocal) {
-          rawUrl = `http://${rawUrl}`;
-        } else if (rawUrl.includes('.') && !/\s/.test(rawUrl)) {
-          rawUrl = `https://${rawUrl}`;
+        resolvedUrl = expanded;
+      } else if (inputText) {
+        const classified = classifyBrowserNavigationInput(inputText);
+        if (classified.kind === 'search') {
+          searchQuery = classified.query;
         } else {
-          rawUrl = expandSearchMacro('@duckduckgo_search', rawUrl)
-            || `https://duckduckgo.com/?q=${encodeURIComponent(rawUrl)}`;
+          resolvedUrl = classified.url;
         }
       }
-      const actions: Array<{ type: 'viewport'; width: number; height: number } | { type: 'newTab'; url?: string } | { type: 'goto'; url: string }> = [
-        action === 'newTab'
-          ? { type: 'newTab', ...(rawUrl ? { url: rawUrl } : {}) }
-          : { type: 'goto', url: rawUrl }
-      ];
-      const reqW = Number(body.width);
-      const reqH = Number(body.height);
-      if (Number.isFinite(reqW) && Number.isFinite(reqH) && reqW >= 320 && reqH >= 240) {
-        actions.push({
-          type: 'viewport',
-          width: Math.max(320, Math.min(2560, Math.round(reqW))),
-          height: Math.max(240, Math.min(1440, Math.round(reqH)))
+
+      if (searchQuery) {
+        await browser.searchAndDisplay(searchQuery, {
+          newTab: action === 'newTab',
+          ...(hasDims ? { width: clampedW, height: clampedH } : {})
         });
+        browser.recordHumanAction(`User searched for "${searchQuery}"`);
+      } else {
+        const viewportStep = hasDims
+          ? [{ type: 'viewport' as const, width: clampedW, height: clampedH }]
+          : [];
+        const actions: Array<{ type: 'viewport'; width: number; height: number } | { type: 'newTab'; url?: string } | { type: 'goto'; url: string }> = action === 'newTab'
+          ? [
+              { type: 'newTab', ...(resolvedUrl ? { url: resolvedUrl } : {}) },
+              ...viewportStep
+            ]
+          : [
+              ...viewportStep,
+              { type: 'goto', url: resolvedUrl }
+            ];
+        await browser.run(actions, { workspace: workspaceRoot });
+        if (action === 'newTab' && !resolvedUrl) {
+          await browser.ensureInteractiveStartPage().catch(() => {});
+        }
+        browser.recordHumanAction(action === 'newTab'
+          ? `User opened a new browser tab${resolvedUrl ? ` to ${resolvedUrl}` : ''}`
+          : `User navigated via URL bar to ${resolvedUrl}`);
       }
-      await browser.run(actions, { workspace: workspaceRoot });
-      browser.recordHumanAction(action === 'newTab'
-        ? `User opened a new browser tab${rawUrl ? ` to ${rawUrl}` : ''}`
-        : `User navigated via URL bar to ${rawUrl}`);
       const frame = await browser.captureLiveFrame({ ensureStarted: true });
       sendJson(res, 200, { ok: true, controlOwner: ctx.getBrowserControlOwner(), ...frame });
       return true;

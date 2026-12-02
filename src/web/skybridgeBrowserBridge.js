@@ -1,5 +1,5 @@
 /**
- * Causyne Skybridge — Shared Agent + Human Browser & Explicit Local Chrome CDP Bridge
+ * Causyne Skybridge: Shared Agent + Human Browser & Explicit Local Chrome CDP Bridge
  *
  * Zero-malware architecture:
  *   - Operates ONLY the shared workspace-scoped `CausyneBrowser` instance.
@@ -10,6 +10,9 @@
  *   - Supports explicit user-initiated import of exported Bookmarks HTML or
  *     Playwright `storageState.json` cookies into the workspace browser profile.
  */
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { causyneBrowser } from '../browser/causyneBrowser.js';
 import { assertBrowserNavigableUrl } from '../browser/urlPolicy.js';
 const CDP_TIMEOUT_MS = 4500;
@@ -22,8 +25,108 @@ export function parseValidatedCdpPort(rawPort) {
     }
     return parsed;
 }
+function defaultChromiumDebugDirs() {
+    const home = os.homedir();
+    if (process.platform === 'darwin') {
+        const appSupport = path.join(home, 'Library', 'Application Support');
+        return [
+            path.join(appSupport, 'Google', 'Chrome'),
+            path.join(appSupport, 'Google', 'Chrome Canary'),
+            path.join(appSupport, 'Chromium'),
+            path.join(appSupport, 'BraveSoftware', 'Brave-Browser'),
+            path.join(appSupport, 'Microsoft Edge')
+        ];
+    }
+    if (process.platform === 'win32') {
+        const localAppData = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+        return [
+            path.join(localAppData, 'Google', 'Chrome', 'User Data'),
+            path.join(localAppData, 'Chromium', 'User Data'),
+            path.join(localAppData, 'BraveSoftware', 'Brave-Browser', 'User Data'),
+            path.join(localAppData, 'Microsoft', 'Edge', 'User Data')
+        ];
+    }
+    const configHome = process.env.XDG_CONFIG_HOME || path.join(home, '.config');
+    return [
+        path.join(configHome, 'google-chrome'),
+        path.join(configHome, 'chromium'),
+        path.join(configHome, 'BraveSoftware', 'Brave-Browser'),
+        path.join(configHome, 'microsoft-edge')
+    ];
+}
+/**
+ * Safely discover a live loopback remote-debugging port written by the user's
+ * running Chrome/Edge/Brave (for example via chrome://inspect/#remote-debugging).
+ * Strictly ignores stale DevToolsActivePort files and verifies that 127.0.0.1:<port>
+ * answers /json/version with the exact matching WebSocket path. Never reads any
+ * profile cookies, databases, or OS Keychain data.
+ */
+export async function discoverActiveLocalChromeDebugPort() {
+    for (const dir of defaultChromiumDebugDirs()) {
+        const portFile = path.join(dir, 'DevToolsActivePort');
+        try {
+            const [raw, portStat] = await Promise.all([
+                fs.readFile(portFile, 'utf8'),
+                fs.stat(portFile)
+            ]);
+            if (process.platform !== 'win32') {
+                try {
+                    const lockStat = await fs.lstat(path.join(dir, 'SingletonLock'));
+                    if (portStat.mtimeMs < lockStat.mtimeMs) {
+                        continue;
+                    }
+                }
+                catch {
+                    // No SingletonLock means Chrome is not running on this profile dir.
+                    continue;
+                }
+            }
+            const lines = raw.trim().split(/\r?\n/);
+            if (lines.length < 2)
+                continue;
+            const port = Number.parseInt((lines[0] ?? '').trim(), 10);
+            const wsPath = (lines[1] ?? '').trim();
+            if (!Number.isInteger(port) || port < 1024 || port > 65535 || !wsPath.startsWith('/devtools/browser/')) {
+                continue;
+            }
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 1200);
+            try {
+                const res = await fetch(`http://127.0.0.1:${port}/json/version`, {
+                    signal: controller.signal,
+                    headers: { Accept: 'application/json' }
+                });
+                if (!res.ok)
+                    continue;
+                const ver = (await res.json());
+                if (typeof ver.webSocketDebuggerUrl === 'string') {
+                    const parsedWs = new URL(ver.webSocketDebuggerUrl);
+                    if (parsedWs.pathname === wsPath) {
+                        return port;
+                    }
+                }
+            }
+            catch {
+                continue;
+            }
+            finally {
+                clearTimeout(timer);
+            }
+        }
+        catch {
+            continue;
+        }
+    }
+    return null;
+}
 export async function discoverLocalCdpTabs(rawPort = 9222) {
-    const port = parseValidatedCdpPort(rawPort);
+    let port;
+    if (rawPort === undefined || rawPort === null || rawPort === '' || rawPort === 'auto' || Number(rawPort) === 0) {
+        port = (await discoverActiveLocalChromeDebugPort()) ?? 9222;
+    }
+    else {
+        port = parseValidatedCdpPort(rawPort);
+    }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), CDP_TIMEOUT_MS);
     try {

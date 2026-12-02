@@ -13,7 +13,8 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import readline from 'node:readline';
-import { causyneBrowser } from '../browser/causyneBrowser.js';
+import { causyneBrowser, resolveBrowserNavigationInput } from '../browser/causyneBrowser.js';
+import { detectVerificationGate } from '../browser/cdpBrowserEngine.js';
 import { ensureSafeWorkspaceOutputPath } from '../browser/workspacePathSafety.js';
 import { auditLog } from '../auditLog.js';
 export const CAUSYNE_BROWSER_MCP_NAME = 'causyne-browser';
@@ -99,7 +100,7 @@ export const CAUSYNE_BROWSER_MCP_TOOLS = [
     },
     {
         name: 'browser_navigate',
-        description: 'Navigate or manage tabs in Causyne\'s live shared browser visible to the user (goto URL, open newTab, switchTab, closeTab, back, forward, reload, or web search).',
+        description: 'Navigate or manage tabs in Causyne\'s live shared browser visible to the user (goto URL, open newTab, switchTab, closeTab, back, forward, reload, or web search). For web searches, always prefer action="search" with query instead of navigating directly to google.com or duckduckgo.com search URLs. If any page shows a human verification gate (CAPTCHA), stop retrying search engines and ask the user to complete verification in the Browser panel.',
         inputSchema: {
             type: 'object',
             properties: {
@@ -331,6 +332,9 @@ async function executeBrowserMcpTool(toolName, args, options) {
             `Tab: ${summary.tabId} (${summary.tabs.length} open tab${summary.tabs.length === 1 ? '' : 's'})`,
             `Viewport: ${summary.viewport.width}x${summary.viewport.height} (${summary.engine || 'browser'}${summary.visible ? ', native window' : ', embedded live panel'})`
         ];
+        if (summary.verificationGate?.detected) {
+            lines.push('', `Verification Gate Detected (${summary.verificationGate.provider || 'Access challenge'}): ${summary.verificationGate.reason || 'Human verification is required.'}`, 'Do not attempt to solve or bypass this challenge, and do not loop across other search engines. Use browser_navigate(action="search", query="...") for organic web results or ask the user to click Take over in the Browser panel.');
+        }
         if (summary.media.length > 0) {
             lines.push('', 'Media Elements:');
             for (const m of summary.media) {
@@ -397,13 +401,34 @@ async function executeBrowserMcpTool(toolName, args, options) {
     }
     if (toolName === 'browser_navigate') {
         const action = cleanStr(args.action, 32);
-        let url = cleanStr(args.url, 2000);
-        if (url && !url.startsWith('@') && !/^[A-Za-z][A-Za-z\d+.-]*:(?!\d+(?:[/?#]|$))/.test(url)) {
-            const lower = url.toLowerCase();
-            const isLocal = lower.startsWith('localhost') || lower.startsWith('127.0.0.1') || lower.startsWith('[::1]');
-            url = `${isLocal ? 'http' : 'https'}://${url}`;
-        }
+        const rawUrl = cleanStr(args.url, 2000);
+        const url = rawUrl ? resolveBrowserNavigationInput(rawUrl) : '';
         const query = cleanStr(args.query, 500);
+        if (action === 'search') {
+            if (!query)
+                throw new Error('browser_navigate action="search" requires query.');
+            const results = await browser.searchAndDisplay(query);
+            const ctx = browser.getLiveAwarenessContext();
+            return {
+                content: [{
+                        type: 'text',
+                        text: JSON.stringify({
+                            ok: true,
+                            action: 'search',
+                            query,
+                            resultsCount: results.length,
+                            results: results.map((r, idx) => ({
+                                rank: idx + 1,
+                                title: r.title,
+                                url: r.url,
+                                snippet: r.snippet
+                            })),
+                            activeTabId: ctx.activeTabId,
+                            tabsCount: ctx.tabs.length
+                        }, null, 2)
+                    }]
+            };
+        }
         let browserAction;
         if (action === 'goto') {
             if (!url)
@@ -426,17 +451,17 @@ async function executeBrowserMcpTool(toolName, args, options) {
         else if (action === 'back' || action === 'forward' || action === 'reload') {
             browserAction = { type: action, ...(tabId ? { tabId } : {}) };
         }
-        else if (action === 'search') {
-            if (!query)
-                throw new Error('browser_navigate action="search" requires query.');
-            browserAction = { type: 'search', query };
-        }
         else {
             throw new Error(`Unsupported browser_navigate action: ${action}`);
         }
         const results = await browser.run([browserAction], { workspace: options.workspaceRoot });
         const ctx = browser.getLiveAwarenessContext();
         const first = results[0];
+        const gate = detectVerificationGate({
+            url: ctx.url,
+            title: ctx.title,
+            visibleText: ctx.pageTextExcerpt
+        });
         return {
             content: [{
                     type: 'text',
@@ -447,6 +472,16 @@ async function executeBrowserMcpTool(toolName, args, options) {
                         title: ctx.title,
                         activeTabId: ctx.activeTabId,
                         tabsCount: ctx.tabs.length,
+                        ...(gate.detected
+                            ? {
+                                verificationGate: {
+                                    detected: true,
+                                    provider: gate.provider,
+                                    reason: gate.reason,
+                                    guidance: 'Do not retry search engines in a loop or bypass this challenge. Use browser_navigate(action="search", query="...") for organic results or ask the user to complete verification via Take over in the Browser panel.'
+                                }
+                            }
+                            : {}),
                         ...(first?.output ? { output: first.output.slice(0, 4000) } : {}),
                         ...(first?.data ? { data: first.data } : {})
                     }, null, 2)
