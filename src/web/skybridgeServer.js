@@ -181,8 +181,10 @@ export async function startSkybridgeServer(options = {}) {
         },
         markGuiClientClosing: (clientId) => {
             const id = clientId.trim();
-            if (id)
-                activeGuiClients.delete(id);
+            if (!id || !activeGuiClients.has(id))
+                return;
+            activeGuiClients.delete(id);
+            guiClientStreams.delete(id);
             if (activeGuiClients.size === 0) {
                 scheduleCloseIfEmpty(closeGraceMs, 'gui_window_closed');
             }
