@@ -180,7 +180,7 @@ export async function handleWorkspaceRoutes(req, res, parsedUrl, ctx) {
             const activeRun = ctx.activeRuns.get(existing.id);
             const isRunning = Boolean(activeRun && (activeRun.status === 'running' || activeRun.status === 'awaiting_client'));
             const feedbackMap = getSessionFeedback(existing.id);
-            const messages = extractSessionDisplayMessages(existing.messages).map((msg) => {
+            const messages = extractSessionDisplayMessages(existing.messages, workspaceRoot).map((msg) => {
                 const keyIndex = typeof msg.sourceMessageIndex === 'number' ? msg.sourceMessageIndex : msg.displayIndex;
                 const rating = keyIndex !== undefined ? feedbackMap[keyIndex] : undefined;
                 return rating ? { ...msg, feedback: rating } : msg;

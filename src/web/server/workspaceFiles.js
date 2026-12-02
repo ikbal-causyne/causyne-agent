@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { isPhysicalPathAllowed, physicalPath } from '../../agent/workspaceBoundary.js';
+import { isPhysicalPathAllowed, normalizePathForCompare, physicalPath, toWorkspaceRelativePath } from '../../agent/workspaceBoundary.js';
 import { isIgnoredByCausyneIgnore } from '../../ignoreRules.js';
 import { parseUnifiedDiff } from '../../diffReview.js';
 export const MAX_FILE_READ_BYTES = 2 * 1024 * 1024;
@@ -125,9 +125,19 @@ export function resolveWorkspaceRelativePath(workspaceRoot, rawRel) {
     const cleaned = rawRel.trim();
     if (!cleaned)
         return null;
-    if (path.isAbsolute(cleaned))
+    // Normalize Windows backslashes, file:// URIs, and strictly in-workspace absolute paths
+    // while refusing any path that escapes workspaceRoot or touches protected OS paths.
+    const normalizedRel = toWorkspaceRelativePath(cleaned, workspaceRoot);
+    if (normalizedRel) {
+        const candidate = path.resolve(workspaceRoot, normalizedRel);
+        return isPhysicalPathAllowed(candidate, [workspaceRoot], false) ? candidate : null;
+    }
+    if (path.isAbsolute(cleaned) || /^[A-Za-z]:[\\/]/.test(cleaned))
         return null;
-    const candidate = path.resolve(workspaceRoot, cleaned);
+    const posixCandidate = process.platform !== 'win32' && cleaned.includes('\\')
+        ? cleaned.replace(/\\/g, '/')
+        : cleaned;
+    const candidate = path.resolve(workspaceRoot, posixCandidate);
     if (!isPhysicalPathAllowed(candidate, [workspaceRoot], false))
         return null;
     return candidate;
@@ -136,7 +146,11 @@ export function workspaceMatchesSession(sessionWorkspace, workspaceRoot) {
     if (!sessionWorkspace)
         return false;
     const resolvedSession = physicalPath(sessionWorkspace);
-    return resolvedSession === workspaceRoot || sessionWorkspace === workspaceRoot;
+    const resolvedRoot = physicalPath(workspaceRoot) || workspaceRoot;
+    const cmpRoot = normalizePathForCompare(resolvedRoot);
+    if (resolvedSession && normalizePathForCompare(resolvedSession) === cmpRoot)
+        return true;
+    return normalizePathForCompare(sessionWorkspace) === normalizePathForCompare(workspaceRoot);
 }
 export function listWorkspaceDirectory(workspaceRoot, relDir, options = {}) {
     const targetDir = relDir ? resolveWorkspaceRelativePath(workspaceRoot, relDir) : workspaceRoot;
@@ -514,10 +528,31 @@ function escapeInlineTagClose(content, tagName) {
  * files strictly inside the workspace boundary so multi-file HTML projects preview cleanly
  * inside sandboxed iframes without spawning a local HTTP server.
  */
+function findRawTagClose(lowerHtml, tagName, fromIndex) {
+    const needle = `</${tagName}`;
+    let idx = fromIndex;
+    while (idx < lowerHtml.length) {
+        const pos = lowerHtml.indexOf(needle, idx);
+        if (pos === -1)
+            return -1;
+        let after = pos + needle.length;
+        while (after < lowerHtml.length && (lowerHtml[after] === ' ' || lowerHtml[after] === '\t' || lowerHtml[after] === '\r' || lowerHtml[after] === '\n')) {
+            after++;
+        }
+        if (after < lowerHtml.length && lowerHtml[after] === '>') {
+            return after + 1;
+        }
+        idx = pos + needle.length;
+    }
+    return -1;
+}
 export function packLocalHtmlPreview(workspaceRoot, relHtmlPath) {
     const absHtml = resolveWorkspaceRelativePath(workspaceRoot, relHtmlPath);
     if (!absHtml)
         throw new Error('HTML preview path is outside the locked workspace.');
+    if (isIgnoredByCausyneIgnore(absHtml, workspaceRoot, false)) {
+        throw new Error('HTML preview path is excluded by workspace ignore rules.');
+    }
     const htmlStat = fs.lstatSync(absHtml);
     if (htmlStat.isSymbolicLink() || !htmlStat.isFile()) {
         throw new Error('Only regular HTML workspace files can be previewed.');
@@ -529,6 +564,7 @@ export function packLocalHtmlPreview(workspaceRoot, relHtmlPath) {
     if (rawHtml.includes('\0')) {
         throw new Error('Binary content cannot be previewed as HTML.');
     }
+    const lowerHtml = rawHtml.toLowerCase();
     const baseDir = path.dirname(absHtml);
     let packedAssets = 0;
     let totalBytes = Buffer.byteLength(rawHtml, 'utf8');
@@ -619,17 +655,29 @@ export function packLocalHtmlPreview(workspaceRoot, relHtmlPath) {
         }
         if (tagName === 'script') {
             const src = extractAttributeValue(rawAttrs, 'src');
+            const closeEnd = findRawTagClose(lowerHtml, 'script', gt + 1);
             if (src) {
                 const js = readBundledAsset(src);
                 if (js !== null) {
-                    const closePos = rawHtml.toLowerCase().indexOf('</script>', gt + 1);
                     const scriptType = extractAttributeValue(rawAttrs, 'type');
                     const typeAttr = scriptType && scriptType.toLowerCase() === 'module' ? ' type="module"' : '';
                     outParts.push(`<script${typeAttr}>${escapeInlineTagClose(js, 'script')}</script>`);
-                    cursor = closePos === -1 ? gt + 1 : closePos + '</script>'.length;
+                    cursor = closeEnd === -1 ? gt + 1 : closeEnd;
                     continue;
                 }
             }
+            // Copy inline <script> body verbatim so JS strings/comments never break HTML tag scanning.
+            const next = closeEnd === -1 ? rawHtml.length : closeEnd;
+            outParts.push(rawHtml.slice(lt, next));
+            cursor = next;
+            continue;
+        }
+        if (tagName === 'style') {
+            const closeEnd = findRawTagClose(lowerHtml, 'style', gt + 1);
+            const next = closeEnd === -1 ? rawHtml.length : closeEnd;
+            outParts.push(rawHtml.slice(lt, next));
+            cursor = next;
+            continue;
         }
         outParts.push(rawHtml.slice(lt, gt + 1));
         cursor = gt + 1;

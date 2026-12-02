@@ -14,6 +14,7 @@ export const SKYBRIDGE_STYLESHEET_URLS: readonly string[] = [
   '/assets/styles/shell.css',
   '/assets/styles/thread.css',
   '/assets/styles/agent.css',
+  '/assets/styles/uiSurface.css',
   '/assets/styles/composer.css',
   '/assets/styles/studio.css',
   '/assets/styles/overlays.css'
@@ -32,6 +33,10 @@ export const SKYBRIDGE_CLIENT_MODULE_FILES: readonly string[] = [
   'markdownParse.js',
   'markdown.js',
   'streamSmoother.js',
+  'uiSurface/types.js',
+  'uiSurface/store.js',
+  'uiSurface/renderer.js',
+  'uiSurface/catalog.js',
   'turnView.js',
   'studioLayout.js',
   'studioShell.js',
@@ -80,6 +85,7 @@ const STATIC_ASSET_MAP: ReadonlyMap<string, StaticAssetEntry> = (() => {
     'shell.css',
     'thread.css',
     'agent.css',
+    'uiSurface.css',
     'composer.css',
     'studio.css',
     'overlays.css'
