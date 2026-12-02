@@ -201,7 +201,11 @@ async function stopDetachedGuiSession(session: PersistedGuiSession): Promise<boo
         await new Promise((r) => setTimeout(r, 60));
       }
     }
-    stopped = true;
+    stopped = !isPidAlive(session.pid);
+    if (!stopped) {
+      // Keep the state file so `causyne web status` and `stop` can still reach the live process.
+      return false;
+    }
   }
   clearPersistedGuiSession(session.pid);
   if (activeDetachedSession?.pid === session.pid) {
