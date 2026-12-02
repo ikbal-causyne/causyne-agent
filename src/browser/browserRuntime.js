@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { isLinuxSnapChromium } from './cdpBrowserEngine.js';
 function resolveCandidateExecutablePath(candidate) {
     if (!existsSync(candidate))
         return candidate;
@@ -249,21 +250,49 @@ function ensureLaunchShim(resolvedExecutable, resourceDirectory) {
     return shimExecutable;
 }
 function isChromiumExecutablePath(filePath) {
-    return /^(?:google-chrome|google chrome|chrome|chromium-browser|chromium|msedge|microsoft-edge|microsoft edge)(?:-(?:stable|beta|dev|canary))?(?:\.exe)?$/i.test(path.basename(filePath));
+    return /^(?:google-chrome|google chrome|chrome|chromium-browser|chromium|msedge|microsoft-edge|microsoft edge|brave-browser|brave browser)(?:-(?:stable|beta|dev|canary))?(?:\.exe)?$/i.test(path.basename(filePath));
 }
 /** Discover existing installations only. Never downloads or uses a personal profile. */
 export function resolveChromiumRuntime(configured) {
     const candidates = configured ? [configured] : process.platform === 'darwin'
-        ? ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/Applications/Chromium.app/Contents/MacOS/Chromium']
+        ? [
+            '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+            '/Applications/Chromium.app/Contents/MacOS/Chromium',
+            '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
+            '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge'
+        ]
         : process.platform === 'win32'
-            ? [process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.LOCALAPPDATA].filter((root) => Boolean(root)).flatMap(root => [path.join(root, 'Google', 'Chrome', 'Application', 'chrome.exe'), path.join(root, 'Microsoft', 'Edge', 'Application', 'msedge.exe')])
-            : ['/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome', '/opt/google/chrome/chrome'];
+            ? [process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.LOCALAPPDATA].filter((root) => Boolean(root)).flatMap(root => [
+                path.join(root, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+                path.join(root, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+                path.join(root, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe')
+            ])
+            : [
+                '/usr/bin/chromium',
+                '/usr/bin/chromium-browser',
+                '/usr/bin/google-chrome',
+                '/opt/google/chrome/chrome',
+                '/usr/bin/brave-browser',
+                '/usr/bin/microsoft-edge'
+            ];
     for (const candidate of candidates) {
         try {
             assertExecutable(candidate);
+            if (isLinuxSnapChromium(candidate)) {
+                if (configured) {
+                    throw new Error(`${candidate} is Snap Chromium, which restricts custom profiles and DevTools sockets. `
+                        + 'Install Google Chrome (.deb) or non-Snap Chromium instead.');
+                }
+                continue;
+            }
             return { engine: 'chromium', executablePath: candidate, installDirectory: path.dirname(candidate), resourceDirectory: path.dirname(candidate), source: configured ? 'environment' : 'system' };
         }
-        catch { /* Try the next existing installation. */ }
+        catch (err) {
+            if (configured && err instanceof Error && err.message.includes('Snap Chromium')) {
+                throw err;
+            }
+            /* Try the next existing installation. */
+        }
     }
     return null;
 }
