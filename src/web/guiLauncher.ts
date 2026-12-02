@@ -118,6 +118,8 @@ export function readPersistedGuiSession(): PersistedGuiSession | null {
     try { fs.unlinkSync(filePath); } catch { /* ignore */ }
     return null;
   } catch {
+    // Unreadable or corrupt metadata can never describe a live session; remove it.
+    try { fs.unlinkSync(filePath); } catch { /* ignore */ }
     return null;
   }
 }
