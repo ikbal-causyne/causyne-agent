@@ -81,11 +81,19 @@ export function readPersistedGuiSession() {
 }
 export function writePersistedGuiSession(session) {
     const filePath = getGuiSessionStateFilePath();
+    const tmpPath = `${filePath}.${process.pid}.tmp`;
     try {
         fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
-        fs.writeFileSync(filePath, `${JSON.stringify(session, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+        fs.writeFileSync(tmpPath, `${JSON.stringify(session, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+        if (process.platform !== 'win32')
+            fs.chmodSync(tmpPath, 0o600);
+        fs.renameSync(tmpPath, filePath);
     }
     catch {
+        try {
+            fs.unlinkSync(tmpPath);
+        }
+        catch { /* ignore */ }
         // Non-fatal; in-memory handle still works for the current session.
     }
 }
