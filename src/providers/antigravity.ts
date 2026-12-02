@@ -371,7 +371,7 @@ export function resolveAgyBinary(): string {
 function describeNativeAction(toolInfo: any): string | undefined {
   const parameters = toolInfo && typeof toolInfo === 'object' ? toolInfo.parameters : null;
   if (parameters && typeof parameters === 'object') {
-    for (const key of ['Path', 'path', 'file_path', 'TargetFile', 'target_file', 'CommandLine', 'command', 'url']) {
+    for (const key of ['Path', 'path', 'file_path', 'filePath', 'FilePath', 'AbsolutePath', 'TargetFile', 'target_file', 'CommandLine', 'command', 'url']) {
       const value = parameters[key];
       if (typeof value === 'string' && value.trim()) return value.trim();
     }
@@ -1634,10 +1634,18 @@ export class AntigravityProvider extends LLMProvider {
               if (name && (state === 'ACTIVE' || state === 'DONE' || state === 'ERROR')) {
                 sawToolAfterLastText = true;
                 const detail = describeNativeAction(toolInfo) || describeNativeAction({ parameters: rawParams });
+                const compactParams: Record<string, unknown> = {};
+                if (rawParams && typeof rawParams === 'object') {
+                  for (const k of ['path', 'Path', 'file_path', 'filePath', 'FilePath', 'AbsolutePath', 'TargetFile', 'target_file', 'destination', 'source', 'command', 'CommandLine', 'url']) {
+                    const v = (rawParams as Record<string, unknown>)[k];
+                    if (typeof v === 'string' && v.trim()) compactParams[k] = v.trim().slice(0, 512);
+                  }
+                }
                 const action: ChatResponseAction = {
                   ...(Number.isFinite(stepIndex) ? { id: `agy:${stepIndex}` } : {}),
                   name,
                   status,
+                  ...(Object.keys(compactParams).length > 0 ? { parameters: compactParams } : {}),
                   ...(detail ? { detail } : {})
                 };
                 if (status !== 'running') {

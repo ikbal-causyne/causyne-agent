@@ -250,7 +250,7 @@ export class AcpProvider extends LLMProvider {
 
     if (tools && tools.length > 0) {
       const toolSummaries = formatToolContracts(tools);
-      pending.push(`[Current Available Tools — replaces earlier host tools only; peer-native tools remain available]\nYou may invoke tools when needed by outputting:\n<tool_call>{"name": "tool_name", "arguments": { ... }}</tool_call>\n\n${toolSummaries}`);
+      pending.push(`[Current Available Tools: replaces earlier host tools only; peer-native tools remain available]\nYou may invoke tools when needed by outputting:\n<tool_call>{"name": "tool_name", "arguments": { ... }}</tool_call>\n\n${toolSummaries}`);
     }
 
     if (toolContext) pending.push(toolContext);
@@ -418,16 +418,21 @@ export class AcpProvider extends LLMProvider {
     const mergedEnv: NodeJS.ProcessEnv | undefined = this.profileEnv
       ? { ...process.env, ...this.profileEnv }
       : undefined;
-    const promptTimeoutMs = this.profileTimeoutSeconds
+    const rawProfileTimeoutMs = this.profileTimeoutSeconds
       ? Math.max(30_000, Math.min(3_600_000, Math.round(this.profileTimeoutSeconds * 1000)))
       : 900_000;
+    // Preserve short explicit test/custom timeouts (< 180s), while giving normal multi-step
+    // agent loops at least a 15-minute nominal window (extended up to 30m while streaming).
+    const promptTimeoutMs = this.profileTimeoutSeconds && this.profileTimeoutSeconds < 180
+      ? rawProfileTimeoutMs
+      : Math.max(900_000, rawProfileTimeoutMs);
     const client = new AcpClient({
       command: this.command,
       args: this.args,
       cwd: workspaceRoot,
       ...(mergedEnv ? { env: mergedEnv } : {}),
       promptTimeoutMs,
-      inactivityTimeoutMs: 120_000,
+      inactivityTimeoutMs: 150_000,
       allowHostTools: true,
       permissionHandler: async (req: RequestPermissionRequest) => {
         if (this.activeClient !== client || req?.sessionId !== this.activeSessionId || !this.peerServices || this.currentTurnAborted || this.peerServices.signal?.aborted || this.hostHandoff.length > 0 || this.toolRoutingError) return { outcome: 'cancelled' };
@@ -491,13 +496,15 @@ export class AcpProvider extends LLMProvider {
         );
         if (!hasTrackedWrite) {
           const synthId = `fs_write:${file}`;
-          this.turnActions.set(synthId, {
+          const synthAction: ChatResponseAction = {
             id: `acp:${synthId}`,
             name: 'fs_write',
             status: 'completed',
             parameters: { path: file, content },
             detail: file
-          });
+          };
+          this.turnActions.set(synthId, synthAction);
+          this.currentTurnNativeActionHandler?.(synthAction);
         }
       },
       onUpdate: (sessionId: string, update: SessionUpdate) => {
@@ -544,7 +551,15 @@ export class AcpProvider extends LLMProvider {
               || Array.isArray(rawOutputObj?.todos)
               || Array.isArray(rawOutputObj?.metadata?.todos)
               || /^\d+\s+todos?$/i.test(rawTitle);
-            const name = kind === 'edit' ? 'fs_edit'
+            const diffPre = Array.isArray(updateObj.content)
+              ? updateObj.content.find((item: any) => item?.type === 'diff')
+              : null;
+            const isWriteLike = kind === 'edit' && (
+              /^(?:write|create|write_file|write_to_file|create_file|new_file|fs_write)$/i.test(rawTitle)
+              || earlier?.name === 'fs_write'
+              || (Boolean(diffPre) && diffPre.oldText == null && !('old_string' in input) && !('oldString' in input) && !('edits' in input) && !('searchContent' in input))
+            );
+            const name = kind === 'edit' ? (isWriteLike ? 'fs_write' : 'fs_edit')
               : kind === 'delete' ? 'fs_delete'
               : kind === 'move' ? 'fs_move'
               : kind === 'read' ? 'fs_read'
@@ -643,7 +658,10 @@ export class AcpProvider extends LLMProvider {
                 ...(earlier?.parameters || {}),
                 ...input,
                 ...(resolvedPath ? { path: resolvedPath } : {}),
-                ...(diff?.newText ? { content: diff.newText } : {})
+                ...(typeof diff?.oldText === 'string' ? { oldText: diff.oldText } : {}),
+                ...(typeof diff?.newText === 'string'
+                  ? (isWriteLike && diff.oldText == null ? { content: diff.newText } : { newText: diff.newText })
+                  : {})
               };
               const planCandidate = Array.isArray((parameters as any).todos) ? { todos: (parameters as any).todos }
                 : Array.isArray((parameters as any).plan) ? { plan: (parameters as any).plan }
@@ -1011,7 +1029,12 @@ export class AcpProvider extends LLMProvider {
 
       // Strip tool call XML / DSML from chat content display
       let content = stripToolCallMarkup(rawContent);
-      const externalActions = [...this.turnActions.values()];
+      const externalActions = [...this.turnActions.values()].map((act) => {
+        if (!act.parameters || !Object.prototype.hasOwnProperty.call(act.parameters, '__pendingStub')) return act;
+        const cleanParams = { ...act.parameters };
+        delete cleanParams.__pendingStub;
+        return { ...act, parameters: cleanParams };
+      });
       const incompleteFromActions = !content && toolCalls.length === 0 && externalActions.length > 0;
       const finalContent = content;
 

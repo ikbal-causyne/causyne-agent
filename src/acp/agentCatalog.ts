@@ -65,7 +65,7 @@ export const BUILTIN_PEER_PRESETS: Record<string, BuiltinPeerPreset> = {
     binaryName: 'agy',
     authType: 'none',
     setupInstruction: 'Install Antigravity IDE or CLI to enable Google AGY models',
-    timeoutSeconds: 180
+    timeoutSeconds: 900
   },
   opencode: {
     id: 'opencode',
@@ -78,7 +78,7 @@ export const BUILTIN_PEER_PRESETS: Record<string, BuiltinPeerPreset> = {
     fallbackArgs: ['-y', 'opencode-ai', 'acp'],
     authType: 'none',
     setupInstruction: 'Run "opencode auth login" or configure a model in ~/.config/opencode',
-    timeoutSeconds: 180
+    timeoutSeconds: 900
   },
   claude: {
     id: 'claude',
@@ -95,7 +95,7 @@ export const BUILTIN_PEER_PRESETS: Record<string, BuiltinPeerPreset> = {
       jsonField: 'loggedIn'
     },
     setupInstruction: 'Run "claude login" to authenticate with your Anthropic subscription or set ANTHROPIC_API_KEY',
-    timeoutSeconds: 300
+    timeoutSeconds: 900
   },
   codex: {
     id: 'codex',
@@ -113,7 +113,7 @@ export const BUILTIN_PEER_PRESETS: Record<string, BuiltinPeerPreset> = {
       negativeMatch: 'not logged in'
     },
     setupInstruction: 'Run "codex login" or set OPENAI_API_KEY in your environment',
-    timeoutSeconds: 300
+    timeoutSeconds: 900
   },
   gemini: {
     id: 'gemini',
@@ -130,7 +130,7 @@ export const BUILTIN_PEER_PRESETS: Record<string, BuiltinPeerPreset> = {
       filePath: os.homedir() ? path.join(os.homedir(), '.gemini', 'oauth_creds.json') : ''
     },
     setupInstruction: 'Run "gemini auth" or set GEMINI_API_KEY in your environment',
-    timeoutSeconds: 240
+    timeoutSeconds: 900
   },
   hermes: {
     id: 'hermes',
@@ -141,7 +141,7 @@ export const BUILTIN_PEER_PRESETS: Record<string, BuiltinPeerPreset> = {
     binaryName: 'hermes',
     authType: 'api_key',
     setupInstruction: 'Run "hermes acp --setup" to configure provider credentials',
-    timeoutSeconds: 240
+    timeoutSeconds: 900
   },
   cursor: {
     id: 'cursor',
@@ -152,7 +152,7 @@ export const BUILTIN_PEER_PRESETS: Record<string, BuiltinPeerPreset> = {
     binaryName: 'cursor-agent',
     authType: 'subscription',
     setupInstruction: 'Run "cursor-agent login" to sign in to your Cursor account',
-    timeoutSeconds: 180
+    timeoutSeconds: 900
   },
   qwen: {
     id: 'qwen',
@@ -163,7 +163,7 @@ export const BUILTIN_PEER_PRESETS: Record<string, BuiltinPeerPreset> = {
     binaryName: 'qwen',
     authType: 'api_key',
     setupInstruction: 'Set DASHSCOPE_API_KEY or run "qwen login"',
-    timeoutSeconds: 180
+    timeoutSeconds: 900
   },
   copilot: {
     id: 'copilot',
@@ -174,7 +174,7 @@ export const BUILTIN_PEER_PRESETS: Record<string, BuiltinPeerPreset> = {
     binaryName: 'copilot',
     authType: 'subscription',
     setupInstruction: 'Run "copilot auth" to link your GitHub Copilot subscription',
-    timeoutSeconds: 180
+    timeoutSeconds: 900
   },
   kimi: {
     id: 'kimi',
@@ -185,7 +185,7 @@ export const BUILTIN_PEER_PRESETS: Record<string, BuiltinPeerPreset> = {
     binaryName: 'kimi',
     authType: 'api_key',
     setupInstruction: 'Set MOONSHOT_API_KEY in your environment',
-    timeoutSeconds: 180
+    timeoutSeconds: 900
   },
   goose: {
     id: 'goose',
@@ -196,7 +196,7 @@ export const BUILTIN_PEER_PRESETS: Record<string, BuiltinPeerPreset> = {
     binaryName: 'goose',
     authType: 'api_key',
     setupInstruction: 'Run "goose configure" to set up providers',
-    timeoutSeconds: 180
+    timeoutSeconds: 900
   }
 };
 
@@ -576,7 +576,7 @@ export function getPresetProfile(id: string): PeerProfile | null {
     args: [...preset.args],
     cwd: null,
     policy: 'workspace',
-    timeoutSeconds: preset.timeoutSeconds || 180,
+    timeoutSeconds: preset.timeoutSeconds || 900,
     env: {}
   };
 }

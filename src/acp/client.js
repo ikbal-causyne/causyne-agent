@@ -374,7 +374,8 @@ export class AcpClient {
                 prompt: blocks
             }, promptTimeoutMs, signal, {
                 sessionId,
-                inactivityTimeoutMs
+                inactivityTimeoutMs,
+                ...(typeof this.options.extendWhileActive === 'boolean' ? { extendWhileActive: this.options.extendWhileActive } : {})
             });
             if (!response || !['end_turn', 'max_tokens', 'max_turn_requests', 'refusal', 'cancelled'].includes(response.stopReason)) {
                 throw new Error('ACP peer returned an invalid prompt stop reason');
@@ -972,8 +973,17 @@ export class AcpClient {
             return Promise.reject(this.exitError);
         const id = this.nextId++;
         const requestStartMs = Date.now();
+        let lastActivityMs = requestStartMs;
+        const shouldExtend = typeof options?.extendWhileActive === 'boolean'
+            ? options.extendWhileActive
+            : timeoutMs >= 30_000;
+        const isLongRunningPrompt = Boolean(options?.sessionId && options?.inactivityTimeoutMs && shouldExtend);
+        const hardWallCapMs = isLongRunningPrompt
+            ? (timeoutMs >= 30_000 ? Math.max(timeoutMs * 4, 30 * 60 * 1000) : Math.max(timeoutMs * 4, timeoutMs))
+            : timeoutMs;
         return new Promise((resolve, reject) => {
             let settled = false;
+            let timer;
             let inactivityTimer;
             let snifferInterval;
             const cleanup = () => {
@@ -991,7 +1001,8 @@ export class AcpClient {
                 if (settled)
                     return;
                 settled = true;
-                clearTimeout(timer);
+                if (timer)
+                    clearTimeout(timer);
                 cleanup();
                 this.pending.delete(id);
                 resolve(value);
@@ -1000,7 +1011,8 @@ export class AcpClient {
                 if (settled)
                     return;
                 settled = true;
-                clearTimeout(timer);
+                if (timer)
+                    clearTimeout(timer);
                 cleanup();
                 this.pending.delete(id);
                 reject(error);
@@ -1010,24 +1022,49 @@ export class AcpClient {
                     this.exitError ??= createAbortError();
                 settleReject(createAbortError());
             };
-            const timer = setTimeout(() => {
-                if (options?.sessionId)
-                    this.notifyCancel(options.sessionId);
-                const diag = this.inspectPeerDiagnostics(options?.sessionId, requestStartMs);
-                if (options?.sessionId)
-                    this.exitError ??= new Error(`${method} timed out; peer must reconnect`);
-                if (diag) {
-                    settleReject(new Error(`ACP Peer Agent (${this.options.command}) Error: ${diag}`));
-                }
-                else {
-                    settleReject(new Error(`${method} timed out after ${timeoutMs}ms`));
-                }
-            }, timeoutMs);
-            if (typeof timer.unref === 'function')
-                timer.unref();
+            const armWallTimer = (delayMs) => {
+                const handle = setTimeout(() => {
+                    if (settled)
+                        return;
+                    const now = Date.now();
+                    const elapsedMs = now - requestStartMs;
+                    const inactWindow = options?.inactivityTimeoutMs ?? 120_000;
+                    const hasRecentActivity = (now - lastActivityMs) < inactWindow;
+                    const stillMakingProgress = isLongRunningPrompt
+                        && elapsedMs < hardWallCapMs
+                        && (hasRecentActivity || this.activePermissionRequests > 0 || this.hasOpenToolCall(options?.sessionId))
+                        && !this.inspectPeerDiagnostics(options?.sessionId, requestStartMs, true);
+                    if (stillMakingProgress) {
+                        const minStep = timeoutMs >= 30_000 ? 5_000 : 25;
+                        const remaining = Math.max(minStep, Math.min(inactWindow, hardWallCapMs - elapsedMs));
+                        timer = armWallTimer(remaining);
+                        const entry = this.pending.get(id);
+                        if (entry)
+                            entry.timer = timer;
+                        return;
+                    }
+                    if (options?.sessionId)
+                        this.notifyCancel(options.sessionId);
+                    const diag = this.inspectPeerDiagnostics(options?.sessionId, requestStartMs);
+                    if (options?.sessionId)
+                        this.exitError ??= new Error(`${method} timed out; peer must reconnect`);
+                    if (diag) {
+                        settleReject(new Error(`ACP Peer Agent (${this.options.command}) Error: ${diag}`));
+                    }
+                    else {
+                        settleReject(new Error(`${method} timed out after ${Math.round(elapsedMs)}ms`));
+                    }
+                }, delayMs);
+                if (typeof handle.unref === 'function')
+                    handle.unref();
+                return handle;
+            };
+            const initialTimer = armWallTimer(timeoutMs);
+            timer = initialTimer;
             const resetInactivity = () => {
                 if (settled)
                     return;
+                lastActivityMs = Date.now();
                 const timeoutMsInact = options?.inactivityTimeoutMs;
                 if (!timeoutMsInact)
                     return;
@@ -1084,7 +1121,7 @@ export class AcpClient {
             this.pending.set(id, {
                 resolve: settleResolve,
                 reject: settleReject,
-                timer,
+                timer: initialTimer,
                 inactivityTimer,
                 snifferInterval,
                 method,

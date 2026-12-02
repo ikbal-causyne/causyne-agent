@@ -119,9 +119,22 @@ export class PiProvider extends LLMProvider {
                 else if (record.type === 'tool_execution_start' || record.type === 'tool_execution_end') {
                     const id = String(record.toolCallId || '');
                     const earlier = nativeActions.get(id);
+                    const mergedParams = (record.args && typeof record.args === 'object' ? record.args : null)
+                        || earlier?.parameters
+                        || {};
+                    const detailCandidate = mergedParams.path
+                        ?? mergedParams.file_path
+                        ?? mergedParams.filePath
+                        ?? mergedParams.command
+                        ?? mergedParams.url
+                        ?? earlier?.detail
+                        ?? '';
+                    const detail = typeof detailCandidate === 'string' ? detailCandidate.trim().slice(0, 512) : '';
                     const action = {
-                        id, name: String(record.toolName || earlier?.name || 'pi_tool'),
-                        parameters: record.args || earlier?.parameters || {},
+                        id,
+                        name: String(record.toolName || earlier?.name || 'pi_tool'),
+                        parameters: mergedParams,
+                        ...(detail ? { detail } : {}),
                         status: record.type === 'tool_execution_start' ? 'running' : record.isError ? 'failed' : 'completed'
                     };
                     nativeActions.set(id, action);
