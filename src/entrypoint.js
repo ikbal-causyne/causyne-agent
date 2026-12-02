@@ -191,28 +191,133 @@ program
     printReport(formatDoctorReport(status), { title: 'Doctor' });
 });
 program
-    .command('web')
+    .command('web [action]')
     .aliases(['gui', 'studio'])
-    .description('Start the foreground local Skybridge web workspace (127.0.0.1 only, nonce-authenticated)')
+    .description('Start, inspect, or stop the local Skybridge Web Studio GUI (127.0.0.1 only, window-bound)')
     .option('-p, --port <number>', 'Loopback port (0 = ephemeral)', '0')
     .option('-d, --dir <directory>', 'Workspace folder locked to this Skybridge session')
     .option('--no-open', 'Do not automatically open the Web Studio URL in your browser')
+    .option('--foreground', 'Run attached to this terminal (stops on Ctrl+C)')
+    .option('--window-bound', 'Internal standalone GUI lifecycle (stops automatically when browser window closes)')
+    .option('--startup-grace <ms>', 'Window-bound startup wait before auto-exit if no tab connects')
+    .option('--close-grace <ms>', 'Window-bound grace window after last tab closes before full shutdown')
     .option('--json', 'Emit startup details as a single JSON line for scripts/IDEs')
-    .action(async (options) => {
-    const { startSkybridgeServer } = await import('./web/skybridgeServer.js');
-    const { openBrowserUrl } = await import('./utils/browserOpen.js');
+    .action(async (action, options) => {
+    const mode = String(action || 'start').trim().toLowerCase();
+    const { clearPersistedGuiSession, getGuiServerStatus, launchGuiServer, stopGuiServer, writePersistedGuiSession } = await import('./web/guiLauncher.js');
+    if (mode === 'status') {
+        const status = getGuiServerStatus();
+        if (options.json) {
+            process.stdout.write(`${JSON.stringify(status)}\n`);
+            return;
+        }
+        if (!status.running) {
+            console.log('Causyne Web Studio GUI is not running. Run "causyne web" to launch.');
+        }
+        else {
+            console.log('Causyne Web Studio GUI is running (127.0.0.1 loopback only):');
+            console.log(`  Open URL  : ${status.url}`);
+            console.log(`  Workspace : ${safeDisplay(status.workspaceRoot || '')}`);
+            if (status.pid)
+                console.log(`  PID       : ${status.pid}`);
+            console.log('  Control   : causyne web stop (also stops automatically when GUI window closes)');
+        }
+        return;
+    }
+    if (mode === 'stop' || mode === 'close' || mode === 'off') {
+        const stopped = await stopGuiServer();
+        if (options.json) {
+            process.stdout.write(`${JSON.stringify({ ok: true, stopped })}\n`);
+        }
+        else {
+            console.log(stopped ? 'Causyne Web Studio GUI stopped.' : 'Causyne Web Studio GUI is not running.');
+        }
+        return;
+    }
     const parsedPort = Number.parseInt(String(options.port ?? '0'), 10);
     const port = Number.isInteger(parsedPort) && parsedPort >= 0 && parsedPort <= 65535 ? parsedPort : 0;
     const workspaceRoot = options.dir ? resolveUserPath(String(options.dir)) : process.cwd();
-    const handle = await startSkybridgeServer({ workspaceRoot, port });
+    const startupGraceMs = options.startupGrace ? Number.parseInt(String(options.startupGrace), 10) : undefined;
+    const closeGraceMs = options.closeGrace ? Number.parseInt(String(options.closeGrace), 10) : undefined;
+    // Default interactive `causyne web` launches a detached window-bound GUI process so closing
+    // the terminal never interrupts the GUI, while closing the GUI browser tab stops everything cleanly.
+    const shouldSpawnDetached = !options.foreground && !options.windowBound && !options.json;
+    if (shouldSpawnDetached) {
+        const res = await launchGuiServer({
+            workspaceRoot,
+            port,
+            openBrowser: options.open !== false && process.stdout.isTTY,
+            ...(Number.isFinite(startupGraceMs) ? { startupGraceMs } : {}),
+            ...(Number.isFinite(closeGraceMs) ? { closeGraceMs } : {})
+        });
+        console.log('');
+        console.log(res.reused
+            ? 'Causyne Web Studio GUI is already running (127.0.0.1 loopback only)'
+            : 'Causyne Web Studio GUI started (127.0.0.1 loopback only · 256-bit session nonce)');
+        console.log(`  Workspace : ${safeDisplay(res.handle.workspaceRoot)}`);
+        console.log(`  Open URL  : ${res.handle.url}${res.copiedToClipboard ? '  (copied to clipboard)' : ''}`);
+        if (res.openedBrowser)
+            console.log('  Browser   : Opened in your default browser');
+        else if (res.browserHint)
+            console.log(`  Remote    : ${safeDisplay(res.browserHint)}`);
+        console.log('  Security  : Host/Origin locked · 256-bit nonce · OS sandbox & approvals active');
+        console.log('  Lifecycle : Independent of this terminal; stops automatically when GUI window closes (or run "causyne web stop")');
+        console.log('');
+        return;
+    }
+    const { startSkybridgeServer } = await import('./web/skybridgeServer.js');
+    const { openBrowserUrl } = await import('./utils/browserOpen.js');
+    const isWindowBound = Boolean(options.windowBound);
+    let shuttingDown = false;
+    let handleRef = null;
+    const exitCleanly = async () => {
+        if (shuttingDown)
+            return;
+        shuttingDown = true;
+        clearPersistedGuiSession(process.pid);
+        const hardExit = setTimeout(() => process.exit(0), 3000);
+        hardExit.unref?.();
+        try {
+            await handleRef?.close();
+        }
+        catch {
+            // ignore close errors during shutdown
+        }
+        process.exit(0);
+    };
+    const handle = await startSkybridgeServer({
+        workspaceRoot,
+        port,
+        windowBound: isWindowBound,
+        ...(Number.isFinite(startupGraceMs) ? { startupGraceMs } : {}),
+        ...(Number.isFinite(closeGraceMs) ? { closeGraceMs } : {}),
+        onAutoShutdown: () => { void exitCleanly(); }
+    });
+    handleRef = handle;
+    if (isWindowBound) {
+        writePersistedGuiSession({
+            pid: process.pid,
+            port: handle.port,
+            origin: handle.origin,
+            url: handle.url,
+            token: handle.token,
+            workspaceRoot: handle.workspaceRoot,
+            previewBaseUrl: handle.previewBaseUrl,
+            startedAt: Date.now()
+        });
+    }
     const shouldOpen = options.open !== false && !options.json && process.stdout.isTTY;
     const openRes = shouldOpen ? await openBrowserUrl(handle.url) : { opened: false };
     if (options.json) {
         process.stdout.write(`${JSON.stringify({
+            pid: process.pid,
             url: handle.url,
             origin: handle.origin,
             port: handle.port,
-            workspaceRoot: handle.workspaceRoot
+            token: handle.token,
+            previewBaseUrl: handle.previewBaseUrl,
+            workspaceRoot: handle.workspaceRoot,
+            windowBound: isWindowBound
         })}\n`);
     }
     else {
@@ -228,12 +333,8 @@ program
         console.log('  Stop      : Press Ctrl+C (exits cleanly, no background daemon)');
         console.log('');
     }
-    const shutdown = async () => {
-        await handle.close();
-        process.exit(0);
-    };
-    process.once('SIGINT', () => { void shutdown(); });
-    process.once('SIGTERM', () => { void shutdown(); });
+    process.once('SIGINT', () => { void exitCleanly(); });
+    process.once('SIGTERM', () => { void exitCleanly(); });
 });
 program
     .command('game [action]')

@@ -1,35 +1,109 @@
 /**
- * Process-scoped launcher for Causyne Local Skybridge GUI (`/gui`, `causyne web`).
+ * Window-bound standalone launcher for Causyne Local Skybridge GUI (`/gui`, `causyne web`).
  *
  * Strictly loopback-only (`127.0.0.1`), 256-bit session nonce authenticated,
- * locked to the active workspace, and torn down cleanly on `/gui stop`, `/cd`,
- * or CLI shutdown. Never spawns a persistent background daemon.
+ * locked to the active workspace, and decoupled from the launching terminal CLI:
+ *  - Stopping or exiting the terminal CLI NEVER interrupts an open Web Studio GUI.
+ *  - Closing the Web Studio browser tab/window automatically stops all active loops,
+ *    ACP peers, browser sessions, preview server, and exits cleanly (no hidden daemon).
+ *  - Explicit `/gui stop` or `causyne gui stop` also shuts it down immediately.
  */
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { startSkybridgeServer } from './skybridgeServer.js';
 import { openBrowserUrl } from '../utils/browserOpen.js';
 import { writeClipboardSync } from '../tui/clipboardSync.js';
-let activeGuiHandle = null;
-export function getGuiServerStatus() {
-    if (!activeGuiHandle) {
-        return { running: false };
-    }
-    return {
-        running: true,
-        url: activeGuiHandle.url,
-        origin: activeGuiHandle.origin,
-        port: activeGuiHandle.port,
-        workspaceRoot: activeGuiHandle.workspaceRoot
-    };
+import { causyneHome } from '../utils/paths.js';
+let activeInProcessHandle = null;
+let activeDetachedSession = null;
+const BIN_PATH = fileURLToPath(new URL('../../bin/causyne.js', import.meta.url));
+function isIsolatedTestContext() {
+    return process.env.NODE_ENV === 'test' || Boolean(process.env.NODE_TEST_CONTEXT);
 }
-export async function stopGuiServer() {
-    const handle = activeGuiHandle;
-    activeGuiHandle = null;
-    if (!handle)
+export function getGuiSessionStateFilePath() {
+    if (process.env.CAUSYNE_GUI_STATE_FILE)
+        return process.env.CAUSYNE_GUI_STATE_FILE;
+    if (isIsolatedTestContext() && !process.env.CAUSYNE_HOME) {
+        return path.join(os.tmpdir(), `causyne-gui-session-test-${process.pid}.json`);
+    }
+    return path.join(causyneHome(), 'gui-session.json');
+}
+function isPidAlive(pid) {
+    if (!Number.isInteger(pid) || pid <= 1)
         return false;
-    await handle.close();
-    return true;
+    try {
+        process.kill(pid, 0);
+        return true;
+    }
+    catch (err) {
+        const code = typeof err === 'object' && err !== null && 'code' in err ? String(err.code) : '';
+        return code === 'EPERM';
+    }
+}
+export function readPersistedGuiSession() {
+    const filePath = getGuiSessionStateFilePath();
+    try {
+        if (!fs.existsSync(filePath))
+            return null;
+        const raw = fs.readFileSync(filePath, 'utf8');
+        const parsed = JSON.parse(raw);
+        if (typeof parsed.pid === 'number'
+            && typeof parsed.port === 'number'
+            && typeof parsed.origin === 'string'
+            && typeof parsed.url === 'string'
+            && typeof parsed.token === 'string'
+            && typeof parsed.workspaceRoot === 'string'
+            && isPidAlive(parsed.pid)) {
+            return {
+                pid: parsed.pid,
+                port: parsed.port,
+                origin: parsed.origin,
+                url: parsed.url,
+                token: parsed.token,
+                workspaceRoot: parsed.workspaceRoot,
+                previewBaseUrl: typeof parsed.previewBaseUrl === 'string' ? parsed.previewBaseUrl : '',
+                startedAt: typeof parsed.startedAt === 'number' ? parsed.startedAt : Date.now()
+            };
+        }
+        // Stale file from a GUI process that already exited cleanly when its window closed.
+        try {
+            fs.unlinkSync(filePath);
+        }
+        catch { /* ignore */ }
+        return null;
+    }
+    catch {
+        return null;
+    }
+}
+export function writePersistedGuiSession(session) {
+    const filePath = getGuiSessionStateFilePath();
+    try {
+        fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
+        fs.writeFileSync(filePath, `${JSON.stringify(session, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+    }
+    catch {
+        // Non-fatal; in-memory handle still works for the current session.
+    }
+}
+export function clearPersistedGuiSession(onlyIfPid) {
+    const filePath = getGuiSessionStateFilePath();
+    try {
+        if (!fs.existsSync(filePath))
+            return;
+        if (typeof onlyIfPid === 'number') {
+            const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+            if (parsed.pid !== onlyIfPid)
+                return;
+        }
+        fs.unlinkSync(filePath);
+    }
+    catch {
+        // ignore cleanup errors
+    }
 }
 function normalizeWorkspacePath(dir) {
     const resolved = path.resolve(dir);
@@ -42,6 +116,210 @@ function normalizeWorkspacePath(dir) {
         return resolved;
     }
 }
+function makeDetachedHandle(session) {
+    return {
+        url: session.url,
+        origin: session.origin,
+        port: session.port,
+        token: session.token,
+        workspaceRoot: session.workspaceRoot,
+        previewBaseUrl: session.previewBaseUrl,
+        close: async () => {
+            await stopDetachedGuiSession(session);
+        }
+    };
+}
+async function stopDetachedGuiSession(session) {
+    let stopped = false;
+    if (isPidAlive(session.pid)) {
+        try {
+            const ctrl = new AbortController();
+            const t = setTimeout(() => ctrl.abort(), 1500);
+            t.unref?.();
+            try {
+                await fetch(`${session.origin}/api/gui/shutdown`, {
+                    method: 'POST',
+                    headers: { Authorization: `Bearer ${session.token}` },
+                    signal: ctrl.signal
+                });
+            }
+            finally {
+                clearTimeout(t);
+            }
+        }
+        catch {
+            // Fall back to SIGTERM below if HTTP shutdown did not respond.
+        }
+        const deadline = Date.now() + 2000;
+        while (Date.now() < deadline && isPidAlive(session.pid)) {
+            await new Promise((r) => setTimeout(r, 60));
+        }
+        if (isPidAlive(session.pid)) {
+            try {
+                process.kill(session.pid, 'SIGTERM');
+            }
+            catch { /* ignore */ }
+            const termDeadline = Date.now() + 1500;
+            while (Date.now() < termDeadline && isPidAlive(session.pid)) {
+                await new Promise((r) => setTimeout(r, 60));
+            }
+        }
+        stopped = true;
+    }
+    clearPersistedGuiSession(session.pid);
+    if (activeDetachedSession?.pid === session.pid) {
+        activeDetachedSession = null;
+    }
+    return stopped;
+}
+async function spawnDetachedGuiServer(options) {
+    const args = [
+        BIN_PATH,
+        'web',
+        '--window-bound',
+        '--no-open',
+        '--json',
+        '--dir', options.workspaceRoot,
+        '--port', String(options.port)
+    ];
+    if (typeof options.startupGraceMs === 'number') {
+        args.push('--startup-grace', String(Math.round(options.startupGraceMs)));
+    }
+    if (typeof options.closeGraceMs === 'number') {
+        args.push('--close-grace', String(Math.round(options.closeGraceMs)));
+    }
+    return await new Promise((resolve, reject) => {
+        const child = spawn(process.execPath, args, {
+            cwd: options.workspaceRoot,
+            detached: true,
+            stdio: ['ignore', 'pipe', 'pipe'],
+            env: {
+                ...process.env,
+                CAUSYNE_GUI_STATE_FILE: getGuiSessionStateFilePath()
+            }
+        });
+        let settled = false;
+        let outBuf = '';
+        let errBuf = '';
+        const timer = setTimeout(() => {
+            if (settled)
+                return;
+            settled = true;
+            try {
+                child.kill('SIGTERM');
+            }
+            catch { /* ignore */ }
+            reject(new Error(`Timed out starting Causyne Web Studio GUI.${errBuf ? ` ${errBuf.trim().slice(0, 240)}` : ''}`));
+        }, 15_000);
+        timer.unref?.();
+        const finishSuccess = (session) => {
+            if (settled)
+                return;
+            settled = true;
+            clearTimeout(timer);
+            child.stdout?.destroy();
+            child.stderr?.destroy();
+            child.unref();
+            resolve(session);
+        };
+        const finishError = (err) => {
+            if (settled)
+                return;
+            settled = true;
+            clearTimeout(timer);
+            child.stdout?.destroy();
+            child.stderr?.destroy();
+            reject(err);
+        };
+        child.once('error', (err) => finishError(err));
+        child.once('exit', (code) => {
+            finishError(new Error(`Causyne Web Studio GUI exited during startup (code ${code ?? 'unknown'}).${errBuf ? ` ${errBuf.trim().slice(0, 240)}` : ''}`));
+        });
+        child.stderr?.on('data', (chunk) => {
+            errBuf += String(chunk);
+            if (errBuf.length > 4000)
+                errBuf = errBuf.slice(-4000);
+        });
+        child.stdout?.on('data', (chunk) => {
+            outBuf += String(chunk);
+            const lines = outBuf.split('\n');
+            outBuf = lines.pop() ?? '';
+            for (const rawLine of lines) {
+                const line = rawLine.trim();
+                if (!line.startsWith('{'))
+                    continue;
+                try {
+                    const parsed = JSON.parse(line);
+                    if (parsed.url && parsed.origin && typeof parsed.port === 'number' && parsed.workspaceRoot) {
+                        const hashTok = parsed.url.includes('#token=') ? parsed.url.split('#token=')[1] || '' : '';
+                        const session = {
+                            pid: typeof parsed.pid === 'number' ? parsed.pid : (child.pid ?? 0),
+                            port: parsed.port,
+                            origin: parsed.origin,
+                            url: parsed.url,
+                            token: parsed.token || hashTok,
+                            workspaceRoot: parsed.workspaceRoot,
+                            previewBaseUrl: parsed.previewBaseUrl || '',
+                            startedAt: Date.now()
+                        };
+                        finishSuccess(session);
+                        return;
+                    }
+                }
+                catch {
+                    // Wait for startup JSON line
+                }
+            }
+        });
+    });
+}
+export function getGuiServerStatus() {
+    if (activeInProcessHandle) {
+        return {
+            running: true,
+            pid: process.pid,
+            url: activeInProcessHandle.url,
+            origin: activeInProcessHandle.origin,
+            port: activeInProcessHandle.port,
+            workspaceRoot: activeInProcessHandle.workspaceRoot,
+            previewBaseUrl: activeInProcessHandle.previewBaseUrl
+        };
+    }
+    const detached = (activeDetachedSession && isPidAlive(activeDetachedSession.pid))
+        ? activeDetachedSession
+        : readPersistedGuiSession();
+    if (!detached) {
+        activeDetachedSession = null;
+        return { running: false };
+    }
+    activeDetachedSession = detached;
+    return {
+        running: true,
+        pid: detached.pid,
+        url: detached.url,
+        origin: detached.origin,
+        port: detached.port,
+        workspaceRoot: detached.workspaceRoot,
+        previewBaseUrl: detached.previewBaseUrl
+    };
+}
+export async function stopGuiServer() {
+    if (activeInProcessHandle) {
+        const handle = activeInProcessHandle;
+        activeInProcessHandle = null;
+        await handle.close();
+        return true;
+    }
+    const detached = (activeDetachedSession && isPidAlive(activeDetachedSession.pid))
+        ? activeDetachedSession
+        : readPersistedGuiSession();
+    if (!detached) {
+        activeDetachedSession = null;
+        clearPersistedGuiSession();
+        return false;
+    }
+    return await stopDetachedGuiSession(detached);
+}
 export async function launchGuiServer(options = {}) {
     const targetWorkspace = normalizeWorkspacePath(options.workspaceRoot || process.cwd());
     const requestedPort = typeof options.port === 'number' && Number.isInteger(options.port) && options.port >= 0 && options.port <= 65535
@@ -49,23 +327,40 @@ export async function launchGuiServer(options = {}) {
         : 0;
     const openFn = options.opener ?? ((url) => openBrowserUrl(url, { noOpen: options.openBrowser === false }));
     let handle;
+    let pid;
     let reused = false;
-    if (activeGuiHandle) {
-        const sameWorkspace = normalizeWorkspacePath(activeGuiHandle.workspaceRoot) === targetWorkspace;
-        const samePort = requestedPort === 0 || activeGuiHandle.port === requestedPort;
+    const existing = getGuiServerStatus();
+    if (existing.running && existing.workspaceRoot && existing.url && existing.origin && typeof existing.port === 'number') {
+        const sameWorkspace = normalizeWorkspacePath(existing.workspaceRoot) === targetWorkspace;
+        const samePort = requestedPort === 0 || existing.port === requestedPort;
         if (sameWorkspace && samePort) {
-            handle = activeGuiHandle;
+            if (activeInProcessHandle) {
+                handle = activeInProcessHandle;
+                pid = process.pid;
+            }
+            else if (activeDetachedSession) {
+                handle = makeDetachedHandle(activeDetachedSession);
+                pid = activeDetachedSession.pid;
+            }
+            else {
+                const persisted = readPersistedGuiSession();
+                activeDetachedSession = persisted;
+                handle = makeDetachedHandle(persisted);
+                pid = persisted.pid;
+            }
             reused = true;
         }
         else {
             await stopGuiServer();
-            handle = await startSkybridgeServer({ workspaceRoot: targetWorkspace, port: requestedPort });
-            activeGuiHandle = handle;
+            const started = await startFreshGui(targetWorkspace, requestedPort, options);
+            handle = started.handle;
+            pid = started.pid;
         }
     }
     else {
-        handle = await startSkybridgeServer({ workspaceRoot: targetWorkspace, port: requestedPort });
-        activeGuiHandle = handle;
+        const started = await startFreshGui(targetWorkspace, requestedPort, options);
+        handle = started.handle;
+        pid = started.pid;
     }
     const openResult = options.openBrowser === false
         ? { opened: false, reason: 'disabled' }
@@ -81,9 +376,30 @@ export async function launchGuiServer(options = {}) {
     }
     return {
         handle,
+        pid,
         reused,
         openedBrowser: openResult.opened,
         browserHint: openResult.hint,
         copiedToClipboard
     };
+}
+async function startFreshGui(targetWorkspace, requestedPort, options) {
+    if (options.inProcess === true) {
+        const handle = await startSkybridgeServer({
+            workspaceRoot: targetWorkspace,
+            port: requestedPort,
+            windowBound: false
+        });
+        activeInProcessHandle = handle;
+        return { handle, pid: process.pid };
+    }
+    const session = await spawnDetachedGuiServer({
+        workspaceRoot: targetWorkspace,
+        port: requestedPort,
+        startupGraceMs: options.startupGraceMs,
+        closeGraceMs: options.closeGraceMs
+    });
+    activeDetachedSession = session;
+    writePersistedGuiSession(session);
+    return { handle: makeDetachedHandle(session), pid: session.pid };
 }

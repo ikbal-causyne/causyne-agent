@@ -2307,10 +2307,11 @@ export const COMMANDS: SlashCommandDefinition[] = [
           return ok('Causyne Web Studio GUI is not running. Run /gui to launch it for this workspace.', { effect: 'inline' });
         }
         return ok([
-          'Causyne Web Studio GUI — Running (127.0.0.1 loopback only)',
+          'Causyne Web Studio GUI: Running (127.0.0.1 loopback only)',
           `  URL       : ${status.url}`,
           `  Workspace : ${safeDisplay(status.workspaceRoot || '')}`,
-          '  Stop      : /gui stop (also stops automatically on CLI exit)'
+          ...(status.pid ? [`  PID       : ${status.pid}`] : []),
+          '  Stop      : /gui stop (stays open after CLI exits; stops when GUI window closes)'
         ].join('\n'), { effect: 'inline' });
       }
 
@@ -2379,7 +2380,7 @@ export const COMMANDS: SlashCommandDefinition[] = [
       if (browserHint) {
         outLines.push(`  Remote    : ${safeDisplay(browserHint)}`);
       }
-      outLines.push('  Control   : /gui status | /gui stop (auto-stops when CLI exits)');
+      outLines.push('  Control   : /gui status | /gui stop (stays open after CLI exits; stops when GUI window closes)');
       return ok(outLines.join('\n'), { effect: 'inline' });
     }
   },

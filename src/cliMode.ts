@@ -31,7 +31,6 @@ import { reconcileConfigVariant } from './modelVariants.js';
 import { closeAll as closeAllMcpServers, setActiveWorkspace as setActiveMcpWorkspace } from './mcp/mcpRegistry.js';
 import { lspSessionManager } from './lsp/lspClient.js';
 import { backgroundTaskManager } from './backgroundTasks.js';
-import { stopGuiServer } from './web/guiLauncher.js';
 
 let cliTaskSequence = 0;
 function nextCliTaskId(prefix: string): string {
@@ -295,7 +294,6 @@ export async function runTask(task: string, options: RunTaskOptions = {}): Promi
     process.removeListener('SIGTERM', onSigTerm);
     await Promise.race([
       Promise.allSettled([
-        Promise.resolve().then(() => stopGuiServer()),
         Promise.resolve().then(() => loop?.llm?.close?.()),
         Promise.resolve().then(() => closeAllMcpServers()),
         Promise.resolve().then(() => lspSessionManager.shutdownAll()),
@@ -383,7 +381,6 @@ export async function chatMode(options?: ChatModeOptions | null): Promise<void> 
     if (cleanupPromise) return cleanupPromise;
     cleanupPromise = Promise.race([
       Promise.allSettled([
-        Promise.resolve().then(() => stopGuiServer()),
         Promise.resolve().then(() => loop?.llm?.close?.()),
         Promise.resolve().then(() => closeAllMcpServers()),
         Promise.resolve().then(() => lspSessionManager.shutdownAll()),
