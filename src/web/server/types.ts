@@ -43,6 +43,10 @@ export interface StartSkybridgeOptions {
   allowedOrigins?: readonly string[] | undefined;
   loopFactory?: SkybridgeLoopFactory | undefined;
   entitlementClient?: SkybridgeEntitlementClientLike | undefined;
+  windowBound?: boolean | undefined;
+  startupGraceMs?: number | undefined;
+  closeGraceMs?: number | undefined;
+  onAutoShutdown?: ((reason: string) => void | Promise<void>) | undefined;
 }
 
 export interface SkybridgeHandle {
@@ -51,6 +55,7 @@ export interface SkybridgeHandle {
   port: number;
   token: string;
   workspaceRoot: string;
+  previewBaseUrl: string;
   close(): Promise<void>;
 }
 
@@ -70,9 +75,18 @@ export interface SessionDisplayStep {
   output?: string | undefined;
 }
 
+export interface SessionDisplayArtifact {
+  path: string;
+  operation: 'Creating' | 'Editing' | 'Removing' | 'Moving';
+  status: 'done' | 'failed';
+  existsOnDisk: boolean;
+  lines?: number | undefined;
+}
+
 export type SessionDisplayBlock =
   | { kind: 'reasoning'; content: string }
   | { kind: 'steps'; steps: SessionDisplayStep[] }
+  | { kind: 'artifacts'; artifacts: SessionDisplayArtifact[] }
   | { kind: 'text'; content: string };
 
 export interface SessionDisplayMessage {
@@ -112,6 +126,7 @@ export interface SkybridgeContext {
   readonly workspaceRoot: string;
   readonly version: string;
   readonly token: string;
+  readonly previewBaseUrl: string;
   readonly hasCustomFactory: boolean;
   readonly entitlementClient?: SkybridgeEntitlementClientLike | undefined;
   readonly loopFactory: SkybridgeLoopFactory;
@@ -135,4 +150,9 @@ export interface SkybridgeContext {
   getBrowserAgentActivity(): BrowserAgentActivity;
   setBrowserAgentActivity(activity: BrowserAgentActivity): void;
   broadcastBrowserNotice(payload: Record<string, unknown>): void;
+  readonly windowBound: boolean;
+  registerGuiClient(clientId: string): () => void;
+  markGuiClientClosing(clientId: string): void;
+  getGuiClientCount(): number;
+  requestShutdown(reason: string): void;
 }

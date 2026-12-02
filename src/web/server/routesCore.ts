@@ -90,6 +90,7 @@ export async function handleCoreRoutes(
       version: ctx.version,
       workspaceRoot: ctx.workspaceRoot,
       workspaceName: path.basename(ctx.workspaceRoot),
+      previewBaseUrl: ctx.previewBaseUrl,
       provider: config.provider || 'unconfigured',
       model: config.model || DEFAULT_MODEL_BY_PROVIDER[String(config.provider || '')] || 'default',
       zeroCostReadyCount: readyZeroCost.length,
@@ -101,8 +102,50 @@ export async function handleCoreRoutes(
         costTier: z.costTier
       })),
       defaultPermissionPreset: getDefaultPermissionPreset(),
-      busy: ctx.activeRuns.size > 0
+      busy: ctx.activeRuns.size > 0,
+      windowBound: ctx.windowBound,
+      guiClientCount: ctx.getGuiClientCount()
     });
+    return true;
+  }
+
+  if (req.method === 'GET' && pathname === '/api/gui/presence') {
+    const rawId = (parsedUrl.searchParams.get('clientId') || '').trim();
+    const clientId = rawId && /^[A-Za-z0-9._-]{4,80}$/.test(rawId) ? rawId : `gui-${Date.now()}`;
+    req.setTimeout(0);
+    res.setTimeout(0);
+    res.statusCode = 200;
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+    const unregister = ctx.registerGuiClient(clientId);
+    res.write(`data: ${JSON.stringify({ ok: true, clientId, windowBound: ctx.windowBound })}\n\n`);
+    const heartbeat = setInterval(() => {
+      if (res.writableEnded || res.destroyed) return;
+      try { res.write(': ping\n\n'); } catch { /* ignore */ }
+    }, 15_000);
+    heartbeat.unref?.();
+    const cleanup = (): void => {
+      clearInterval(heartbeat);
+      unregister();
+    };
+    req.once('close', cleanup);
+    res.once('close', cleanup);
+    return true;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/gui/window-closing') {
+    const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>));
+    const clientId = typeof body.clientId === 'string' ? body.clientId.trim() : '';
+    ctx.markGuiClientClosing(clientId);
+    sendJson(res, 200, { ok: true });
+    return true;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/gui/shutdown') {
+    sendJson(res, 200, { ok: true, stopping: true });
+    setTimeout(() => ctx.requestShutdown('api_shutdown'), 25).unref?.();
     return true;
   }
 

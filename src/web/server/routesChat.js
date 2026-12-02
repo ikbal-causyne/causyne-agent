@@ -5,7 +5,7 @@ import { DAILY_LIMIT_SUPPORT_MESSAGE, EntitlementAccessError } from '../../licen
 import { getSessionPermissionPreset, normalizePermissionPreset, presetToAutonomyMode, setSessionPermissionPreset } from '../../permissionPresets.js';
 import { SAFE_MODEL_RE, SAFE_PROVIDER_RE, SAFE_SESSION_ID_RE, readJsonBody, sendJson } from './security.js';
 import { buildWorkspacePromptWithAttachments, workspaceMatchesSession } from './workspaceFiles.js';
-import { extractSessionDisplayMessages, MUTATING_FILE_TOOLS } from './sessionTranscript.js';
+import { extractSessionDisplayMessages, MUTATING_FILE_TOOLS, normalizeWorkspaceRelCandidate } from './sessionTranscript.js';
 export async function handleChatRoutes(req, res, parsedUrl, ctx) {
     const pathname = parsedUrl.pathname;
     const { workspaceRoot } = ctx;
@@ -145,14 +145,22 @@ export async function handleChatRoutes(req, res, parsedUrl, ctx) {
                 }
                 const toolLower = typeof parsed.tool === 'string' ? parsed.tool.toLowerCase() : '';
                 const actionLower = typeof parsed.actionName === 'string' ? parsed.actionName.toLowerCase() : '';
+                let outgoingFrame = clean;
+                if (parsed.type === 'code_progress' && typeof parsed.path === 'string') {
+                    const normPath = normalizeWorkspaceRelCandidate(workspaceRoot, parsed.path);
+                    if (normPath && normPath !== parsed.path) {
+                        parsed.path = normPath;
+                        outgoingFrame = JSON.stringify(parsed);
+                    }
+                }
                 if (boundSession?.id) {
                     if (parsed.type === 'code_progress' && typeof parsed.path === 'string') {
                         ctx.recordSessionTouchedFile(boundSession.id, parsed.path);
                     }
-                    else if ((parsed.type === 'step_complete' || parsed.type === 'tool_result')
+                    else if ((parsed.type === 'step_start' || parsed.type === 'tool_start' || parsed.type === 'step_complete' || parsed.type === 'tool_result')
                         && MUTATING_FILE_TOOLS.has(toolLower)
                         && parsed.args) {
-                        for (const key of ['path', 'filePath', 'file_path', 'targetFile', 'filename', 'file', 'destination']) {
+                        for (const key of ['path', 'Path', 'filePath', 'FilePath', 'file_path', 'AbsolutePath', 'TargetFile', 'targetFile', 'filename', 'file', 'destination']) {
                             ctx.recordSessionTouchedFile(boundSession.id, parsed.args[key]);
                         }
                     }
@@ -189,6 +197,9 @@ export async function handleChatRoutes(req, res, parsedUrl, ctx) {
                         agentActivity: ctx.getBrowserAgentActivity()
                     });
                 }
+                if (runRef)
+                    ctx.pushRunFrame(runRef, outgoingFrame);
+                return;
             }
             catch {
                 // pass raw frame through untouched

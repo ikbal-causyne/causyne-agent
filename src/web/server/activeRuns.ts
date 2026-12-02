@@ -98,9 +98,26 @@ export function createDefaultLoopFactory(
 
 export function pushRunFrame(run: SessionActiveRun, raw: string): void {
   const clean = raw.replace(/\r?\n/g, ' ');
-  const frameBytes = Buffer.byteLength(clean, 'utf8');
+  let bufferedFrame = clean;
+  if (clean.length > 24_000 && clean.includes('"code_progress"')) {
+    try {
+      const parsed = JSON.parse(clean) as Record<string, unknown>;
+      if (parsed.type === 'code_progress') {
+        const lean: Record<string, unknown> = { ...parsed };
+        if (typeof lean.code === 'string' && lean.code.length > 4000) {
+          lean.code = lean.code.slice(-4000);
+          lean.codeTruncated = true;
+        }
+        delete lean.before;
+        bufferedFrame = JSON.stringify(lean);
+      }
+    } catch {
+      // keep raw frame
+    }
+  }
+  const frameBytes = Buffer.byteLength(bufferedFrame, 'utf8');
   if (run.frames.length < MAX_RUN_BUFFERED_FRAMES && run.bufferedBytes + frameBytes <= MAX_RUN_BUFFERED_BYTES) {
-    run.frames.push(clean);
+    run.frames.push(bufferedFrame);
     run.bufferedBytes += frameBytes;
   }
   for (const send of run.subscribers) {

@@ -1,10 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { isPhysicalPathAllowed } from '../../agent/workspaceBoundary.js';
+import { isPhysicalPathAllowed, toWorkspaceRelativePath } from '../../agent/workspaceBoundary.js';
 import type { SessionMessage } from '../../sessionJournal.js';
+import { extractPatchTargetPaths } from '../../tools/applyPatch.js';
+import { countCodeLines } from '../../tui/codeProgress.js';
 import { SAFE_SESSION_ID_RE } from './security.js';
 import { buildSynthesizedWriteHunk, resolveWorkspaceRelativePath } from './workspaceFiles.js';
 import type {
+  SessionDisplayArtifact,
   SessionDisplayBlock,
   SessionDisplayMessage,
   SessionDisplayStep,
@@ -13,9 +16,13 @@ import type {
 
 export const MUTATING_FILE_TOOLS = new Set([
   'fs_write', 'fs_edit', 'multi_edit', 'apply_patch', 'fs_delete', 'fs_move',
-  'write_file', 'edit_file', 'write', 'edit', 'multiedit', 'replace_file_content',
-  'multi_replace_file_content', 'write_to_file', 'create_file', 'document_forge',
-  'ui_forge', 'screenshot', 'generate_media_via_api', 'code_verify_syntax'
+  'fs.write', 'fs.edit', 'write_file', 'writefile', 'edit_file', 'editfile',
+  'write', 'edit', 'multiedit', 'replace_file_content', 'replacefilecontent',
+  'multi_replace_file_content', 'multireplacefilecontent', 'write_to_file',
+  'writetofile', 'create_file', 'createfile', 'delete_file', 'deletefile',
+  'remove_file', 'removefile', 'move_file', 'movefile', 'str_replace_editor',
+  'patch', 'document_forge', 'ui_forge', 'game_build_html5', 'screenshot',
+  'generate_media_via_api', 'code_verify_syntax'
 ]);
 
 const SHELL_TOOLS = new Set(['sysrun', 'bash', 'shell', 'run_command', 'execute_command']);
@@ -29,42 +36,16 @@ export function normalizeWorkspaceRelCandidate(
   let trimmed = raw.trim().replace(/^["'`]+|["'`]+$/g, '');
   if (!trimmed || trimmed.includes('\0') || trimmed.length > 500) return null;
   if (/^https?:\/\//i.test(trimmed)) return null;
-  if (trimmed.toLowerCase().startsWith('file://')) {
-    trimmed = trimmed.slice('file://'.length);
-    const hashIdx = trimmed.indexOf('#');
-    if (hashIdx >= 0) trimmed = trimmed.slice(0, hashIdx);
-    const queryIdx = trimmed.indexOf('?');
-    if (queryIdx >= 0) trimmed = trimmed.slice(0, queryIdx);
-    try {
-      trimmed = decodeURIComponent(trimmed);
-    } catch {
-      // Keep raw decoded string if percent encoding is malformed.
-    }
-    if (/^\/[A-Za-z]:[\\/]/.test(trimmed)) {
-      trimmed = trimmed.slice(1);
-    }
-  } else {
-    const lineAnchor = trimmed.match(/^(.+?\.[a-zA-Z0-9]{1,8})#L\d+(?:-L?\d+)?$/);
-    if (lineAnchor?.[1]) trimmed = lineAnchor[1];
-  }
-  const escNl = trimmed.indexOf('\\n');
-  if (escNl >= 0) trimmed = trimmed.slice(0, escNl);
+  // Strip real newlines only (never literal \n which breaks Windows paths like C:\Users\nick\notes.md).
+  const nlIdx = trimmed.search(/[\r\n]/);
+  if (nlIdx >= 0) trimmed = trimmed.slice(0, nlIdx);
   trimmed = trimmed.replace(/[),.;:]+$/g, '').trim();
   if (!trimmed || trimmed === '.' || trimmed === '/') return null;
-  let rel = trimmed;
-  if (path.isAbsolute(trimmed)) {
-    const absNorm = path.resolve(trimmed);
-    if (!isPhysicalPathAllowed(absNorm, [workspaceRoot], false)) return null;
-    rel = path.relative(workspaceRoot, absNorm);
-  } else if (baseDir && path.isAbsolute(baseDir)) {
-    const absNorm = path.resolve(baseDir, trimmed);
-    if (!isPhysicalPathAllowed(absNorm, [workspaceRoot], false)) return null;
-    rel = path.relative(workspaceRoot, absNorm);
-  }
-  const abs = resolveWorkspaceRelativePath(workspaceRoot, rel);
+  const direct = toWorkspaceRelativePath(trimmed, workspaceRoot, baseDir);
+  if (direct) return direct;
+  const abs = resolveWorkspaceRelativePath(workspaceRoot, trimmed);
   if (!abs) return null;
-  const normalized = path.relative(workspaceRoot, abs).split(path.sep).join('/');
-  return normalized && !normalized.startsWith('..') ? normalized : null;
+  return toWorkspaceRelativePath(abs, workspaceRoot);
 }
 
 function tokenizeSimpleShell(command: string): string[] {
@@ -397,18 +378,66 @@ export function extractSessionTouchedFiles(
   return [...extractSessionFileEvidence(messages, workspaceRoot).keys()].sort();
 }
 
-function summarizeArgsTarget(args: Record<string, unknown> | null): string {
+function summarizeArgsTarget(args: Record<string, unknown> | null, workspaceRoot?: string): string {
   if (!args) return '';
-  for (const key of ['path', 'filePath', 'file_path', 'file', 'command', 'query', 'url', 'skill_id']) {
+  if (typeof args.patch === 'string') {
+    const patchTargets = extractPatchTargetPaths(args.patch).paths;
+    if (patchTargets[0]) {
+      const norm = workspaceRoot ? (normalizeWorkspaceRelCandidate(workspaceRoot, patchTargets[0]) ?? patchTargets[0]) : patchTargets[0];
+      return norm.slice(0, 100);
+    }
+  }
+  for (const key of ['path', 'Path', 'filePath', 'FilePath', 'file_path', 'AbsolutePath', 'TargetFile', 'targetFile', 'destination', 'file', 'command', 'query', 'url', 'skill_id']) {
     if (typeof args[key] === 'string' && String(args[key]).trim()) {
-      return String(args[key]).trim().slice(0, 100);
+      const raw = String(args[key]).trim();
+      if (workspaceRoot && !['command', 'query', 'url', 'skill_id'].includes(key)) {
+        const norm = normalizeWorkspaceRelCandidate(workspaceRoot, raw);
+        if (norm) return norm.slice(0, 100);
+      }
+      return raw.slice(0, 100);
     }
   }
   return '';
 }
 
+function artifactOperationForTool(toolLower: string): SessionDisplayArtifact['operation'] | null {
+  if (['fs_write', 'fs.write', 'write_file', 'writefile', 'write_to_file', 'writetofile', 'create_file', 'createfile', 'write', 'document_forge', 'ui_forge', 'game_build_html5'].includes(toolLower)) {
+    return 'Creating';
+  }
+  if (['fs_edit', 'fs.edit', 'edit_file', 'editfile', 'edit', 'multi_edit', 'multiedit', 'replace_file_content', 'replacefilecontent', 'multi_replace_file_content', 'multireplacefilecontent', 'apply_patch', 'patch', 'str_replace_editor'].includes(toolLower)) {
+    return 'Editing';
+  }
+  if (['fs_delete', 'delete_file', 'deletefile', 'remove_file', 'removefile'].includes(toolLower)) {
+    return 'Removing';
+  }
+  if (['fs_move', 'move_file', 'movefile'].includes(toolLower)) {
+    return 'Moving';
+  }
+  return null;
+}
+
+function statArtifactOnDisk(workspaceRoot: string | undefined, relPath: string): { existsOnDisk: boolean; lines?: number } {
+  if (!workspaceRoot) return { existsOnDisk: true };
+  const abs = resolveWorkspaceRelativePath(workspaceRoot, relPath);
+  if (!abs || !isPhysicalPathAllowed(abs, [workspaceRoot], false)) return { existsOnDisk: false };
+  try {
+    const stat = fs.lstatSync(abs);
+    if (stat.isSymbolicLink() || !stat.isFile()) return { existsOnDisk: false };
+    if (stat.size <= 256_000) {
+      const buf = fs.readFileSync(abs);
+      if (!buf.includes(0)) {
+        return { existsOnDisk: true, lines: countCodeLines(buf.toString('utf8')) };
+      }
+    }
+    return { existsOnDisk: true };
+  } catch {
+    return { existsOnDisk: false };
+  }
+}
+
 export function extractSessionDisplayMessages(
-  messages: readonly SessionMessage[]
+  messages: readonly SessionMessage[],
+  workspaceRoot?: string
 ): SessionDisplayMessage[] {
   const toolOutputsById = new Map<string, { output: string; failed: boolean }>();
   for (const msg of messages) {
@@ -463,18 +492,41 @@ export function extractSessionDisplayMessages(
     }
 
     const steps: SessionDisplayStep[] = [];
+    const artifactMap = new Map<string, SessionDisplayArtifact>();
+    const recordArtifact = (toolName: string, candidatePath: string, failed: boolean): void => {
+      const op = artifactOperationForTool(toolName.toLowerCase());
+      if (!op || !candidatePath) return;
+      const norm = workspaceRoot ? normalizeWorkspaceRelCandidate(workspaceRoot, candidatePath) : candidatePath.replace(/\\/g, '/');
+      if (!norm) return;
+      const disk = statArtifactOnDisk(workspaceRoot, norm);
+      const prevArt = artifactMap.get(norm);
+      artifactMap.set(norm, {
+        path: norm,
+        operation: prevArt?.operation === 'Creating' && op === 'Editing' ? 'Creating' : op,
+        status: failed ? 'failed' : 'done',
+        existsOnDisk: disk.existsOnDisk,
+        ...(disk.lines !== undefined ? { lines: disk.lines } : {})
+      });
+    };
+
     const extActions = Array.isArray(rec.external_actions)
       ? (rec.external_actions as Array<Record<string, unknown>>)
       : [];
     for (const act of extActions) {
       const rawName = typeof act.name === 'string' ? act.name.trim() : '';
-      const rawDetail = typeof act.detail === 'string' ? act.detail.trim() : '';
+      const actParams = act.parameters && typeof act.parameters === 'object' ? (act.parameters as Record<string, unknown>) : null;
+      const rawDetail = (typeof act.detail === 'string' ? act.detail.trim() : '') || summarizeArgsTarget(actParams, workspaceRoot);
       if (!rawName || rawName === 'true' || rawName === ':' || rawDetail === 'true' || rawDetail === ':') continue;
+      const normTarget = workspaceRoot && rawDetail
+        ? (normalizeWorkspaceRelCandidate(workspaceRoot, rawDetail) ?? rawDetail)
+        : rawDetail;
+      const failed = act.status === 'failed';
       steps.push({
         tool: rawName.replace(/^causyne[-_]browser[_:]/i, ''),
-        target: rawDetail.slice(0, 100),
-        status: act.status === 'failed' ? 'failed' : 'done'
+        target: normTarget.slice(0, 100),
+        status: failed ? 'failed' : 'done'
       });
+      recordArtifact(rawName, normTarget, failed);
     }
     const toolCalls = Array.isArray(rec.tool_calls)
       ? (rec.tool_calls as Array<Record<string, unknown>>)
@@ -496,20 +548,38 @@ export function extractSessionDisplayMessages(
       }
       const tcId = typeof tc.id === 'string' ? tc.id : '';
       const matchedOut = tcId ? toolOutputsById.get(tcId) : undefined;
+      const target = summarizeArgsTarget(args, workspaceRoot);
+      const failed = Boolean(matchedOut?.failed);
       steps.push({
         tool: name,
-        target: summarizeArgsTarget(args),
-        status: matchedOut?.failed ? 'failed' : 'done',
+        target,
+        status: failed ? 'failed' : 'done',
         ...(matchedOut?.output ? { output: matchedOut.output } : {})
       });
+      if (name.toLowerCase() === 'apply_patch' && typeof args?.patch === 'string') {
+        for (const p of extractPatchTargetPaths(args.patch).paths) {
+          recordArtifact(name, p, failed);
+        }
+      } else if (target) {
+        recordArtifact(name, target, failed);
+      }
     }
-    const rawReasoning = typeof rec.reasoning_content === 'string' ? rec.reasoning_content.trim() : '';
+    let rawReasoning = typeof rec.reasoning_content === 'string' ? rec.reasoning_content.trim() : '';
+    if (!rawReasoning && Array.isArray(rec.thinking_blocks)) {
+      rawReasoning = (rec.thinking_blocks as Array<Record<string, unknown>>)
+        .map((b) => (typeof b?.thinking === 'string' ? b.thinking : (typeof b?.text === 'string' ? b.text : '')))
+        .filter(Boolean)
+        .join('\n\n')
+        .trim();
+    }
     const reasoning = rawReasoning ? rawReasoning.slice(0, 8000) : undefined;
+    const artifacts = [...artifactMap.values()];
 
-    if (!trimmed && steps.length === 0 && !reasoning) continue;
+    if (!trimmed && steps.length === 0 && artifacts.length === 0 && !reasoning) continue;
     const msgBlocks: SessionDisplayBlock[] = [];
     if (reasoning) msgBlocks.push({ kind: 'reasoning', content: reasoning });
     if (steps.length > 0) msgBlocks.push({ kind: 'steps', steps });
+    if (artifacts.length > 0) msgBlocks.push({ kind: 'artifacts', artifacts });
     if (trimmed) msgBlocks.push({ kind: 'text', content: trimmed });
 
     // Merge consecutive assistant messages between user turns while preserving chronological blocks.
@@ -520,6 +590,11 @@ export function extractSessionDisplayMessages(
         const lastBlk = prevBlocks.length > 0 ? prevBlocks[prevBlocks.length - 1] : null;
         if (blk.kind === 'steps' && lastBlk && lastBlk.kind === 'steps') {
           lastBlk.steps = [...lastBlk.steps, ...blk.steps];
+        } else if (blk.kind === 'artifacts' && lastBlk && lastBlk.kind === 'artifacts') {
+          const merged = new Map<string, SessionDisplayArtifact>();
+          for (const a of lastBlk.artifacts) merged.set(a.path, a);
+          for (const a of blk.artifacts) merged.set(a.path, a);
+          lastBlk.artifacts = [...merged.values()];
         } else if (blk.kind === 'reasoning' && lastBlk && lastBlk.kind === 'reasoning') {
           lastBlk.content = `${lastBlk.content}\n\n${blk.content}`.slice(0, 8000);
         } else {

@@ -15,6 +15,7 @@ import { ptyTerminalManager } from '../tools/ptyTerminal.js';
 import { renderSkybridgeHtml, getCausyneFaviconSvg } from './skybridgeUi.js';
 import { SAFE_SESSION_ID_RE, applySecurityHeaders, isAllowedSkybridgeHost, isAllowedSkybridgeOrigin, sendJson, timingSafeBearerMatch } from './server/security.js';
 import { serveStaticAsset } from './server/staticAssets.js';
+import { startWorkspacePreviewServer } from './server/workspacePreviewServer.js';
 import { extractSessionFileEvidence, extractSessionTouchedFiles, normalizeWorkspaceRelCandidate } from './server/sessionTranscript.js';
 import { attachRunStream, createDefaultLoopFactory, pushRunFrame } from './server/activeRuns.js';
 import { handleCoreRoutes } from './server/routesCore.js';
@@ -56,10 +57,61 @@ export async function startSkybridgeServer(options = {}) {
         detail: '',
         updatedAt: 0
     };
+    const windowBound = options.windowBound === true;
+    const startupGraceMs = typeof options.startupGraceMs === 'number' && options.startupGraceMs >= 500
+        ? Math.round(options.startupGraceMs)
+        : 60_000;
+    const closeGraceMs = typeof options.closeGraceMs === 'number' && options.closeGraceMs >= 100
+        ? Math.round(options.closeGraceMs)
+        : 3_500;
+    const activeGuiClients = new Set();
+    let shutdownTimer = null;
+    let closingPromise = null;
+    const clearShutdownTimer = () => {
+        if (shutdownTimer) {
+            clearTimeout(shutdownTimer);
+            shutdownTimer = null;
+        }
+    };
+    let closeServerHandle = async () => { };
+    const triggerAutoShutdown = (reason) => {
+        clearShutdownTimer();
+        auditLog.log({ event: 'skybridge_auto_shutdown', reason, port: boundPort });
+        void closeServerHandle().finally(() => {
+            try {
+                void options.onAutoShutdown?.(reason);
+            }
+            catch {
+                // ignore callback errors
+            }
+        });
+    };
+    const scheduleCloseIfEmpty = (delayMs, reason) => {
+        if (!windowBound || closingPromise)
+            return;
+        clearShutdownTimer();
+        if (activeGuiClients.size > 0)
+            return;
+        // Future opt-in background tasks or automations can plug in here;
+        // by default, closing the GUI window stops everything cleanly (including running loops).
+        shutdownTimer = setTimeout(() => {
+            shutdownTimer = null;
+            if (activeGuiClients.size === 0 && !closingPromise) {
+                triggerAutoShutdown(reason);
+            }
+        }, delayMs);
+        shutdownTimer.unref?.();
+    };
+    const previewServer = await startWorkspacePreviewServer({
+        workspaceRoot,
+        getStudioPort: () => boundPort,
+        extraFrameAncestors: extraOrigins
+    });
     const ctx = {
         workspaceRoot,
         version,
         token,
+        previewBaseUrl: previewServer.baseUrl,
         hasCustomFactory,
         entitlementClient: options.entitlementClient,
         loopFactory,
@@ -102,6 +154,34 @@ export async function startSkybridgeServer(options = {}) {
                 }
                 catch { /* isolate client write errors */ }
             }
+        },
+        windowBound,
+        registerGuiClient: (clientId) => {
+            const id = clientId.trim() || `gui-${Date.now()}`;
+            activeGuiClients.add(id);
+            clearShutdownTimer();
+            let released = false;
+            return () => {
+                if (released)
+                    return;
+                released = true;
+                activeGuiClients.delete(id);
+                if (activeGuiClients.size === 0) {
+                    scheduleCloseIfEmpty(closeGraceMs, 'gui_window_closed');
+                }
+            };
+        },
+        markGuiClientClosing: (clientId) => {
+            const id = clientId.trim();
+            if (id)
+                activeGuiClients.delete(id);
+            if (activeGuiClients.size === 0) {
+                scheduleCloseIfEmpty(closeGraceMs, 'gui_window_closed');
+            }
+        },
+        getGuiClientCount: () => activeGuiClients.size,
+        requestShutdown: (reason) => {
+            triggerAutoShutdown(reason || 'explicit_shutdown');
         }
     };
     const server = http.createServer(async (req, res) => {
@@ -149,7 +229,7 @@ export async function startSkybridgeServer(options = {}) {
             res.statusCode = 200;
             res.setHeader('Content-Security-Policy', `default-src 'self'; script-src 'self' 'nonce-${cspNonce}'; `
                 + `style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; `
-                + `frame-src http: https: blob:; `
+                + `frame-src http: https: blob:; object-src 'self' blob:; `
                 + `connect-src 'self'; frame-ancestors 'none'`);
             res.setHeader('Content-Type', 'text/html; charset=utf-8');
             res.end(renderSkybridgeHtml({
@@ -214,28 +294,38 @@ export async function startSkybridgeServer(options = {}) {
     server.timeout = 0;
     server.headersTimeout = 60_000;
     server.keepAliveTimeout = 65_000;
-    await new Promise((resolve, reject) => {
-        server.once('error', reject);
-        server.listen(requestedPort, '127.0.0.1', () => {
-            server.off('error', reject);
-            const addr = server.address();
-            boundPort = addr?.port ?? requestedPort;
-            resolve();
+    try {
+        await new Promise((resolve, reject) => {
+            server.once('error', reject);
+            server.listen(requestedPort, '127.0.0.1', () => {
+                server.off('error', reject);
+                const addr = server.address();
+                boundPort = addr?.port ?? requestedPort;
+                resolve();
+            });
         });
-    });
+    }
+    catch (err) {
+        await previewServer.close().catch(() => { });
+        throw err;
+    }
     const origin = `http://127.0.0.1:${boundPort}`;
     const url = `${origin}/#token=${token}`;
-    auditLog.log({ event: 'skybridge_started', port: boundPort, workspaceRoot });
-    return {
-        url,
-        origin,
-        port: boundPort,
-        token,
-        workspaceRoot,
-        close: async () => {
+    auditLog.log({ event: 'skybridge_started', port: boundPort, workspaceRoot, windowBound });
+    closeServerHandle = async () => {
+        if (closingPromise)
+            return closingPromise;
+        closingPromise = (async () => {
+            clearShutdownTimer();
+            activeGuiClients.clear();
+            const providerCloseTasks = [];
             for (const run of activeRuns.values()) {
                 run.userStopped = true;
                 run.loop.abort?.();
+                const maybeLlm = run.loop.llm;
+                if (maybeLlm && typeof maybeLlm.close === 'function') {
+                    providerCloseTasks.push(Promise.resolve().then(() => maybeLlm.close?.()));
+                }
                 for (const doneCb of [...run.doneSubscribers]) {
                     try {
                         doneCb();
@@ -246,6 +336,8 @@ export async function startSkybridgeServer(options = {}) {
             activeRuns.clear();
             await Promise.race([
                 Promise.allSettled([
+                    ...providerCloseTasks,
+                    Promise.resolve().then(() => previewServer.close()),
                     Promise.resolve().then(() => closeCausyneBrowser()),
                     Promise.resolve().then(() => closeAllMcpServers()),
                     Promise.resolve().then(() => lspSessionManager.shutdownAll()),
@@ -259,6 +351,19 @@ export async function startSkybridgeServer(options = {}) {
             ]);
             server.closeAllConnections?.();
             await new Promise((resolve) => server.close(() => resolve()));
-        }
+        })();
+        return closingPromise;
+    };
+    if (windowBound) {
+        scheduleCloseIfEmpty(startupGraceMs, 'gui_startup_timeout');
+    }
+    return {
+        url,
+        origin,
+        port: boundPort,
+        token,
+        workspaceRoot,
+        previewBaseUrl: previewServer.baseUrl,
+        close: closeServerHandle
     };
 }

@@ -24,6 +24,7 @@ import {
   timingSafeBearerMatch
 } from './server/security.js';
 import { serveStaticAsset } from './server/staticAssets.js';
+import { startWorkspacePreviewServer } from './server/workspacePreviewServer.js';
 import {
   extractSessionFileEvidence,
   extractSessionTouchedFiles,
@@ -112,10 +113,64 @@ export async function startSkybridgeServer(options: StartSkybridgeOptions = {}):
     updatedAt: 0
   };
 
+  const windowBound = options.windowBound === true;
+  const startupGraceMs = typeof options.startupGraceMs === 'number' && options.startupGraceMs >= 500
+    ? Math.round(options.startupGraceMs)
+    : 60_000;
+  const closeGraceMs = typeof options.closeGraceMs === 'number' && options.closeGraceMs >= 100
+    ? Math.round(options.closeGraceMs)
+    : 3_500;
+  const activeGuiClients = new Set<string>();
+  let shutdownTimer: NodeJS.Timeout | null = null;
+  let closingPromise: Promise<void> | null = null;
+
+  const clearShutdownTimer = (): void => {
+    if (shutdownTimer) {
+      clearTimeout(shutdownTimer);
+      shutdownTimer = null;
+    }
+  };
+
+  let closeServerHandle: () => Promise<void> = async () => {};
+
+  const triggerAutoShutdown = (reason: string): void => {
+    clearShutdownTimer();
+    auditLog.log({ event: 'skybridge_auto_shutdown', reason, port: boundPort });
+    void closeServerHandle().finally(() => {
+      try {
+        void options.onAutoShutdown?.(reason);
+      } catch {
+        // ignore callback errors
+      }
+    });
+  };
+
+  const scheduleCloseIfEmpty = (delayMs: number, reason: string): void => {
+    if (!windowBound || closingPromise) return;
+    clearShutdownTimer();
+    if (activeGuiClients.size > 0) return;
+    // Future opt-in background tasks or automations can plug in here;
+    // by default, closing the GUI window stops everything cleanly (including running loops).
+    shutdownTimer = setTimeout(() => {
+      shutdownTimer = null;
+      if (activeGuiClients.size === 0 && !closingPromise) {
+        triggerAutoShutdown(reason);
+      }
+    }, delayMs);
+    shutdownTimer.unref?.();
+  };
+
+  const previewServer = await startWorkspacePreviewServer({
+    workspaceRoot,
+    getStudioPort: () => boundPort,
+    extraFrameAncestors: extraOrigins
+  });
+
   const ctx: SkybridgeContext = {
     workspaceRoot,
     version,
     token,
+    previewBaseUrl: previewServer.baseUrl,
     hasCustomFactory,
     entitlementClient: options.entitlementClient,
     loopFactory,
@@ -151,6 +206,32 @@ export async function startSkybridgeServer(options: StartSkybridgeOptions = {}):
       for (const send of browserStreamClients) {
         try { send(payload); } catch { /* isolate client write errors */ }
       }
+    },
+    windowBound,
+    registerGuiClient: (clientId: string) => {
+      const id = clientId.trim() || `gui-${Date.now()}`;
+      activeGuiClients.add(id);
+      clearShutdownTimer();
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        activeGuiClients.delete(id);
+        if (activeGuiClients.size === 0) {
+          scheduleCloseIfEmpty(closeGraceMs, 'gui_window_closed');
+        }
+      };
+    },
+    markGuiClientClosing: (clientId: string) => {
+      const id = clientId.trim();
+      if (id) activeGuiClients.delete(id);
+      if (activeGuiClients.size === 0) {
+        scheduleCloseIfEmpty(closeGraceMs, 'gui_window_closed');
+      }
+    },
+    getGuiClientCount: () => activeGuiClients.size,
+    requestShutdown: (reason: string) => {
+      triggerAutoShutdown(reason || 'explicit_shutdown');
     }
   };
 
@@ -208,7 +289,7 @@ export async function startSkybridgeServer(options: StartSkybridgeOptions = {}):
         'Content-Security-Policy',
         `default-src 'self'; script-src 'self' 'nonce-${cspNonce}'; `
         + `style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; `
-        + `frame-src http: https: blob:; `
+        + `frame-src http: https: blob:; object-src 'self' blob:; `
         + `connect-src 'self'; frame-ancestors 'none'`
       );
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
@@ -270,30 +351,38 @@ export async function startSkybridgeServer(options: StartSkybridgeOptions = {}):
   server.headersTimeout = 60_000;
   server.keepAliveTimeout = 65_000;
 
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(requestedPort, '127.0.0.1', () => {
-      server.off('error', reject);
-      const addr = server.address() as AddressInfo | null;
-      boundPort = addr?.port ?? requestedPort;
-      resolve();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(requestedPort, '127.0.0.1', () => {
+        server.off('error', reject);
+        const addr = server.address() as AddressInfo | null;
+        boundPort = addr?.port ?? requestedPort;
+        resolve();
+      });
     });
-  });
+  } catch (err) {
+    await previewServer.close().catch(() => {});
+    throw err;
+  }
 
   const origin = `http://127.0.0.1:${boundPort}`;
   const url = `${origin}/#token=${token}`;
-  auditLog.log({ event: 'skybridge_started', port: boundPort, workspaceRoot });
+  auditLog.log({ event: 'skybridge_started', port: boundPort, workspaceRoot, windowBound });
 
-  return {
-    url,
-    origin,
-    port: boundPort,
-    token,
-    workspaceRoot,
-    close: async () => {
+  closeServerHandle = async () => {
+    if (closingPromise) return closingPromise;
+    closingPromise = (async () => {
+      clearShutdownTimer();
+      activeGuiClients.clear();
+      const providerCloseTasks: Array<Promise<unknown>> = [];
       for (const run of activeRuns.values()) {
         run.userStopped = true;
         run.loop.abort?.();
+        const maybeLlm = (run.loop as { llm?: { close?: () => unknown } }).llm;
+        if (maybeLlm && typeof maybeLlm.close === 'function') {
+          providerCloseTasks.push(Promise.resolve().then(() => maybeLlm.close?.()));
+        }
         for (const doneCb of [...run.doneSubscribers]) {
           try { doneCb(); } catch { /* ignore */ }
         }
@@ -301,6 +390,8 @@ export async function startSkybridgeServer(options: StartSkybridgeOptions = {}):
       activeRuns.clear();
       await Promise.race([
         Promise.allSettled([
+          ...providerCloseTasks,
+          Promise.resolve().then(() => previewServer.close()),
           Promise.resolve().then(() => closeCausyneBrowser()),
           Promise.resolve().then(() => closeAllMcpServers()),
           Promise.resolve().then(() => lspSessionManager.shutdownAll()),
@@ -314,6 +405,21 @@ export async function startSkybridgeServer(options: StartSkybridgeOptions = {}):
       ]);
       server.closeAllConnections?.();
       await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
+    })();
+    return closingPromise;
+  };
+
+  if (windowBound) {
+    scheduleCloseIfEmpty(startupGraceMs, 'gui_startup_timeout');
+  }
+
+  return {
+    url,
+    origin,
+    port: boundPort,
+    token,
+    workspaceRoot,
+    previewBaseUrl: previewServer.baseUrl,
+    close: closeServerHandle
   };
 }
