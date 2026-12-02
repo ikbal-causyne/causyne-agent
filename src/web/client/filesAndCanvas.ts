@@ -10,14 +10,17 @@ import {
   configureDocumentPreviewCallbacks,
   disposeDocumentTabState,
   downloadWorkspaceFile,
+  getActiveDocumentSnapshot,
   openDraftInDocumentTab,
   openWorkspaceDocument,
   recordDocVersion,
+  refreshOpenDocumentIfMatching,
   renderActiveDocument,
   saveActiveDocument,
   setActiveDocMode,
   syncDocVersionSelect,
-  toggleDocNavDrawer
+  toggleDocNavDrawer,
+  type DocViewMode
 } from './documentPreview.js';
 
 export interface FilesAndCanvasCallbacks {
@@ -59,8 +62,19 @@ export async function loadFiles(dir: string, query: string): Promise<void> {
   await refreshWorkspaceFileTree(dir, query);
 }
 
-export async function openFile(relPath: string, line?: number): Promise<void> {
-  await openWorkspaceDocument(relPath, line ? { line } : {});
+export async function openFile(relPath: string, line?: number, mode?: DocViewMode): Promise<void> {
+  await openWorkspaceDocument(relPath, {
+    ...(line ? { line } : {}),
+    ...(mode ? { mode } : {})
+  });
+}
+
+export function getActiveOpenDocument(): ReturnType<typeof getActiveDocumentSnapshot> {
+  return getActiveDocumentSnapshot();
+}
+
+export function refreshOpenDocument(relPath: string): void {
+  refreshOpenDocumentIfMatching(relPath);
 }
 
 export async function saveFile(): Promise<void> {

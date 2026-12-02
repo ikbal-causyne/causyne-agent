@@ -1,6 +1,13 @@
 import { announceAlert, dom } from './dom.js';
-import { apiUrl, authHeaders, state } from './state.js';
+import {
+  apiUrl,
+  authHeaders,
+  buildWorkspacePreviewUrl,
+  state,
+  toClientWorkspaceRelativePath
+} from './state.js';
 import { isHtmlOrSvgPath } from './validators.js';
+import { getActiveOpenDocument } from './filesAndCanvas.js';
 import {
   closeAllPopovers,
   closeStudioTab,
@@ -14,7 +21,9 @@ import type { BrowserAgentActivityState, LiveBrowserFramePayload } from './types
 const FRAME_HISTORY_KEY = 'causyne/web/frameLastUrl/v2';
 const MAX_FRAME_HISTORY = 100;
 const MAX_BROWSER_URL_LENGTH = 16384;
-const WEB_BROWSER_SANDBOX = 'allow-scripts allow-forms allow-same-origin allow-popups allow-popups-to-escape-sandbox';
+const WEB_BROWSER_SANDBOX = 'allow-scripts allow-forms allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-pointer-lock allow-modals allow-downloads';
+const WEB_BROWSER_ALLOW = 'autoplay; fullscreen; gamepad; clipboard-read; clipboard-write';
+const SVG_START_RE = /^(?:<\?xml[\s\S]*?\?>\s*)?(?:<!--[\s\S]*?-->\s*)*<svg\b/i;
 
 interface ParsedBrowserAddress {
   ok: true;
@@ -78,6 +87,8 @@ interface EmbedTabState {
   mode: 'empty' | 'url' | 'srcdoc';
   url: string;
   srcdoc: string;
+  workspacePath?: string | null;
+  staticSrcdoc?: boolean;
   entries: string[];
   index: number;
   revision: number;
@@ -97,6 +108,7 @@ let lastRequestedViewportH = 0;
 let lastRenderedLiveTabsSig = '';
 let browserSessionEpoch = 0;
 let activeActionAbort: AbortController | null = null;
+let pendingClosePromise: Promise<void> | null = null;
 let lastFailedUrl: string | null = null;
 let embedTabCounter = 0;
 const embedTabs: EmbedTabState[] = [];
@@ -303,20 +315,24 @@ function mountFreshIframe(tab: EmbedTabState): void {
   const tabId = tab.id;
 
   if (tab.mode === 'srcdoc') {
-    iframe.setAttribute('sandbox', 'allow-scripts');
+    iframe.setAttribute('sandbox', tab.staticSrcdoc ? '' : 'allow-scripts');
     iframe.srcdoc = tab.srcdoc;
     tab.loading = false;
   } else if (tab.mode === 'url' && tab.url) {
     if (tab.sandboxEnabled) {
       iframe.setAttribute('sandbox', WEB_BROWSER_SANDBOX);
     }
+    iframe.setAttribute('allow', WEB_BROWSER_ALLOW);
     iframe.addEventListener('load', () => {
       const cur = embedTabs.find((t) => t.id === tabId);
       if (!cur || cur.revision !== rev) return;
       cur.loadsForRevision += 1;
       cur.loading = false;
-      if (cur.loadsForRevision > 1) {
+      if (cur.loadsForRevision > 1 && !cur.workspacePath) {
         cur.originUnknown = true;
+      }
+      if (cur.workspacePath && activeEmbedTabId === tabId && state.browserEngine === 'frame') {
+        try { iframe.focus(); } catch { /* ignore */ }
       }
       if (activeEmbedTabId === tabId && state.browserEngine === 'frame') {
         syncEmbedView();
@@ -372,8 +388,11 @@ function syncEmbedView(remountIframe = false): void {
 
   if (document.activeElement !== dom.browserUrlInput) {
     dom.browserUrlInput.value = tab.mode === 'url'
-      ? tab.url
-      : (tab.mode === 'srcdoc' ? tab.title : (tab.pendingRestoreUrl || ''));
+      ? (tab.workspacePath ? tab.workspacePath : tab.url)
+      : (tab.mode === 'srcdoc' ? '' : (tab.pendingRestoreUrl || ''));
+    dom.browserUrlInput.placeholder = tab.mode === 'srcdoc'
+      ? `Preview: ${tab.title}`
+      : 'Search or enter URL (e.g. google.com, localhost:3000)';
   }
   dom.browserUrlInput.classList.toggle('is-unknown', tab.originUnknown);
   dom.browserOriginBadge?.classList.toggle('visible', tab.originUnknown);
@@ -386,7 +405,7 @@ function syncEmbedView(remountIframe = false): void {
   dom.browserReloadBtn.disabled = !hasContent && !showRestore;
 
   setBrowserLoading(tab.loading);
-  syncSandboxUi(tab);
+  syncSandboxUi(tab.mode === 'url' ? tab : null);
   syncExternalButton(tab.originUnknown ? null : (tab.url || tab.pendingRestoreUrl || null));
   showBrowserError(tab.error, { externalUrl: tab.url || undefined });
   setStudioTabDynamicTitle('browser', hasContent ? extractDisplayLabel(tab.title, tab.url) : null);
@@ -564,7 +583,7 @@ export function updateAgentBrowserBanner(activity?: BrowserAgentActivityState | 
   dom.browserAgentBanner.classList.toggle('visible', active && state.liveBrowserActive);
   dom.liveViewportSurface.classList.toggle('agent-active', active || state.controlOwner === 'agent');
   if (active) {
-    const detail = activity?.detail ? ` — ${activity.detail}` : '';
+    const detail = activity?.detail ? `: ${activity.detail}` : '';
     dom.browserAgentBannerText.textContent = `Causyne is browsing${detail}`;
   }
 }
@@ -628,11 +647,17 @@ export function applyLiveBrowserFrame(data: LiveBrowserFramePayload | null | und
             void closeLiveTabImmediate(tab.tabId, data.tabs!.length <= 1);
           }
         });
+        const isInternalUrl = !tab.url
+          || tab.url === 'about:blank'
+          || tab.url.startsWith('data:')
+          || tab.url.startsWith('chrome-error://')
+          || tab.url.includes('.causyne-preview.invalid');
+        const cleanTabUrl = isInternalUrl ? '' : (tab.url || '');
         const lbl = document.createElement('button');
         lbl.type = 'button';
         lbl.className = 'btab-label';
-        lbl.textContent = tab.title || tab.url || 'New tab';
-        lbl.title = tab.title || tab.url || 'New tab';
+        lbl.textContent = tab.title || cleanTabUrl || 'New tab';
+        lbl.title = tab.title || cleanTabUrl || 'New tab';
         lbl.addEventListener('click', () => { void runBrowserAction({ action: 'switchTab', tabId: tab.tabId }); });
         const cls = document.createElement('button');
         cls.type = 'button';
@@ -662,12 +687,20 @@ export function applyLiveBrowserFrame(data: LiveBrowserFramePayload | null | und
   dom.browserFwdBtn.disabled = !state.liveBrowserActive;
   dom.browserReloadBtn.disabled = !state.liveBrowserActive;
 
-  const liveUrl = activeTabUrl || data.url || '';
-  syncExternalButton(state.liveBrowserActive ? liveUrl : null);
+  const rawLiveUrl = activeTabUrl || data.url || '';
+  const isInternalLive = !rawLiveUrl
+    || rawLiveUrl === 'about:blank'
+    || rawLiveUrl.startsWith('data:')
+    || rawLiveUrl.startsWith('chrome-error://')
+    || rawLiveUrl.includes('.causyne-preview.invalid');
+  const liveUrl = isInternalLive ? '' : rawLiveUrl;
+  syncExternalButton(state.liveBrowserActive && liveUrl ? liveUrl : null);
 
   if (state.liveBrowserActive) {
     setStudioTabDynamicTitle('browser', extractDisplayLabel(activeTabTitle, liveUrl));
-    if (liveUrl && document.activeElement !== dom.browserUrlInput) dom.browserUrlInput.value = liveUrl;
+    if (document.activeElement !== dom.browserUrlInput) {
+      dom.browserUrlInput.value = liveUrl;
+    }
     dom.browserEmpty.style.display = 'none';
     dom.liveViewportSurface.hidden = false;
     if (data.imageBase64) {
@@ -679,7 +712,7 @@ export function applyLiveBrowserFrame(data: LiveBrowserFramePayload | null | und
     }
   } else {
     setStudioTabDynamicTitle('browser', null);
-    if (document.activeElement !== dom.browserUrlInput) dom.browserUrlInput.value = '';
+    if (document.activeElement !== dom.browserUrlInput && wasActive) dom.browserUrlInput.value = '';
     dom.liveBrowserImg.style.display = 'none';
     dom.liveViewportSurface.hidden = true;
     dom.browserAgentBanner.classList.remove('visible');
@@ -786,16 +819,29 @@ export async function runBrowserAction(payload: Record<string, unknown>): Promis
   const epoch = browserSessionEpoch;
   const action = String(payload.action || '');
   const isNavLike = action === 'start' || action === 'goto' || action === 'newTab' || action === 'reload' || action === 'back' || action === 'forward';
+  let navCtrl: AbortController | null = null;
   if (isNavLike) {
     showBrowserError(null);
     setBrowserLoading(true);
     if (activeActionAbort) {
       try { activeActionAbort.abort(); } catch { /* ignore */ }
     }
-    activeActionAbort = new AbortController();
+    navCtrl = new AbortController();
+    activeActionAbort = navCtrl;
   }
-  const signal = isNavLike ? activeActionAbort?.signal : undefined;
+  const signal = navCtrl?.signal;
   const requestedUrl = typeof payload.url === 'string' ? payload.url : undefined;
+
+  if (action !== 'close' && pendingClosePromise) {
+    await pendingClosePromise;
+    if (epoch !== browserSessionEpoch || signal?.aborted) {
+      if (isNavLike && epoch === browserSessionEpoch && (!navCtrl || activeActionAbort === navCtrl)) {
+        activeActionAbort = null;
+        setBrowserLoading(false);
+      }
+      return null;
+    }
+  }
 
   try {
     const res = await fetch(apiUrl('/api/browser/action'), {
@@ -805,7 +851,7 @@ export async function runBrowserAction(payload: Record<string, unknown>): Promis
       ...(signal ? { signal } : {})
     }).catch(() => null);
 
-    if (epoch !== browserSessionEpoch) return null;
+    if (epoch !== browserSessionEpoch || signal?.aborted) return null;
     if (!res) {
       const parsed = requestedUrl ? parseBrowserAddress(requestedUrl) : null;
       showBrowserError('Live browser request failed. Check runtime availability or switch to Embed mode.', {
@@ -815,7 +861,7 @@ export async function runBrowserAction(payload: Record<string, unknown>): Promis
       return null;
     }
     const data = await res.json().catch(() => ({ error: `HTTP ${res.status}` })) as LiveBrowserFramePayload;
-    if (epoch !== browserSessionEpoch) return null;
+    if (epoch !== browserSessionEpoch || signal?.aborted) return null;
     if (!res.ok) {
       const parsed = requestedUrl ? parseBrowserAddress(requestedUrl) : null;
       showBrowserError(data.error || `Browser action failed (HTTP ${res.status}).`, {
@@ -828,7 +874,8 @@ export async function runBrowserAction(payload: Record<string, unknown>): Promis
     applyLiveBrowserFrame(data, epoch);
     return data;
   } finally {
-    if (isNavLike && epoch === browserSessionEpoch) {
+    if (isNavLike && epoch === browserSessionEpoch && (!navCtrl || activeActionAbort === navCtrl)) {
+      activeActionAbort = null;
       setBrowserLoading(false);
     }
   }
@@ -894,13 +941,18 @@ export async function closeBrowserWorkspace(): Promise<void> {
     dom.browserReloadBtn.disabled = true;
   }
 
-  // Fire backend teardown without blocking UI reset
+  // Fire backend teardown without blocking UI reset, while serializing any subsequent start/goto behind it
   if (wasLiveActive || state.browserEngine === 'agent') {
-    void fetch(apiUrl('/api/browser/action'), {
+    const closeTask = fetch(apiUrl('/api/browser/action'), {
       method: 'POST',
       headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ action: 'close' })
-    }).catch(() => null);
+    })
+      .catch(() => null)
+      .then(() => {
+        if (pendingClosePromise === closeTask) pendingClosePromise = null;
+      });
+    pendingClosePromise = closeTask;
   }
 }
 
@@ -939,9 +991,15 @@ export function setBrowserEngine(engine: 'agent' | 'frame'): void {
       lastRenderedLiveTabsSig = '';
       dom.browserTabsEl.textContent = '';
       dom.browserTabsEl.appendChild(dom.browserNewTabBtn);
+      if (!state.liveBrowserActive && document.activeElement !== dom.browserUrlInput) {
+        dom.browserUrlInput.value = '';
+      }
     }
     dom.liveViewportSurface.hidden = !state.liveBrowserActive;
     dom.browserEmpty.style.display = state.liveBrowserActive ? 'none' : 'flex';
+    if (state.liveBrowserActive && dom.liveBrowserImg.src) {
+      dom.liveBrowserImg.style.display = 'block';
+    }
     if (changed || !state.liveStreamConnected) {
       void refreshLiveBrowserState(false);
       startLiveBrowserStream();
@@ -974,24 +1032,154 @@ export function openBrowserUrl(rawUrl: string): void {
   });
 }
 
-export function openBrowserArtifact(title: string, htmlOrSvg: string): void {
+export function openWorkspaceHtmlPreview(rawRelPath: string): void {
+  const rel = toClientWorkspaceRelativePath(rawRelPath);
+  if (!rel) return;
+  const previewUrl = buildWorkspacePreviewUrl(rel, true);
+  if (!previewUrl) {
+    // Fallback to packed HTML if preview server is unavailable.
+    void fetch(apiUrl(`/api/file/pack-html?path=${encodeURIComponent(rel)}`), { headers: authHeaders() })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { html?: string } | null) => {
+        if (data?.html) openBrowserArtifact(rel, data.html);
+      })
+      .catch(() => {});
+    return;
+  }
+  let tab = embedTabs.find((t) => t.workspacePath === rel) ?? null;
+  if (!tab) {
+    const active = ensureActiveEmbedTab();
+    if (active.mode === 'empty' && !active.pendingRestoreUrl) {
+      tab = active;
+    } else {
+      tab = createEmptyEmbedTab(false);
+      embedTabs.push(tab);
+    }
+  }
+  activeEmbedTabId = tab.id;
+  const fileName = rel.split('/').pop() || rel;
+  tab.mode = 'url';
+  tab.url = previewUrl;
+  tab.srcdoc = '';
+  tab.workspacePath = rel;
+  tab.staticSrcdoc = false;
+  tab.title = fileName;
+  tab.entries = [previewUrl];
+  tab.index = 0;
+  tab.originUnknown = false;
+  tab.sandboxEnabled = true;
+  tab.pendingRestoreUrl = null;
+  tab.pendingRestoreTitle = null;
+  tab.error = null;
+  tab.loading = true;
+  tab.loadsForRevision = 0;
+  tab.revision += 1;
   openStudio('browser');
-  setBrowserEngine('frame');
-  const tab = ensureActiveEmbedTab();
+  if (state.browserEngine !== 'frame') {
+    setBrowserEngine('frame');
+  } else {
+    syncEmbedView(true);
+  }
+}
+
+export function refreshWorkspaceBrowserPreview(rawRelPath: string): void {
+  const rel = toClientWorkspaceRelativePath(rawRelPath);
+  if (!rel) return;
+  const tab = embedTabs.find((t) => t.workspacePath === rel);
+  if (!tab) return;
+  const nextUrl = buildWorkspacePreviewUrl(rel, true);
+  if (!nextUrl) return;
+  tab.url = nextUrl;
+  tab.entries = [nextUrl];
+  tab.index = 0;
+  tab.loadsForRevision = 0;
+  tab.originUnknown = false;
+  tab.error = null;
+  tab.loading = true;
+  tab.revision += 1;
+  if (activeEmbedTabId === tab.id && state.browserEngine === 'frame' && isStudioTabVisible('browser')) {
+    syncEmbedView(true);
+  }
+}
+
+export function openBrowserArtifact(title: string, htmlOrSvg: string): void {
+  const cleanLabel = (toClientWorkspaceRelativePath(title) || String(title || 'preview.html')).split('/').pop() || 'preview.html';
   const trimmed = String(htmlOrSvg || '').trim();
-  const wrapped = trimmed.startsWith('<svg')
-    ? `<!DOCTYPE html><html><body style="margin:0;display:grid;place-items:center;min-height:100vh;background:#141714">${trimmed}</body></html>`
+  const isSvg = SVG_START_RE.test(trimmed);
+  const isLight = document.documentElement.getAttribute('data-theme') === 'light';
+  const bg = isLight ? '#f4f6f2' : '#141714';
+  const wrapped = isSvg
+    ? `<!DOCTYPE html><html><body style="margin:0;display:grid;place-items:center;min-height:100vh;background:${bg}">${trimmed}</body></html>`
     : trimmed;
+  let tab = ensureActiveEmbedTab();
+  if (tab.mode === 'url' && tab.url && !tab.workspacePath) {
+    tab = createEmptyEmbedTab(false);
+    embedTabs.push(tab);
+    activeEmbedTabId = tab.id;
+  }
   tab.mode = 'srcdoc';
   tab.url = '';
   tab.srcdoc = wrapped;
-  tab.title = title || 'preview.html';
+  tab.workspacePath = null;
+  tab.staticSrcdoc = isSvg;
+  tab.title = cleanLabel;
+  tab.entries = [];
+  tab.index = -1;
   tab.originUnknown = false;
   tab.pendingRestoreUrl = null;
   tab.pendingRestoreTitle = null;
   tab.error = null;
   tab.revision += 1;
-  syncEmbedView(true);
+  openStudio('browser');
+  if (state.browserEngine !== 'frame') {
+    setBrowserEngine('frame');
+  } else {
+    syncEmbedView(true);
+  }
+}
+
+export function restoreSessionBrowserState(saved: {
+  browserEngine?: 'agent' | 'frame';
+  browserMode?: 'empty' | 'url' | 'srcdoc';
+  browserUrl?: string;
+  browserSrcdoc?: string;
+} | null): void {
+  if (saved && saved.browserEngine === 'frame') {
+    const tab = ensureActiveEmbedTab();
+    if (saved.browserMode === 'url' && saved.browserUrl) {
+      const parsed = parseBrowserAddress(saved.browserUrl);
+      if (parsed.ok) {
+        tab.mode = 'url';
+        tab.url = parsed.url;
+        tab.srcdoc = '';
+        tab.workspacePath = null;
+        tab.title = parsed.title;
+        tab.entries = [parsed.url];
+        tab.index = 0;
+        tab.revision += 1;
+      }
+    } else if (saved.browserMode === 'srcdoc' && saved.browserSrcdoc) {
+      tab.mode = 'srcdoc';
+      tab.url = '';
+      tab.srcdoc = saved.browserSrcdoc;
+      tab.workspacePath = null;
+      tab.entries = [];
+      tab.index = -1;
+      tab.revision += 1;
+    } else {
+      tab.mode = 'empty';
+      tab.url = '';
+      tab.srcdoc = '';
+      tab.workspacePath = null;
+    }
+    setBrowserEngine('frame');
+    return;
+  }
+  state.browserMode = 'empty';
+  state.browserUrl = '';
+  state.browserSrcdoc = '';
+  if (dom.browserFrameHost) dom.browserFrameHost.textContent = '';
+  if (state.browserEngine === 'frame') setBrowserEngine('agent');
 }
 
 export function mapContainedViewportCoords(
@@ -1086,7 +1274,7 @@ async function scanLocalChromeTabs(): Promise<void> {
     { headers: authHeaders() }
   ).catch(() => null);
   if (!res || !res.ok) {
-    dom.cdpSyncStatus.textContent = `No Chrome debugging port found on ${port}. Start Chrome with --remote-debugging-port=${port}`;
+    dom.cdpSyncStatus.textContent = `No Chrome debugging port found on ${port}. Enable chrome://inspect/#remote-debugging or launch Chrome with --remote-debugging-port=${port}.`;
     return;
   }
   const data = await res.json() as { port: number; tabs?: Array<{ id: string; title?: string; url?: string }> };
@@ -1155,10 +1343,10 @@ export function bindBrowserPanelEvents(): void {
     }
   });
 
-  // Always-working close button: closes active page/session, or closes Browser tab if already empty
+  // Always-working close button: closes active page/session (or cancels in-flight launch), or closes Browser tab if already empty
   dom.browserCloseBtn?.addEventListener('click', () => {
     const isActiveNow = state.browserEngine === 'agent'
-      ? state.liveBrowserActive
+      ? (state.liveBrowserActive || Boolean(activeActionAbort))
       : (ensureActiveEmbedTab().mode !== 'empty' || Boolean(ensureActiveEmbedTab().pendingRestoreUrl));
     if (isActiveNow) {
       void closeBrowserWorkspace();
@@ -1209,15 +1397,20 @@ export function bindBrowserPanelEvents(): void {
   });
 
   dom.browserStartBtn.addEventListener('click', () => {
+    const typed = (dom.browserUrlInput.value || '').trim();
     setBrowserEngine('agent');
-    void runBrowserAction({ action: 'start', ...stageSizePayload() }).then((res) => {
+    void runBrowserAction({
+      action: 'start',
+      ...(typed ? { url: typed } : {}),
+      ...stageSizePayload()
+    }).then((res) => {
       if (res && res.active) {
         startLiveBrowserStream();
         dom.liveViewportSurface.focus();
       }
     });
   });
-  dom.browserStartNativeBtn.addEventListener('click', () => {
+  dom.browserStartNativeBtn?.addEventListener('click', () => {
     setBrowserEngine('agent');
     void runBrowserAction({ action: 'setMode', visible: true, ensureStarted: true }).then((res) => {
       if (res && res.active) startLiveBrowserStream();
@@ -1312,11 +1505,19 @@ export function bindBrowserPanelEvents(): void {
       return;
     }
     if (state.browserEngine === 'frame') {
+      const active = ensureActiveEmbedTab();
+      if (active.workspacePath && val === active.workspacePath) {
+        openWorkspaceHtmlPreview(active.workspacePath);
+        return;
+      }
       navigateActiveEmbedTab(val);
       return;
     }
     void runBrowserAction({ action: 'goto', url: val, ...stageSizePayload() }).then((res) => {
-      if (res && res.active) startLiveBrowserStream();
+      if (res && res.active) {
+        startLiveBrowserStream();
+        dom.liveViewportSurface.focus();
+      }
     });
   };
   dom.browserUrlInput.addEventListener('keydown', (e) => {
@@ -1334,7 +1535,16 @@ export function bindBrowserPanelEvents(): void {
       navigateActiveEmbedTab(tab.pendingRestoreUrl);
       return;
     }
-    if (tab.mode === 'url' && tab.url) {
+    if (tab.mode === 'url' && tab.workspacePath) {
+      const freshUrl = buildWorkspacePreviewUrl(tab.workspacePath, true);
+      if (freshUrl) tab.url = freshUrl;
+      tab.revision += 1;
+      tab.loadsForRevision = 0;
+      tab.originUnknown = false;
+      tab.error = null;
+      tab.loading = true;
+      syncEmbedView(true);
+    } else if (tab.mode === 'url' && tab.url) {
       tab.revision += 1;
       tab.loadsForRevision = 0;
       tab.originUnknown = false;
@@ -1453,40 +1663,64 @@ export function bindBrowserPanelEvents(): void {
   const keyMap: Record<string, string> = {
     Enter: 'Enter', Backspace: 'Backspace', Delete: 'Delete', Tab: 'Tab', Escape: 'Escape',
     ArrowUp: 'ArrowUp', ArrowDown: 'ArrowDown', ArrowLeft: 'ArrowLeft', ArrowRight: 'ArrowRight',
-    Home: 'Home', End: 'End', PageUp: 'PageUp', PageDown: 'PageDown', ' ': 'Space'
+    Home: 'Home', End: 'End', PageUp: 'PageUp', PageDown: 'PageDown', Insert: 'Insert',
+    Pause: 'Pause', ' ': 'Space',
+    Shift: 'Shift', Control: 'Control', Meta: 'Meta', Alt: 'Alt',
+    F1: 'F1', F2: 'F2', F3: 'F3', F4: 'F4', F5: 'F5', F6: 'F6',
+    F7: 'F7', F8: 'F8', F9: 'F9', F10: 'F10', F11: 'F11', F12: 'F12'
+  };
+  const heldLiveKeys = new Set<string>();
+  const resolveGameKey = (e: KeyboardEvent): string | null => {
+    if (keyMap[e.key]) return keyMap[e.key]!;
+    if (e.key.length === 1) return e.key;
+    if (/^Key[A-Z]$/.test(e.code)) return e.code.slice(3).toLowerCase();
+    if (/^Digit[0-9]$/.test(e.code)) return e.code.slice(5);
+    return null;
   };
   dom.liveViewportSurface.addEventListener('keydown', (e) => {
     if (!state.liveBrowserActive || state.browserEngine !== 'agent') return;
     if (e.isComposing || e.keyCode === 229) return;
     const mod = e.metaKey || e.ctrlKey;
     if (mod && e.key.toLowerCase() === 'v') return;
-    if (e.key === 'Shift' || e.key === 'Control' || e.key === 'Meta' || e.key === 'Alt') return;
     e.preventDefault();
     e.stopPropagation();
 
-    const mappedSpecial = keyMap[e.key];
-    if (mappedSpecial) {
+    const mapped = resolveGameKey(e);
+    if (!mapped) return;
+    if ((mod || e.altKey) && mapped !== 'Control' && mapped !== 'Meta' && mapped !== 'Alt' && mapped !== 'Shift') {
       const mods: string[] = [];
       if (e.ctrlKey) mods.push('Control');
       if (e.metaKey) mods.push('Meta');
       if (e.altKey) mods.push('Alt');
       if (e.shiftKey) mods.push('Shift');
-      const chord = mods.length > 0 ? `${mods.join('+')}+${mappedSpecial}` : mappedSpecial;
-      void sendLiveInput({ kind: 'key', key: chord });
+      void sendLiveInput({ kind: 'key', key: `${mods.join('+')}+${mapped.length === 1 ? mapped.toLowerCase() : mapped}` });
       return;
     }
-    if (e.key.length === 1) {
-      if (mod || e.altKey) {
-        const mods: string[] = [];
-        if (e.ctrlKey) mods.push('Control');
-        if (e.metaKey) mods.push('Meta');
-        if (e.altKey) mods.push('Alt');
-        if (e.shiftKey) mods.push('Shift');
-        void sendLiveInput({ kind: 'key', key: `${mods.join('+')}+${e.key.toLowerCase()}` });
-      } else {
-        // Dispatch through keyboard.press so real keydown/keypress/keyup fire (Spacebar, shortcuts, editors, games)
-        void sendLiveInput({ kind: 'key', key: e.key });
+    if (e.repeat && heldLiveKeys.has(mapped)) {
+      // Allow repeat pulses for navigation/editing keys without flooding held-key state
+      if (mapped.startsWith('Arrow') || mapped === 'Backspace' || mapped === 'Delete') {
+        void sendLiveInput({ kind: 'keydown', key: mapped });
       }
+      return;
+    }
+    heldLiveKeys.add(mapped);
+    void sendLiveInput({ kind: 'keydown', key: mapped });
+  });
+  dom.liveViewportSurface.addEventListener('keyup', (e) => {
+    if (!state.liveBrowserActive || state.browserEngine !== 'agent') return;
+    const mapped = resolveGameKey(e);
+    if (!mapped || !heldLiveKeys.has(mapped)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    heldLiveKeys.delete(mapped);
+    void sendLiveInput({ kind: 'keyup', key: mapped });
+  });
+  dom.liveViewportSurface.addEventListener('blur', () => {
+    if (heldLiveKeys.size === 0) return;
+    const keys = [...heldLiveKeys];
+    heldLiveKeys.clear();
+    for (const k of keys) {
+      void sendLiveInput({ kind: 'keyup', key: k });
     }
   });
   dom.liveViewportSurface.addEventListener('compositionend', (e) => {
@@ -1513,9 +1747,15 @@ export function bindBrowserPanelEvents(): void {
   });
   dom.browserDemoBtn.addEventListener('click', () => {
     closeAllPopovers();
-    const content = (dom.fileContentInput.value || '').trim();
-    if (content && (content.startsWith('<') || isHtmlOrSvgPath(dom.filePathInput.value))) {
-      openBrowserArtifact(dom.filePathInput.value || 'preview.html', content);
+    const activeDoc = getActiveOpenDocument();
+    if (activeDoc && !activeDoc.isDraftOnly && /\.html?$/i.test(activeDoc.path)) {
+      openWorkspaceHtmlPreview(activeDoc.path);
+      return;
+    }
+    const content = (activeDoc?.content || dom.fileContentInput.value || '').trim();
+    const pathLabel = activeDoc?.path || dom.filePathInput.value || 'preview.html';
+    if (content && (content.startsWith('<') || isHtmlOrSvgPath(pathLabel))) {
+      openBrowserArtifact(pathLabel, content);
     } else {
       openBrowserArtifact(
         'preview.html',

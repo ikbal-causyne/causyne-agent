@@ -1,5 +1,12 @@
 import { announceStatus, copyText, dom } from './dom.js';
-import { apiUrl, authHeaders, state, updateComposerMetrics } from './state.js';
+import {
+  apiUrl,
+  authHeaders,
+  buildWorkspacePreviewUrl,
+  state,
+  toClientWorkspaceRelativePath,
+  updateComposerMetrics
+} from './state.js';
 import { isHtmlOrSvgPath } from './validators.js';
 import { renderMarkdownInto } from './markdown.js';
 import {
@@ -39,6 +46,7 @@ interface OpenDocRecord {
   naturalHeight: number;
   scrollTop: number;
   loading: boolean;
+  loaded: boolean;
   error: string | null;
   errorCode: string | null;
   pendingLine: number | null;
@@ -67,6 +75,18 @@ let currentDocPath: string | null = null;
 let navDrawerOpen = false;
 let navDrawerWidth = 248;
 let loadSeq = 0;
+let htmlPreviewSeq = 0;
+let suppressNextActivateLoad: string | null = null;
+
+function teardownCanvasHtmlFrame(): void {
+  dom.canvasHtmlFrame.style.display = 'none';
+  if (dom.canvasHtmlFrame.hasAttribute('srcdoc')) {
+    dom.canvasHtmlFrame.removeAttribute('srcdoc');
+  }
+  if (dom.canvasHtmlFrame.getAttribute('src') && dom.canvasHtmlFrame.getAttribute('src') !== 'about:blank') {
+    dom.canvasHtmlFrame.src = 'about:blank';
+  }
+}
 
 function detectDocKind(relPath: string): DocKind {
   if (isPdfPreviewPath(relPath)) return 'pdf';
@@ -102,15 +122,38 @@ function revokeDocBlob(rec: OpenDocRecord): void {
 }
 
 export function disposeDocumentTabState(relPath: string): void {
-  const rec = openDocs.get(relPath);
+  const key = toClientWorkspaceRelativePath(relPath) || relPath;
+  const rec = openDocs.get(key) ?? openDocs.get(relPath);
   if (!rec) return;
   revokeDocBlob(rec);
-  openDocs.delete(relPath);
-  if (currentDocPath === relPath) currentDocPath = null;
+  openDocs.delete(rec.path);
+  if (currentDocPath === rec.path) {
+    currentDocPath = null;
+    teardownCanvasHtmlFrame();
+  }
 }
 
 export function getActiveDocumentPath(): string | null {
   return currentDocPath;
+}
+
+export function getActiveDocumentSnapshot(): { path: string; content: string; kind: DocKind; isDraftOnly: boolean } | null {
+  const rec = currentDocPath ? openDocs.get(currentDocPath) : null;
+  if (!rec) return null;
+  return {
+    path: rec.path,
+    content: rec.mode === 'edit' ? (dom.fileContentInput.value || rec.content) : rec.content,
+    kind: rec.kind,
+    isDraftOnly: rec.isDraftOnly
+  };
+}
+
+export function refreshOpenDocumentIfMatching(rawRelPath: string): void {
+  const cleaned = toClientWorkspaceRelativePath(rawRelPath);
+  if (!cleaned) return;
+  const rec = openDocs.get(cleaned);
+  if (!rec || rec.isDraftOnly || rec.dirty) return;
+  void loadDocumentFromDisk(cleaned, { forceReload: true });
 }
 
 // RFC-4180 quote-safe delimited parser (CSV / TSV)
@@ -289,13 +332,17 @@ function applyImageZoom(rec: OpenDocRecord): void {
   }
 }
 
-function hideAllDocViews(): void {
+function hideAllDocViews(preserveHtmlFrame = false): void {
   if (dom.docLoadingView) dom.docLoadingView.hidden = true;
   if (dom.docErrorView) dom.docErrorView.hidden = true;
   if (dom.docCodeView) dom.docCodeView.hidden = true;
   dom.fileContentInput.style.display = 'none';
   dom.canvasPreviewEl.style.display = 'none';
-  dom.canvasHtmlFrame.style.display = 'none';
+  if (!preserveHtmlFrame) {
+    teardownCanvasHtmlFrame();
+  } else {
+    dom.canvasHtmlFrame.style.display = 'none';
+  }
   if (dom.docImageStage) dom.docImageStage.hidden = true;
   if (dom.docPdfFrame) dom.docPdfFrame.hidden = true;
   if (dom.docTableView) dom.docTableView.hidden = true;
@@ -351,26 +398,52 @@ function syncHeaderControls(rec: OpenDocRecord | null): void {
   state.canvasDirty = Boolean(rec?.dirty);
 }
 
+const HTML_PREVIEW_SANDBOX = 'allow-scripts allow-same-origin allow-forms allow-pointer-lock allow-modals allow-downloads';
+const HTML_PREVIEW_ALLOW = 'autoplay; fullscreen; gamepad; clipboard-read; clipboard-write';
+const SVG_START_RE = /^(?:<\?xml[\s\S]*?\?>\s*)?(?:<!--[\s\S]*?-->\s*)*<svg\b/i;
+
 function renderHtmlPreviewIntoFrame(rec: OpenDocRecord): void {
+  const seq = ++htmlPreviewSeq;
   dom.canvasHtmlFrame.style.display = 'block';
   const trimmed = rec.content.trim();
-  if (trimmed.startsWith('<svg')) {
+  if (SVG_START_RE.test(trimmed)) {
+    const isLight = document.documentElement.getAttribute('data-theme') === 'light';
+    const bg = isLight ? '#f4f6f2' : '#141714';
+    dom.canvasHtmlFrame.removeAttribute('src');
     dom.canvasHtmlFrame.setAttribute('sandbox', '');
-    dom.canvasHtmlFrame.srcdoc = `<!DOCTYPE html><html><body style="margin:0;display:grid;place-items:center;min-height:100vh;background:#141714">${rec.content}</body></html>`;
+    dom.canvasHtmlFrame.srcdoc = `<!DOCTYPE html><html><body style="margin:0;display:grid;place-items:center;min-height:100vh;background:${bg}">${rec.content}</body></html>`;
     return;
   }
   if (!rec.htmlInteractive) {
+    dom.canvasHtmlFrame.removeAttribute('src');
     dom.canvasHtmlFrame.setAttribute('sandbox', '');
     dom.canvasHtmlFrame.srcdoc = rec.content;
     return;
   }
-  dom.canvasHtmlFrame.setAttribute('sandbox', 'allow-scripts');
+  // Prefer the origin-isolated loopback HTTP workspace preview server for saved workspace HTML files.
+  // That avoids parent nonce CSP blocking inline scripts, allows localStorage + relative JS/CSS/assets,
+  // and keeps Studio's origin, DOM, and Bearer token completely unreachable.
   if (!rec.dirty && !rec.isDraftOnly && rec.path && /\.html?$/i.test(rec.path)) {
-    dom.canvasHtmlFrame.srcdoc = rec.content;
+    const previewUrl = buildWorkspacePreviewUrl(rec.path, true);
+    if (previewUrl) {
+      dom.canvasHtmlFrame.removeAttribute('srcdoc');
+      dom.canvasHtmlFrame.setAttribute('sandbox', HTML_PREVIEW_SANDBOX);
+      dom.canvasHtmlFrame.setAttribute('allow', HTML_PREVIEW_ALLOW);
+      dom.canvasHtmlFrame.onload = () => {
+        if (seq !== htmlPreviewSeq) return;
+        try { dom.canvasHtmlFrame.focus(); } catch { /* ignore */ }
+      };
+      dom.canvasHtmlFrame.src = previewUrl;
+      dom.fileStatusEl.textContent = `${rec.path} · Live local preview`;
+      return;
+    }
     const expectedPath = rec.path;
+    dom.canvasHtmlFrame.removeAttribute('src');
+    dom.canvasHtmlFrame.setAttribute('sandbox', 'allow-scripts');
     void fetch(apiUrl(`/api/file/pack-html?path=${encodeURIComponent(rec.path)}`), { headers: authHeaders() })
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { html?: string; packedAssets?: number } | null) => {
+        if (seq !== htmlPreviewSeq) return;
         if (
           data
           && typeof data.html === 'string'
@@ -384,9 +457,15 @@ function renderHtmlPreviewIntoFrame(rec: OpenDocRecord): void {
           }
         }
       })
-      .catch(() => { /* keep direct srcdoc */ });
+      .catch(() => {
+        if (seq === htmlPreviewSeq && currentDocPath === expectedPath) {
+          dom.canvasHtmlFrame.srcdoc = rec.content;
+        }
+      });
     return;
   }
+  dom.canvasHtmlFrame.removeAttribute('src');
+  dom.canvasHtmlFrame.setAttribute('sandbox', 'allow-scripts');
   dom.canvasHtmlFrame.srcdoc = rec.content;
 }
 
@@ -525,17 +604,25 @@ export function renderActiveDocument(): void {
 }
 
 export async function loadDocumentFromDisk(
-  relPath: string,
-  options: { forceReload?: boolean; line?: number; editMode?: boolean } = {}
+  rawRelPath: string,
+  options: { forceReload?: boolean; line?: number; editMode?: boolean; mode?: DocViewMode } = {}
 ): Promise<void> {
+  const relPath = toClientWorkspaceRelativePath(rawRelPath) || String(rawRelPath || '').trim().replace(/\\/g, '/').replace(/^\.\//, '');
+  if (!relPath) return;
   const seq = ++loadSeq;
   let rec = openDocs.get(relPath);
   const detectedKind = detectDocKind(relPath);
+  const requestedMode: DocViewMode | null = options.mode
+    ? options.mode
+    : (options.editMode ? 'edit' : (options.line ? 'code' : null));
   if (!rec) {
+    const initMode: DocViewMode = requestedMode && (requestedMode !== 'preview' || supportsPreviewMode(detectedKind)) && (requestedMode === 'preview' || supportsCodeAndEdit(detectedKind))
+      ? requestedMode
+      : defaultModeForKind(detectedKind);
     rec = {
       path: relPath,
       kind: detectedKind,
-      mode: options.editMode ? 'edit' : (options.line ? 'code' : defaultModeForKind(detectedKind)),
+      mode: initMode,
       wrap: true,
       htmlInteractive: true,
       content: '',
@@ -550,6 +637,7 @@ export async function loadDocumentFromDisk(
       naturalHeight: 0,
       scrollTop: 0,
       loading: true,
+      loaded: false,
       error: null,
       errorCode: null,
       pendingLine: options.line ?? null,
@@ -562,10 +650,11 @@ export async function loadDocumentFromDisk(
       rec.pendingLine = options.line;
       if (supportsCodeAndEdit(rec.kind)) rec.mode = 'code';
     }
-    if (options.editMode && supportsCodeAndEdit(rec.kind)) {
-      rec.mode = 'edit';
+    if (requestedMode) {
+      if (requestedMode === 'preview' && supportsPreviewMode(rec.kind)) rec.mode = 'preview';
+      else if ((requestedMode === 'code' || requestedMode === 'edit') && supportsCodeAndEdit(rec.kind)) rec.mode = requestedMode;
     }
-    if (!options.forceReload && !rec.loading && !rec.error && (rec.content || rec.blobUrl || rec.kind === 'binary')) {
+    if (!options.forceReload && !rec.loading && !rec.error && rec.loaded) {
       currentDocPath = relPath;
       renderActiveDocument();
       void checkDocumentExternalChange(relPath);
@@ -580,105 +669,99 @@ export async function loadDocumentFromDisk(
   rec.externalChanged = false;
   renderActiveDocument();
 
-  // Known unpreviewable binary: stat only, never fetch UTF-8 text
-  if (rec.kind === 'binary') {
-    const statRes = await fetch(apiUrl(`/api/file/stat?path=${encodeURIComponent(relPath)}`), { headers: authHeaders() }).catch(() => null);
-    if (seq !== loadSeq) return;
-    if (statRes && statRes.ok) {
-      const st = await statRes.json() as { exists?: boolean; size?: number; version?: string; mimeType?: string };
-      if (st.exists === false) {
-        rec.error = 'File does not exist on disk.';
-      } else {
-        rec.size = st.size ?? 0;
-        rec.version = st.version ?? '';
-        rec.mimeType = st.mimeType ?? 'application/octet-stream';
+  try {
+    // Known unpreviewable binary: stat only, never fetch UTF-8 text
+    if (rec.kind === 'binary') {
+      const statRes = await fetch(apiUrl(`/api/file/stat?path=${encodeURIComponent(relPath)}`), { headers: authHeaders() }).catch(() => null);
+      if (seq !== loadSeq) return;
+      if (statRes && statRes.ok) {
+        const st = await statRes.json() as { exists?: boolean; size?: number; version?: string; mimeType?: string };
+        if (st.exists === false) {
+          rec.error = 'File does not exist on disk.';
+        } else {
+          rec.size = st.size ?? 0;
+          rec.version = st.version ?? '';
+          rec.mimeType = st.mimeType ?? 'application/octet-stream';
+          rec.loaded = true;
+        }
       }
+      return;
     }
-    rec.loading = false;
-    if (currentDocPath === relPath) renderActiveDocument();
-    return;
-  }
 
-  // Raw binary preview (Image, PDF)
-  if (rec.kind === 'image' || rec.kind === 'pdf') {
-    const res = await fetch(apiUrl(`/api/file/raw?path=${encodeURIComponent(relPath)}`), { headers: authHeaders() }).catch(() => null);
+    // Raw binary preview (Image, PDF)
+    if (rec.kind === 'image' || rec.kind === 'pdf') {
+      const res = await fetch(apiUrl(`/api/file/raw?path=${encodeURIComponent(relPath)}`), { headers: authHeaders() }).catch(() => null);
+      if (seq !== loadSeq) return;
+      if (!res) {
+        rec.error = 'Network error loading file.';
+        return;
+      }
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({ error: `HTTP ${res.status}` })) as { error?: string };
+        rec.error = errData.error || `Failed to load file (HTTP ${res.status}).`;
+        rec.errorCode = res.status === 413 ? 'too-large' : null;
+        return;
+      }
+      const blob = await res.blob();
+      if (seq !== loadSeq) return;
+      revokeDocBlob(rec);
+      rec.blobUrl = URL.createObjectURL(blob);
+      rec.size = Number(res.headers.get('X-File-Size') || blob.size);
+      rec.version = res.headers.get('X-File-Version') || '';
+      rec.mimeType = res.headers.get('Content-Type') || blob.type;
+      rec.loaded = true;
+      return;
+    }
+
+    // Text / Code / Markdown / HTML / SVG / CSV
+    const res = await fetch(apiUrl(`/api/file?path=${encodeURIComponent(relPath)}`), { headers: authHeaders() }).catch(() => null);
     if (seq !== loadSeq) return;
     if (!res) {
-      rec.loading = false;
-      rec.error = 'Network error loading file.';
-      if (currentDocPath === relPath) renderActiveDocument();
+      rec.error = 'Network error reading file.';
       return;
     }
-    if (!res.ok) {
-      const errData = await res.json().catch(() => ({ error: `HTTP ${res.status}` })) as { error?: string };
-      rec.loading = false;
-      rec.error = errData.error || `Failed to load file (HTTP ${res.status}).`;
-      rec.errorCode = res.status === 413 ? 'too-large' : null;
-      if (currentDocPath === relPath) renderActiveDocument();
-      return;
-    }
-    const blob = await res.blob();
+    const data = await res.json().catch(() => ({ error: `HTTP ${res.status}` })) as {
+      path?: string;
+      content?: string;
+      size?: number;
+      version?: string;
+      mimeType?: string;
+      code?: string;
+      error?: string;
+    };
     if (seq !== loadSeq) return;
-    revokeDocBlob(rec);
-    rec.blobUrl = URL.createObjectURL(blob);
-    rec.size = Number(res.headers.get('X-File-Size') || blob.size);
-    rec.version = res.headers.get('X-File-Version') || '';
-    rec.mimeType = res.headers.get('Content-Type') || blob.type;
-    rec.loading = false;
-    if (currentDocPath === relPath) renderActiveDocument();
-    return;
-  }
-
-  // Text / Code / Markdown / HTML / SVG / CSV
-  const res = await fetch(apiUrl(`/api/file?path=${encodeURIComponent(relPath)}`), { headers: authHeaders() }).catch(() => null);
-  if (seq !== loadSeq) return;
-  if (!res) {
-    rec.loading = false;
-    rec.error = 'Network error reading file.';
-    if (currentDocPath === relPath) renderActiveDocument();
-    return;
-  }
-  const data = await res.json().catch(() => ({ error: `HTTP ${res.status}` })) as {
-    path?: string;
-    content?: string;
-    size?: number;
-    version?: string;
-    mimeType?: string;
-    code?: string;
-    error?: string;
-  };
-  if (seq !== loadSeq) return;
-  if (!res.ok) {
-    if (data.code === 'not-text') {
-      rec.kind = 'binary';
-      rec.mode = 'preview';
-      rec.size = data.size ?? 0;
-      rec.version = data.version ?? '';
-      rec.mimeType = data.mimeType ?? 'application/octet-stream';
-      rec.loading = false;
-      if (currentDocPath === relPath) renderActiveDocument();
+    if (!res.ok) {
+      if (data.code === 'not-text') {
+        rec.kind = 'binary';
+        rec.mode = 'preview';
+        rec.size = data.size ?? 0;
+        rec.version = data.version ?? '';
+        rec.mimeType = data.mimeType ?? 'application/octet-stream';
+        rec.loaded = true;
+        return;
+      }
+      rec.error = data.error || `Read failed (HTTP ${res.status}).`;
+      rec.errorCode = data.code || (res.status === 413 ? 'too-large' : null);
       return;
     }
-    rec.loading = false;
-    rec.error = data.error || `Read failed (HTTP ${res.status}).`;
-    rec.errorCode = data.code || (res.status === 413 ? 'too-large' : null);
-    if (currentDocPath === relPath) renderActiveDocument();
-    return;
-  }
 
-  rec.content = data.content ?? '';
-  rec.size = data.size ?? rec.content.length;
-  rec.version = data.version ?? '';
-  rec.mimeType = data.mimeType ?? 'text/plain';
-  rec.dirty = false;
-  rec.isDraftOnly = false;
-  if (rec.kind === 'svg') {
-    revokeDocBlob(rec);
-    rec.blobUrl = URL.createObjectURL(new Blob([rec.content], { type: 'image/svg+xml' }));
+    rec.content = data.content ?? '';
+    rec.size = data.size ?? rec.content.length;
+    rec.version = data.version ?? '';
+    rec.mimeType = data.mimeType ?? 'text/plain';
+    rec.dirty = false;
+    rec.isDraftOnly = false;
+    rec.loaded = true;
+    if (rec.kind === 'svg') {
+      revokeDocBlob(rec);
+      rec.blobUrl = URL.createObjectURL(new Blob([rec.content], { type: 'image/svg+xml' }));
+    }
+    recordDocVersion(rec.path, rec.content);
+  } finally {
+    // Always clear loading flag so superseded tab switches never leave a permanent infinite spinner.
+    rec.loading = false;
+    if (currentDocPath === relPath) renderActiveDocument();
   }
-  recordDocVersion(rec.path, rec.content);
-  rec.loading = false;
-  if (currentDocPath === relPath) renderActiveDocument();
 }
 
 export async function checkDocumentExternalChange(relPath: string): Promise<void> {
@@ -697,16 +780,22 @@ export async function checkDocumentExternalChange(relPath: string): Promise<void
   }
 }
 
-export function activateDocumentTab(relPath: string | null): void {
-  if (!relPath) {
+export function activateDocumentTab(rawRelPath: string | null): void {
+  if (!rawRelPath) {
     currentDocPath = null;
     renderActiveDocument();
     void revealActiveFileInTree(null);
     return;
   }
+  const relPath = toClientWorkspaceRelativePath(rawRelPath) || rawRelPath;
   currentDocPath = relPath;
   void revealActiveFileInTree(relPath);
-  if (openDocs.has(relPath)) {
+  if (suppressNextActivateLoad === relPath) {
+    suppressNextActivateLoad = null;
+    return;
+  }
+  const existing = openDocs.get(relPath);
+  if (existing && (existing.loaded || existing.isDraftOnly)) {
     renderActiveDocument();
     void checkDocumentExternalChange(relPath);
   } else {
@@ -721,29 +810,42 @@ export async function openWorkspaceDocument(
     splitRight?: boolean | undefined;
     line?: number | undefined;
     editMode?: boolean | undefined;
+    mode?: DocViewMode | undefined;
+    forceReload?: boolean | undefined;
   } = {}
 ): Promise<void> {
-  const cleaned = String(relPath || '').trim().replace(/\\/g, '/').replace(/^\.\//, '');
+  const cleaned = toClientWorkspaceRelativePath(relPath) || String(relPath || '').trim().replace(/\\/g, '/').replace(/^\.\//, '');
   if (!cleaned) return;
+  suppressNextActivateLoad = cleaned;
   openFileTab(cleaned, {
     ...(options.replaceCurrent !== undefined ? { replaceCurrent: options.replaceCurrent } : {}),
     ...(options.splitRight !== undefined ? { splitRight: options.splitRight } : {})
   });
+  suppressNextActivateLoad = null;
   await loadDocumentFromDisk(cleaned, {
     ...(options.line !== undefined ? { line: options.line } : {}),
-    ...(options.editMode !== undefined ? { editMode: options.editMode } : {})
+    ...(options.editMode !== undefined ? { editMode: options.editMode } : {}),
+    ...(options.mode !== undefined ? { mode: options.mode } : {}),
+    ...(options.forceReload !== undefined ? { forceReload: options.forceReload } : {})
   });
   docCallbacks.saveCurrentSessionWorkspace();
 }
 
 export function openDraftInDocumentTab(suggestedPath: string, content: string, preferPreview: boolean): void {
-  const targetPath = (suggestedPath || dom.filePathInput.value || 'draft.idoc.md').trim();
+  const rawTarget = (suggestedPath || dom.filePathInput.value || 'draft.idoc.md').trim();
+  const targetPath = toClientWorkspaceRelativePath(rawTarget) || rawTarget.replace(/\\/g, '/').replace(/^\.\//, '');
   const kind = detectDocKind(targetPath);
   const existing = openDocs.get(targetPath);
+  // Protect disk-backed files from ever being overwritten by a partial snippet or draft buffer.
+  if (existing && !existing.isDraftOnly) {
+    const nextMode: DocViewMode = preferPreview && supportsPreviewMode(existing.kind) ? 'preview' : 'code';
+    void openWorkspaceDocument(targetPath, { mode: nextMode, forceReload: !existing.dirty });
+    return;
+  }
   const rec: OpenDocRecord = existing ?? {
     path: targetPath,
     kind,
-    mode: preferPreview && supportsPreviewMode(kind) ? 'preview' : 'edit',
+    mode: preferPreview && supportsPreviewMode(kind) ? 'preview' : 'code',
     wrap: true,
     htmlInteractive: true,
     content: content || '',
@@ -758,6 +860,7 @@ export function openDraftInDocumentTab(suggestedPath: string, content: string, p
     naturalHeight: 0,
     scrollTop: 0,
     loading: false,
+    loaded: true,
     error: null,
     errorCode: null,
     pendingLine: null,
@@ -767,8 +870,9 @@ export function openDraftInDocumentTab(suggestedPath: string, content: string, p
   rec.content = content || '';
   rec.size = rec.content.length;
   rec.kind = kind;
-  rec.mode = preferPreview && supportsPreviewMode(kind) ? 'preview' : 'edit';
+  rec.mode = preferPreview && supportsPreviewMode(kind) ? 'preview' : 'code';
   rec.loading = false;
+  rec.loaded = true;
   rec.error = null;
   if (kind === 'svg') {
     revokeDocBlob(rec);
@@ -776,7 +880,9 @@ export function openDraftInDocumentTab(suggestedPath: string, content: string, p
   }
   openDocs.set(targetPath, rec);
   currentDocPath = targetPath;
+  suppressNextActivateLoad = targetPath;
   openStudio(makeFileTabId(targetPath));
+  suppressNextActivateLoad = null;
   setStudioTabDynamicTitle(makeFileTabId(targetPath), targetPath.split('/').pop() || targetPath);
   recordDocVersion(targetPath, rec.content);
   renderActiveDocument();
@@ -830,7 +936,9 @@ export function setActiveDocMode(mode: DocViewMode): void {
 
 export async function saveActiveDocument(): Promise<void> {
   const rec = currentDocPath ? openDocs.get(currentDocPath) : null;
-  const relPath = (rec?.path || dom.filePathInput.value || '').trim();
+  const typedPath = (dom.filePathInput.value || '').trim();
+  const rawRelPath = rec && !rec.isDraftOnly ? rec.path : (typedPath || rec?.path || '');
+  const relPath = toClientWorkspaceRelativePath(rawRelPath) || rawRelPath;
   if (!relPath) {
     dom.fileStatusEl.textContent = 'Enter a workspace relative path first.';
     return;
@@ -841,18 +949,34 @@ export async function saveActiveDocument(): Promise<void> {
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ path: relPath, content, sessionId: state.sessionId || undefined })
   });
-  const data = await res.json().catch(() => ({ error: `HTTP ${res.status}` })) as { path?: string; bytes?: number; error?: string };
+  const data = await res.json().catch(() => ({ error: `HTTP ${res.status}` })) as { path?: string; bytes?: number; version?: string; error?: string };
   if (!res.ok) {
     dom.fileStatusEl.textContent = data.error || 'Write failed';
     return;
   }
   const savedPath = data.path || relPath;
   if (rec) {
+    if (savedPath !== rec.path) {
+      openDocs.delete(rec.path);
+      rec.path = savedPath;
+      openDocs.set(savedPath, rec);
+      currentDocPath = savedPath;
+    }
     rec.content = content;
     rec.size = data.bytes ?? content.length;
     rec.dirty = false;
     rec.isDraftOnly = false;
+    rec.loaded = true;
     rec.externalChanged = false;
+    if (data.version) {
+      rec.version = data.version;
+    } else {
+      const statRes = await fetch(apiUrl(`/api/file/stat?path=${encodeURIComponent(savedPath)}`), { headers: authHeaders() }).catch(() => null);
+      if (statRes && statRes.ok) {
+        const st = await statRes.json().catch(() => null) as { version?: string } | null;
+        if (st?.version) rec.version = st.version;
+      }
+    }
     if (rec.kind === 'svg') {
       revokeDocBlob(rec);
       rec.blobUrl = URL.createObjectURL(new Blob([content], { type: 'image/svg+xml' }));
@@ -868,8 +992,9 @@ export async function saveActiveDocument(): Promise<void> {
 }
 
 export async function downloadWorkspaceFile(relPath: string): Promise<void> {
-  const name = (relPath.split('/').pop()) || 'download';
-  const rec = openDocs.get(relPath);
+  const clean = toClientWorkspaceRelativePath(relPath) || relPath.replace(/\\/g, '/');
+  const name = (clean.split('/').pop()) || 'download';
+  const rec = openDocs.get(clean);
   if (rec && rec.isDraftOnly) {
     const blob = new Blob([rec.content], { type: 'text/plain;charset=utf-8' });
     triggerBlobDownload(blob, name);

@@ -1,6 +1,6 @@
 import { dom } from './dom.js';
 import { bindFileTreeEvents, configureFileTreeCallbacks, refreshWorkspaceFileTree } from './fileTreePanel.js';
-import { activateDocumentTab, bindDocumentPreviewEvents, configureDocumentPreviewCallbacks, disposeDocumentTabState, downloadWorkspaceFile, openDraftInDocumentTab, openWorkspaceDocument, recordDocVersion, renderActiveDocument, saveActiveDocument, setActiveDocMode, syncDocVersionSelect, toggleDocNavDrawer } from './documentPreview.js';
+import { activateDocumentTab, bindDocumentPreviewEvents, configureDocumentPreviewCallbacks, disposeDocumentTabState, downloadWorkspaceFile, getActiveDocumentSnapshot, openDraftInDocumentTab, openWorkspaceDocument, recordDocVersion, refreshOpenDocumentIfMatching, renderActiveDocument, saveActiveDocument, setActiveDocMode, syncDocVersionSelect, toggleDocNavDrawer } from './documentPreview.js';
 export function configureFilesAndCanvasCallbacks(cbs) {
     configureDocumentPreviewCallbacks(cbs);
     configureFileTreeCallbacks({
@@ -27,8 +27,17 @@ export function openInCanvas(suggestedPath, content, preferPreview) {
 export async function loadFiles(dir, query) {
     await refreshWorkspaceFileTree(dir, query);
 }
-export async function openFile(relPath, line) {
-    await openWorkspaceDocument(relPath, line ? { line } : {});
+export async function openFile(relPath, line, mode) {
+    await openWorkspaceDocument(relPath, {
+        ...(line ? { line } : {}),
+        ...(mode ? { mode } : {})
+    });
+}
+export function getActiveOpenDocument() {
+    return getActiveDocumentSnapshot();
+}
+export function refreshOpenDocument(relPath) {
+    refreshOpenDocumentIfMatching(relPath);
 }
 export async function saveFile() {
     await saveActiveDocument();

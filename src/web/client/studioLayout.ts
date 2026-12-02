@@ -14,7 +14,7 @@ export interface StudioLayoutState {
 }
 
 export function makeFileTabId(relPath: string): string {
-  const cleaned = String(relPath || '').trim().replace(/\\/g, '/').replace(/^\.\//, '');
+  const cleaned = String(relPath || '').trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
   return cleaned ? `${FILE_TAB_PREFIX}${cleaned}` : 'canvas';
 }
 
@@ -35,7 +35,12 @@ export function isValidStudioTab(tab: unknown): tab is string {
   if (VALID_STATIC_STUDIO_TABS.has(tab)) return true;
   if (isFileTabId(tab)) {
     const rel = tab.slice(FILE_TAB_PREFIX.length);
-    return rel.length > 0 && rel.length <= 512 && !rel.includes('\0');
+    return rel.length > 0
+      && rel.length <= 512
+      && !rel.includes('\0')
+      && !rel.startsWith('/')
+      && !/^[A-Za-z]:[\\/]/.test(rel)
+      && !rel.split(/[\\/]/).includes('..');
   }
   return false;
 }

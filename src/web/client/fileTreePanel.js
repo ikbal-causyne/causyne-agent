@@ -531,11 +531,12 @@ export function renderAllTrees() {
     }
 }
 export async function revealActiveFileInTree(relPath) {
-    activeFilePath = relPath;
-    if (!relPath) {
+    if (!relPath || relPath.startsWith('/') || /^[A-Za-z]:[\\/]/.test(relPath) || relPath.includes('..')) {
+        activeFilePath = null;
         renderAllTrees();
         return;
     }
+    activeFilePath = relPath;
     const parts = relPath.split('/');
     if (parts.length > 1) {
         for (let i = 1; i < parts.length; i += 1) {

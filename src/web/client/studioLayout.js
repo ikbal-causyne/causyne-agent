@@ -5,7 +5,7 @@ const MIN_SPLIT_PANE_WIDTH_PX = 280;
 const MIN_SPLIT_FRACTION = 0.2;
 const MAX_SPLIT_FRACTION = 0.8;
 export function makeFileTabId(relPath) {
-    const cleaned = String(relPath || '').trim().replace(/\\/g, '/').replace(/^\.\//, '');
+    const cleaned = String(relPath || '').trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
     return cleaned ? `${FILE_TAB_PREFIX}${cleaned}` : 'canvas';
 }
 export function isFileTabId(tab) {
@@ -24,7 +24,12 @@ export function isValidStudioTab(tab) {
         return true;
     if (isFileTabId(tab)) {
         const rel = tab.slice(FILE_TAB_PREFIX.length);
-        return rel.length > 0 && rel.length <= 512 && !rel.includes('\0');
+        return rel.length > 0
+            && rel.length <= 512
+            && !rel.includes('\0')
+            && !rel.startsWith('/')
+            && !/^[A-Za-z]:[\\/]/.test(rel)
+            && !rel.split(/[\\/]/).includes('..');
     }
     return false;
 }
