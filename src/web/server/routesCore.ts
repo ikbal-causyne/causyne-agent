@@ -1,4 +1,5 @@
 import type http from 'node:http';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import {
   applyProviderOverrides,
@@ -111,7 +112,7 @@ export async function handleCoreRoutes(
 
   if (req.method === 'GET' && pathname === '/api/gui/presence') {
     const rawId = (parsedUrl.searchParams.get('clientId') || '').trim();
-    const clientId = rawId && /^[A-Za-z0-9._-]{4,80}$/.test(rawId) ? rawId : `gui-${Date.now()}`;
+    const clientId = rawId && /^[A-Za-z0-9._-]{4,80}$/.test(rawId) ? rawId : `gui-${randomUUID()}`;
     req.setTimeout(0);
     res.setTimeout(0);
     res.statusCode = 200;
