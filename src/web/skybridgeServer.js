@@ -65,6 +65,7 @@ export async function startSkybridgeServer(options = {}) {
         ? Math.round(options.closeGraceMs)
         : 3_500;
     const activeGuiClients = new Set();
+    const guiClientStreams = new Map();
     let shutdownTimer = null;
     let closingPromise = null;
     const clearShutdownTimer = () => {
@@ -157,14 +158,21 @@ export async function startSkybridgeServer(options = {}) {
         },
         windowBound,
         registerGuiClient: (clientId) => {
-            const id = clientId.trim() || `gui-${Date.now()}`;
+            const id = clientId.trim() || `gui-${crypto.randomUUID()}`;
             activeGuiClients.add(id);
+            guiClientStreams.set(id, (guiClientStreams.get(id) ?? 0) + 1);
             clearShutdownTimer();
             let released = false;
             return () => {
                 if (released)
                     return;
                 released = true;
+                const remaining = (guiClientStreams.get(id) ?? 1) - 1;
+                if (remaining > 0) {
+                    guiClientStreams.set(id, remaining);
+                    return;
+                }
+                guiClientStreams.delete(id);
                 activeGuiClients.delete(id);
                 if (activeGuiClients.size === 0) {
                     scheduleCloseIfEmpty(closeGraceMs, 'gui_window_closed');
@@ -318,6 +326,7 @@ export async function startSkybridgeServer(options = {}) {
         closingPromise = (async () => {
             clearShutdownTimer();
             activeGuiClients.clear();
+            guiClientStreams.clear();
             const providerCloseTasks = [];
             for (const run of activeRuns.values()) {
                 run.userStopped = true;
