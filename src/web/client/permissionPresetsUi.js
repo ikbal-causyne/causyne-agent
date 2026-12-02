@@ -105,7 +105,7 @@ export function applyPermissionPresetUi(preset) {
     dom.permTriggerIcon.appendChild(createShieldSvg(normalized, 'perm-shield-svg'));
     dom.permTriggerLabel.textContent = meta.label;
     dom.permTriggerBtn.setAttribute('aria-label', `Permission preset: ${meta.label}`);
-    dom.permTriggerBtn.setAttribute('title', `${meta.label} — ${meta.description}`);
+    dom.permTriggerBtn.setAttribute('title', `${meta.label}: ${meta.description}`);
     dom.permTriggerBtn.dataset.preset = normalized;
     if (dom.settingsPermSelect) {
         dom.settingsPermSelect.value = state.defaultPermissionPreset;

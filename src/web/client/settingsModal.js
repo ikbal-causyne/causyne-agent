@@ -264,7 +264,7 @@ function renderMcpView() {
         nameRow.appendChild(makePill(statusText, srv.connected ? 'ok' : undefined));
         const meta = document.createElement('div');
         meta.className = 'settings-entity-meta';
-        meta.textContent = srv.error ? `${srv.target} — ${srv.error}` : (srv.target || 'Configured server');
+        meta.textContent = srv.error ? `${srv.target}: ${srv.error}` : (srv.target || 'Configured server');
         main.appendChild(nameRow);
         main.appendChild(meta);
         card.appendChild(main);
@@ -474,8 +474,8 @@ async function savePersonalizationText() {
     }
     if (dom.personalizationStatusMsg) {
         dom.personalizationStatusMsg.textContent = activeScope === 'project'
-            ? 'Saved to .causyne/personalization.md — active immediately for this project.'
-            : 'Saved to ~/.causyne/CAUSYNE.md — active across all projects.';
+            ? 'Saved to .causyne/personalization.md. Active for this project.'
+            : 'Saved to ~/.causyne/CAUSYNE.md. Active across all projects.';
     }
 }
 async function saveMemoryTogglePatch(patch) {

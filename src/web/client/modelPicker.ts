@@ -30,11 +30,13 @@ export async function loadHealth(): Promise<void> {
     model?: string;
     workspaceRoot?: string;
     workspaceName?: string;
+    previewBaseUrl?: string;
     version?: string;
   };
   state.activeProvider = data.provider || 'unconfigured';
   state.activeModel = data.model || 'default';
   state.workspaceRoot = data.workspaceRoot || '';
+  state.previewBaseUrl = data.previewBaseUrl || '';
   dom.wsNameEl.textContent = data.workspaceName || 'Workspace';
   dom.wsMetaEl.textContent = `v${data.version || ''}`;
   setStartWorkspaceLabel(data.workspaceName || 'Workspace');

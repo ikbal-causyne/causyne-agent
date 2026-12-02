@@ -21,6 +21,7 @@ export async function loadHealth() {
     state.activeProvider = data.provider || 'unconfigured';
     state.activeModel = data.model || 'default';
     state.workspaceRoot = data.workspaceRoot || '';
+    state.previewBaseUrl = data.previewBaseUrl || '';
     dom.wsNameEl.textContent = data.workspaceName || 'Workspace';
     dom.wsMetaEl.textContent = `v${data.version || ''}`;
     setStartWorkspaceLabel(data.workspaceName || 'Workspace');
