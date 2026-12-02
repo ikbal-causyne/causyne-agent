@@ -12,7 +12,7 @@ import {
 import { renderAttachmentChips } from './composer.js';
 import { loadFiles, setCanvasPreviewMode, syncArtifactVersionSelect } from './filesAndCanvas.js';
 import { loadDiff, syncDiffControlsUi } from './diffPanel.js';
-import { refreshLiveBrowserState, setBrowserEngine, startLiveBrowserStream } from './browserPanel.js';
+import { refreshLiveBrowserState, restoreSessionBrowserState, startLiveBrowserStream } from './browserPanel.js';
 import { isStudioTabVisible } from './studioShell.js';
 import { loadCliOverview } from './cliPanel.js';
 import { appendUserTurn, createAssistantTurn, resetThreadSpacer } from './turnView.js';
@@ -217,34 +217,12 @@ export function applySessionWorkspace(nextSessionId: string | null): void {
   dom.diffSummaryEl.textContent = 'Loading...';
   dom.cliConsoleEl.textContent = saved ? saved.cliConsoleText : 'Select a command above or type /help.';
   dom.cliStatusEl.textContent = saved ? saved.cliStatusText : 'Ready';
-  if (saved && saved.browserEngine === 'frame') {
-    state.browserMode = saved.browserMode || 'empty';
-    state.browserUrl = saved.browserUrl || '';
-    state.browserSrcdoc = saved.browserSrcdoc || '';
-    if (state.browserMode === 'srcdoc' && state.browserSrcdoc) {
-      dom.browserFrame.removeAttribute('src');
-      dom.browserFrame.srcdoc = state.browserSrcdoc;
-    } else if (state.browserMode === 'url' && state.browserUrl) {
-      dom.browserFrame.removeAttribute('srcdoc');
-      dom.browserFrame.src = state.browserUrl;
-    } else {
-      dom.browserFrame.removeAttribute('srcdoc');
-      dom.browserFrame.removeAttribute('src');
-    }
-    setBrowserEngine('frame');
-  } else {
-    state.browserMode = 'empty';
-    state.browserUrl = '';
-    state.browserSrcdoc = '';
-    dom.browserFrame.removeAttribute('srcdoc');
-    dom.browserFrame.removeAttribute('src');
-    if (state.browserEngine === 'frame') setBrowserEngine('agent');
-  }
+  restoreSessionBrowserState(saved);
   if (dom.appEl.classList.contains('studio-open')) {
-    if (state.studioTab === 'diff') void loadDiff();
-    else if (state.studioTab === 'files') void loadFiles(state.currentDir, dom.fileFilterEl.value || '');
-    else if (state.studioTab === 'cli') void loadCliOverview();
-    else if (isStudioTabVisible('browser') && state.browserEngine === 'agent') {
+    if (isStudioTabVisible('diff')) void loadDiff();
+    if (isStudioTabVisible('files')) void loadFiles(state.currentDir, dom.fileFilterEl.value || '');
+    if (isStudioTabVisible('cli')) void loadCliOverview();
+    if (isStudioTabVisible('browser') && state.browserEngine === 'agent') {
       void refreshLiveBrowserState(false);
       startLiveBrowserStream();
     }

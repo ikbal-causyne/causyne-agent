@@ -1,9 +1,9 @@
 import { announceStatus, dom } from './dom.js';
 import { apiUrl, authHeaders, setLiveness, state, syncUsagePill, updateComposerMetrics } from './state.js';
 import { isStudioTabVisible, openStudio } from './studioShell.js';
-import { getClientBrowserContext, refreshLiveBrowserState, setBrowserEngine, startLiveBrowserStream } from './browserPanel.js';
+import { getClientBrowserContext, refreshLiveBrowserState, refreshWorkspaceBrowserPreview, setBrowserEngine, startLiveBrowserStream } from './browserPanel.js';
 import { loadTerminalSessions } from './terminalPanel.js';
-import { loadFiles } from './filesAndCanvas.js';
+import { loadFiles, refreshOpenDocument } from './filesAndCanvas.js';
 import { loadDiff, syncDiffControlsUi } from './diffPanel.js';
 import { appendUserTurn, createAssistantTurn } from './turnView.js';
 import { loadSessionTranscript, loadSessions } from './sessions.js';
@@ -137,9 +137,27 @@ export async function consumeNdjsonStream(res, assistant, runSeq, promptForRetry
             }
             else if (ev.type === 'code_progress') {
                 assistant.upsertCodeProgress(ev);
-                if (ev.phase === 'done' && dom.appEl.classList.contains('studio-open') && isStudioTabVisible('diff')) {
-                    void loadDiff();
+                if (ev.phase === 'done') {
+                    if (typeof ev.path === 'string' && ev.path.trim()) {
+                        refreshOpenDocument(ev.path);
+                        refreshWorkspaceBrowserPreview(ev.path);
+                    }
+                    if (dom.appEl.classList.contains('studio-open')) {
+                        if (isStudioTabVisible('diff'))
+                            void loadDiff();
+                        if (isStudioTabVisible('files'))
+                            void loadFiles(state.currentDir, dom.fileFilterEl.value || '');
+                    }
                 }
+            }
+            else if (ev.type === 'ui_surface_create' || ev.type === 'ui_surface_components') {
+                assistant.upsertUiSurface?.(ev);
+            }
+            else if (ev.type === 'ui_surface_data' && typeof ev.surfaceId === 'string' && typeof ev.path === 'string') {
+                assistant.updateUiSurfaceData?.(ev.surfaceId, ev.path, ev.value);
+            }
+            else if (ev.type === 'ui_surface_delete' && typeof ev.surfaceId === 'string') {
+                assistant.deleteUiSurface?.(ev.surfaceId);
             }
             else if (ev.type === 'approval_request') {
                 assistant.addApproval(ev);
@@ -172,7 +190,7 @@ export async function consumeNdjsonStream(res, assistant, runSeq, promptForRetry
                         void refreshLiveBrowserState(false);
                     }
                     else if (dom.appEl.classList.contains('studio-open')
-                        && state.studioTab === 'diff'
+                        && isStudioTabVisible('diff')
                         && /(write|edit|patch|delete|move)/.test(actLower)) {
                         void loadDiff();
                     }
@@ -237,9 +255,9 @@ export async function attachToActiveSessionStream(sessionId, promptForRetry, run
             }
             assistant.finish();
             if (dom.appEl.classList.contains('studio-open')) {
-                if (state.studioTab === 'files')
+                if (isStudioTabVisible('files'))
                     void loadFiles(state.currentDir, dom.fileFilterEl.value || '');
-                if (state.studioTab === 'diff')
+                if (isStudioTabVisible('diff'))
                     void loadDiff();
             }
         }
@@ -310,9 +328,9 @@ export async function submitPrompt(promptText, attachList) {
             assistant.finish();
             announceStatus('Response complete.');
             if (dom.appEl.classList.contains('studio-open')) {
-                if (state.studioTab === 'files')
+                if (isStudioTabVisible('files'))
                     void loadFiles(state.currentDir, dom.fileFilterEl.value || '');
-                if (state.studioTab === 'diff')
+                if (isStudioTabVisible('diff'))
                     void loadDiff();
             }
         }

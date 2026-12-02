@@ -68,7 +68,7 @@ function renderMentionList() {
         btn.className = `mention-item${idx === state.mentionIndex ? ' selected' : ''}`;
         if (state.mentionMode === 'command') {
             const cmdName = item.name || '';
-            btn.textContent = `/${cmdName}${item.description ? ` — ${item.description.slice(0, 62)}` : ''}`;
+            btn.textContent = `/${cmdName}${item.description ? ` · ${item.description.slice(0, 62)}` : ''}`;
             btn.addEventListener('click', () => applySlashChoice(cmdName));
         }
         else {

@@ -10,10 +10,14 @@ import {
 import {
   apiUrl,
   authHeaders,
+  pinUserTurnInViewport,
+  reclaimThreadSpacer,
+  resetThreadViewport,
   scrollToBottom,
   setLiveness,
   setStageMode,
   state,
+  toClientWorkspaceRelativePath,
   updateComposerMetrics
 } from './state.js';
 import {
@@ -23,18 +27,36 @@ import {
 } from './validators.js';
 import { renderMarkdownInto } from './markdown.js';
 import { createStreamSmoother } from './streamSmoother.js';
+import {
+  buildArtifactDeckSurface,
+  buildServerLaunchSurface,
+  type ArtifactDeckItem,
+  type ServerLaunchItem
+} from './uiSurface/catalog.js';
+import {
+  isSafeUiHttpUrl,
+  mountUiSurface,
+  type MountedUiSurface
+} from './uiSurface/renderer.js';
+import type {
+  UiActionDispatchContext,
+  UiComponentNode,
+  UiSurfaceSpec
+} from './uiSurface/types.js';
 import type {
   AssistantTurnHandle,
   DecisionRequestPayload,
   FeedbackRating,
+  RestoredArtifact,
   RestoredBlock,
   StreamEventPayload,
   TurnMessageMeta
 } from './types.js';
 
 export interface TurnViewCallbacks {
-  openFile(relPath: string): Promise<void>;
+  openFile(relPath: string, line?: number, mode?: 'preview' | 'code' | 'edit'): Promise<void>;
   openInCanvas(suggestedPath: string, content: string, preferPreview: boolean): void;
+  openWorkspaceHtmlPreview(relPath: string): void;
   openBrowserUrl(rawUrl: string): void;
   openBrowserArtifact(title: string, htmlOrSvg: string): void;
   openSettingsForUpgrade(): void;
@@ -46,6 +68,7 @@ export interface TurnViewCallbacks {
 let callbacks: TurnViewCallbacks = {
   openFile: async () => {},
   openInCanvas: () => {},
+  openWorkspaceHtmlPreview: () => {},
   openBrowserUrl: () => {},
   openBrowserArtifact: () => {},
   openSettingsForUpgrade: () => {},
@@ -62,10 +85,125 @@ interface CollapsibleCardHandle {
   root: HTMLDivElement;
   inner: HTMLDivElement;
   labelEl: HTMLSpanElement;
+  previewSepEl: HTMLSpanElement;
+  previewEl: HTMLSpanElement;
   dot: HTMLSpanElement;
   setOpen(next: boolean, byUser: boolean): void;
   wasUserToggled(): boolean;
   setActive(active: boolean): void;
+  setPreview(text: string, streaming: boolean): void;
+}
+
+const TOOL_LABEL_MAP: Record<string, string> = {
+  browser_navigate: 'Navigate',
+  browser_read_page: 'Read page',
+  browser_screenshot: 'Screenshot',
+  browser_interact: 'Interact',
+  browser_extract: 'Extract page',
+  browser_tabs: 'Browser tabs',
+  browser_inspect: 'Inspect element',
+  browser_console: 'Browser console',
+  browser_network: 'Browser network',
+  browser_evaluate: 'Run page script',
+  browser_act: 'Browser',
+  read_page: 'Read page',
+  fs_read: 'Read file',
+  read_file: 'Read file',
+  view_file: 'Read file',
+  read: 'Read file',
+  fs_write: 'Write file',
+  write_file: 'Write file',
+  create_file: 'Create file',
+  write: 'Write file',
+  fs_edit: 'Edit file',
+  edit_file: 'Edit file',
+  multi_edit: 'Edit files',
+  apply_patch: 'Apply patch',
+  edit: 'Edit file',
+  fs_list: 'List files',
+  fs_search: 'Search files',
+  code_search_ripgrep: 'Search code',
+  codebase_search: 'Search codebase',
+  grep: 'Search code',
+  glob: 'Find files',
+  sysrun: 'Run command',
+  bash: 'Run command',
+  shell: 'Run command',
+  run_command: 'Run command',
+  web_search: 'Search web',
+  web_fetch: 'Fetch page',
+  update_plan: 'Update plan',
+  todowrite: 'Update plan',
+  tool_search: 'Find tools',
+  fs_read_skill: 'Read skill'
+};
+
+export function humanizeToolLabel(rawTool?: string): string {
+  const cleaned = String(rawTool || '')
+    .trim()
+    .replace(/^acp\/[a-z0-9._-]+\s+/i, '')
+    .replace(/^mcp__[a-z0-9._-]+__/i, '')
+    .replace(/^causyne[-_]browser[_:]/i, '')
+    .replace(/^browser\./i, 'browser_');
+  if (!cleaned) return 'Step';
+  const key = cleaned.toLowerCase();
+  if (Object.hasOwn(TOOL_LABEL_MAP, key)) return TOOL_LABEL_MAP[key]!;
+  const words = cleaned
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/[._-]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (words.length === 0) return 'Step';
+  const first = words[0]!;
+  return `${first.charAt(0).toUpperCase()}${first.slice(1).toLowerCase()}${words.length > 1 ? ` ${words.slice(1).map((w) => w.toLowerCase()).join(' ')}` : ''}`;
+}
+
+export function humanizeLivenessText(raw?: string): string {
+  const text = String(raw || '').trim();
+  if (!text) return 'Working';
+  const actingMatch = text.match(/^Acting:\s*([^\s]+)(?:\s+(.*))?$/i);
+  if (actingMatch) {
+    const rawTool = actingMatch[1] || '';
+    const lower = rawTool.toLowerCase();
+    if (lower.includes('browser')) return 'Browsing';
+    return humanizeToolLabel(rawTool);
+  }
+  const stripped = text
+    .replace(/causyne[-_]browser[_:]/gi, '')
+    .replace(/mcp__[a-z0-9._-]+__/gi, '')
+    .replace(/\.\.\.$/, '')
+    .trim();
+  if (!stripped) return 'Working';
+  return stripped.length > 36 ? `${stripped.slice(0, 35).trimEnd()}…` : stripped;
+}
+
+export function formatLiveElapsedDuration(ms: number): string {
+  const secs = Math.max(1, Math.floor(ms / 1000));
+  if (secs < 60) return `${secs}s`;
+  const mins = Math.floor(secs / 60);
+  const rem = secs % 60;
+  return rem > 0 ? `${mins}m ${rem}s` : `${mins}m`;
+}
+
+export function latestThoughtPreviewLine(text: string, running: boolean): string {
+  const raw = String(text || '');
+  if (!raw.trim()) return '';
+  if (!running) {
+    for (const line of raw.split(/\r?\n/)) {
+      const cleaned = line.replaceAll('**', '').replace(/^[#>*\-\s]+/, '').trim();
+      if (cleaned) return cleaned.slice(0, 140);
+    }
+    return '';
+  }
+  // Surface the latest completed line while streaming so the preview stays steady and readable.
+  const lines = raw.split(/\r?\n/);
+  for (let i = lines.length - 2; i >= 0; i -= 1) {
+    const cleaned = (lines[i] || '').replaceAll('**', '').replace(/^[#>*\-\s]+/, '').trim();
+    if (cleaned.length >= 6) return cleaned.slice(0, 140);
+  }
+  const single = (lines[0] || '').replaceAll('**', '').replace(/^[#>*\-\s]+/, '').trim();
+  return single.slice(0, 140);
 }
 
 function createBrandAvatar(): HTMLDivElement {
@@ -78,8 +216,24 @@ function createBrandAvatar(): HTMLDivElement {
 
 function summarizeToolTarget(args?: Record<string, unknown>): string {
   if (!args || typeof args !== 'object') return '';
-  const raw = args.path || args.filePath || args.file || args.command || args.query || args.url || '';
-  return typeof raw === 'string' ? raw.slice(0, 90) : '';
+  const pathRaw = args.path || args.Path || args.filePath || args.FilePath || args.file_path || args.TargetFile || args.destination || args.file || '';
+  if (typeof pathRaw === 'string' && pathRaw.trim()) {
+    const rel = toClientWorkspaceRelativePath(pathRaw);
+    return (rel || pathRaw.trim()).slice(0, 90);
+  }
+  const raw = args.command || args.query || args.url || '';
+  if (typeof raw === 'string' && raw.trim()) return raw.trim().slice(0, 90);
+  if (typeof args.action === 'string' && args.action.trim()) {
+    const detail = typeof args.key === 'string' && args.key.trim()
+      ? args.key.trim()
+      : typeof args.ref === 'string' && args.ref.trim()
+        ? args.ref.trim()
+        : typeof args.text === 'string' && args.text.trim()
+          ? args.text.trim().slice(0, 36)
+          : '';
+    return detail ? `${args.action.trim()} ${detail}`.slice(0, 90) : args.action.trim().slice(0, 90);
+  }
+  return '';
 }
 
 function formatThoughtDuration(ms: number): string {
@@ -112,7 +266,7 @@ export function summarizeTimelineSteps(
   elapsedMs: number,
   restored: boolean
 ): string {
-  if (totalCount === 0) return isRunning ? 'Working...' : 'Completed';
+  if (totalCount === 0) return isRunning ? 'Working' : 'Completed';
   const counts = new Map<string, number>();
   for (const k of stepKinds) counts.set(k, (counts.get(k) || 0) + 1);
   const parts: string[] = [];
@@ -120,19 +274,29 @@ export function summarizeTimelineSteps(
     const n = counts.get(key) || 0;
     if (n > 0) parts.push(n === 1 ? sg : pl.replace('{n}', String(n)));
   };
-  add('read', 'Read a file', 'Read {n} files');
-  add('write', 'Created a file', 'Created {n} files');
-  add('edit', 'Edited a file', 'Edited {n} files');
-  add('search', 'Searched files', 'Searched files');
-  add('cmd', 'Ran a command', 'Ran {n} commands');
-  add('browser', 'Used browser', 'Used browser ({n})');
-  add('web', 'Searched the web', 'Searched the web');
+  if (isRunning) {
+    add('read', 'Reading a file', 'Reading {n} files');
+    add('write', 'Creating a file', 'Creating {n} files');
+    add('edit', 'Editing a file', 'Editing {n} files');
+    add('search', 'Searching files', 'Searching files');
+    add('cmd', 'Running command', 'Running {n} commands');
+    add('browser', 'Using browser', 'Using browser ({n})');
+    add('web', 'Searching the web', 'Searching the web');
+  } else {
+    add('read', 'Read a file', 'Read {n} files');
+    add('write', 'Created a file', 'Created {n} files');
+    add('edit', 'Edited a file', 'Edited {n} files');
+    add('search', 'Searched files', 'Searched files');
+    add('cmd', 'Ran a command', 'Ran {n} commands');
+    add('browser', 'Used browser', 'Used browser ({n})');
+    add('web', 'Searched the web', 'Searched the web');
+  }
   const prefix = parts.length > 0
     ? parts.slice(0, 3).join(', ')
     : (isRunning
       ? `Working · ${totalCount}${totalCount === 1 ? ' step' : ' steps'}`
       : `${totalCount}${totalCount === 1 ? ' step' : ' steps'}`);
-  if (isRunning) return `${prefix}...`;
+  if (isRunning) return prefix;
   if (!restored && typeof elapsedMs === 'number' && elapsedMs >= 1000) {
     return `${prefix} · ${Math.round(elapsedMs / 1000)}s`;
   }
@@ -157,8 +321,15 @@ export function createCollapsibleCard(
   const labelEl = document.createElement('span');
   labelEl.className = 'collapsible-label';
   labelEl.textContent = initialLabel;
+  const previewSepEl = document.createElement('span');
+  previewSepEl.className = 'collapsible-preview-sep';
+  previewSepEl.setAttribute('aria-hidden', 'true');
+  const previewEl = document.createElement('span');
+  previewEl.className = 'collapsible-preview';
   left.appendChild(dot);
   left.appendChild(labelEl);
+  left.appendChild(previewSepEl);
+  left.appendChild(previewEl);
 
   const chev = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   chev.setAttribute('viewBox', '0 0 24 24');
@@ -189,48 +360,27 @@ export function createCollapsibleCard(
     root,
     inner,
     labelEl,
+    previewSepEl,
+    previewEl,
     dot,
     setOpen,
     wasUserToggled: () => userToggled,
-    setActive(active: boolean) { root.classList.toggle('is-active', Boolean(active)); }
+    setActive(active: boolean) { root.classList.toggle('is-active', Boolean(active)); },
+    setPreview(text: string, streaming: boolean) {
+      const clean = String(text || '').trim();
+      previewEl.textContent = clean;
+      root.classList.toggle('has-preview', clean.length > 0);
+      previewEl.classList.toggle('is-streaming', Boolean(streaming && clean.length > 0));
+    }
   };
 }
 
-let threadSpacerEl: HTMLDivElement | null = null;
-let lastLiveUserTurnEl: HTMLDivElement | null = null;
-let lastSpacerHeightPx = -1;
-
-function ensureThreadSpacer(): HTMLDivElement {
-  if (!threadSpacerEl || !threadSpacerEl.isConnected) {
-    threadSpacerEl = document.createElement('div');
-    threadSpacerEl.id = 'thread-spacer';
-    threadSpacerEl.className = 'thread-spacer';
-    threadSpacerEl.setAttribute('aria-hidden', 'true');
-    threadSpacerEl.style.height = '0px';
-    lastSpacerHeightPx = 0;
-    dom.threadEl.appendChild(threadSpacerEl);
-  } else if (dom.threadEl.lastElementChild !== threadSpacerEl) {
-    dom.threadEl.appendChild(threadSpacerEl);
-  }
-  return threadSpacerEl;
-}
-
 export function resetThreadSpacer(): void {
-  lastLiveUserTurnEl = null;
-  lastSpacerHeightPx = 0;
-  if (threadSpacerEl) threadSpacerEl.style.height = '0px';
+  resetThreadViewport();
 }
 
 function updateThreadSpacer(): void {
-  if (!threadSpacerEl || !lastLiveUserTurnEl || !lastLiveUserTurnEl.isConnected || !dom.threadWrapEl) return;
-  const userRect = lastLiveUserTurnEl.getBoundingClientRect();
-  const spacerRect = threadSpacerEl.getBoundingClientRect();
-  const contentBelowUser = Math.max(0, spacerRect.top - userRect.top);
-  const nextHeight = Math.round(Math.max(0, dom.threadWrapEl.clientHeight - contentBelowUser - 36));
-  if (Math.abs(nextHeight - lastSpacerHeightPx) >= 2) {
-    lastSpacerHeightPx = nextHeight;
-    threadSpacerEl.style.height = `${nextHeight}px`;
-  }
+  reclaimThreadSpacer();
 }
 
 function createIconActionButton(opts: {
@@ -312,19 +462,15 @@ export function appendUserTurn(prompt: string, attachments: string[], animate = 
   uActs.appendChild(ed);
   turn.appendChild(uActs);
 
-  if (threadSpacerEl && threadSpacerEl.parentElement === dom.threadEl) {
-    dom.threadEl.insertBefore(turn, threadSpacerEl);
-  } else {
-    dom.threadEl.appendChild(turn);
-  }
+  dom.threadEl.appendChild(turn);
   if (animate) {
-    lastLiveUserTurnEl = turn;
-    ensureThreadSpacer();
-    updateThreadSpacer();
-    window.requestAnimationFrame(() => {
-      updateThreadSpacer();
-      scrollToBottom(true, true);
-    });
+    const needsPostLayoutPin = !dom.threadWrapEl || dom.threadWrapEl.clientHeight <= 0;
+    pinUserTurnInViewport(turn);
+    if (needsPostLayoutPin) {
+      window.requestAnimationFrame(() => {
+        pinUserTurnInViewport(turn);
+      });
+    }
   } else {
     scrollToBottom(true);
   }
@@ -360,6 +506,10 @@ export function createAssistantTurn(
   artifactsSlot.style.gap = '8px';
   const prose = document.createElement('div');
   prose.className = 'assistant-prose';
+  const surfacesSlot = document.createElement('div');
+  surfacesSlot.style.display = 'flex';
+  surfacesSlot.style.flexDirection = 'column';
+  surfacesSlot.style.gap = '8px';
   const urlPreviewSlot = document.createElement('div');
   urlPreviewSlot.className = 'preview-url-bar';
   const errorSlot = document.createElement('div');
@@ -368,14 +518,33 @@ export function createAssistantTurn(
   errorSlot.style.gap = '8px';
   const liveRow = document.createElement('div');
   liveRow.className = `turn-live-row${isRestored ? '' : ' is-active'}`;
-  const liveDot = document.createElement('span');
-  liveDot.className = 'turn-live-dot';
-  liveDot.setAttribute('aria-hidden', 'true');
+  const liveDivider = document.createElement('span');
+  liveDivider.className = 'turn-live-divider';
+  liveDivider.setAttribute('aria-hidden', 'true');
+  const liveContent = document.createElement('span');
+  liveContent.className = 'turn-live-content';
+  const liveIconWrap = document.createElement('span');
+  liveIconWrap.className = 'turn-live-icon';
+  liveIconWrap.setAttribute('aria-hidden', 'true');
+  const liveMark = cloneCausyneMark('turn-live-mark');
+  if (liveMark) {
+    liveIconWrap.appendChild(liveMark);
+  } else {
+    const fallbackDot = document.createElement('span');
+    fallbackDot.className = 'turn-live-dot';
+    liveIconWrap.appendChild(fallbackDot);
+  }
   const liveLabel = document.createElement('span');
   liveLabel.className = 'turn-live-label';
-  liveLabel.textContent = 'Thinking...';
-  liveRow.appendChild(liveDot);
-  liveRow.appendChild(liveLabel);
+  liveLabel.textContent = 'Thinking';
+  const liveClock = document.createElement('span');
+  liveClock.className = 'turn-live-clock';
+  liveClock.textContent = '';
+  liveContent.appendChild(liveIconWrap);
+  liveContent.appendChild(liveLabel);
+  liveContent.appendChild(liveClock);
+  liveRow.appendChild(liveDivider);
+  liveRow.appendChild(liveContent);
 
   const actionsRow = document.createElement('div');
   actionsRow.className = 'msg-actions';
@@ -384,6 +553,7 @@ export function createAssistantTurn(
   col.appendChild(eventsSlot);
   col.appendChild(artifactsSlot);
   col.appendChild(prose);
+  col.appendChild(surfacesSlot);
   col.appendChild(urlPreviewSlot);
   col.appendChild(errorSlot);
   col.appendChild(liveRow);
@@ -391,14 +561,37 @@ export function createAssistantTurn(
   row.appendChild(col);
   turn.appendChild(row);
 
-  if (threadSpacerEl && threadSpacerEl.parentElement === dom.threadEl) {
-    dom.threadEl.insertBefore(turn, threadSpacerEl);
-  } else {
-    dom.threadEl.appendChild(turn);
-  }
+  dom.threadEl.appendChild(turn);
   syncLatestAssistantReveal(turn);
 
+  const turnStartedAt = Date.now();
+  let liveBasePhase = 'Thinking';
+  let liveClockTimer: ReturnType<typeof setInterval> | null = null;
+  let hasPriorOutputAboveLive = false;
+
+  function syncLiveClockDisplay(): void {
+    const elapsed = Date.now() - turnStartedAt;
+    liveLabel.textContent = liveBasePhase;
+    liveClock.textContent = elapsed >= 1500 ? ` · ${formatLiveElapsedDuration(elapsed)}` : '';
+    liveRow.classList.toggle('has-divider', hasPriorOutputAboveLive);
+  }
+
+  if (!isRestored) {
+    syncLiveClockDisplay();
+    liveClockTimer = setInterval(() => {
+      if (finishedRendering) {
+        if (liveClockTimer) {
+          clearInterval(liveClockTimer);
+          liveClockTimer = null;
+        }
+        return;
+      }
+      syncLiveClockDisplay();
+    }, 1000);
+  }
+
   let rawText = '';
+  let needsParagraphBreak = false;
   let reasoningText = '';
   let finishedRendering = false;
   let interruptedShown = false;
@@ -418,16 +611,151 @@ export function createAssistantTurn(
   let runningSteps = 0;
   const stepKinds: string[] = [];
   const toolCards = new Map<string, { card: HTMLDivElement; status: HTMLSpanElement; dot: HTMLSpanElement; startedAt: number }>();
-  const codeCards = new Map<string, {
-    card: HTMLDivElement;
-    ic: HTMLDivElement;
-    title: HTMLDivElement;
-    sub: HTMLDivElement;
-    btns: HTMLDivElement;
-    pre: HTMLPreElement;
-    code: string;
+  interface ArtifactEntryState {
+    key: string;
     path: string;
-  }>();
+    isWorkspaceFile: boolean;
+    operation: string;
+    phase: string;
+    fullCode: string;
+    snippetTail: string;
+    lineCount: number | null;
+    existsOnDisk: boolean;
+  }
+  const artifactEntries = new Map<string, ArtifactEntryState>();
+  let artifactDeckSurface: MountedUiSurface | null = null;
+  let serverLaunchSurface: MountedUiSurface | null = null;
+  const dynamicSurfaces = new Map<string, MountedUiSurface>();
+
+  function countLinesClean(text: string): number {
+    if (!text) return 0;
+    const lines = text.replace(/\r\n?/g, '\n').split('\n');
+    if (lines.length > 1 && lines[lines.length - 1] === '') lines.pop();
+    return lines.length;
+  }
+
+  function isPreviewableArtifactPath(relPath: string): boolean {
+    return /\.(?:html?|svg|md|markdown|mdx)$/i.test(relPath);
+  }
+
+  async function handleSurfaceAction(ctx: UiActionDispatchContext): Promise<void> {
+    if (ctx.action === 'open_code') {
+      const target = String(ctx.args.path || '').trim();
+      if (!target) return;
+      const entry = artifactEntries.get(target);
+      if (entry && !entry.isWorkspaceFile && entry.fullCode) {
+        callbacks.openInCanvas(target, entry.fullCode, false);
+        return;
+      }
+      await callbacks.openFile(target, undefined, 'code');
+      return;
+    }
+    if (ctx.action === 'open_preview') {
+      const target = String(ctx.args.path || '').trim();
+      if (!target) return;
+      const entry = artifactEntries.get(target);
+      if (entry && !entry.isWorkspaceFile) {
+        if (entry.fullCode && isHtmlOrSvgPath(target)) {
+          callbacks.openBrowserArtifact(target, entry.fullCode);
+        } else if (entry.fullCode) {
+          callbacks.openInCanvas(target, entry.fullCode, true);
+        }
+        return;
+      }
+      if (/\.html?$/i.test(target)) {
+        callbacks.openWorkspaceHtmlPreview(target);
+      } else {
+        await callbacks.openFile(target, undefined, 'preview');
+      }
+      return;
+    }
+    if (ctx.action === 'open_browser_url') {
+      const url = String(ctx.args.url || '').trim();
+      if (url && isSafeUiHttpUrl(url)) callbacks.openBrowserUrl(url);
+      return;
+    }
+    if (ctx.action === 'open_external') {
+      const url = String(ctx.args.url || '').trim();
+      if (url && isSafeUiHttpUrl(url)) window.open(url, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    if (ctx.action === 'copy_text') {
+      const text = String(ctx.args.text || '');
+      if (text) {
+        await copyText(text);
+        const span = ctx.triggerEl.querySelector('span');
+        const orig = span?.textContent || '';
+        if (span) span.textContent = 'Copied';
+        announceStatus('Copied to clipboard.');
+        setTimeout(() => { if (span && orig) span.textContent = orig; }, 1400);
+      }
+      return;
+    }
+    if (ctx.action === 'agent_action') {
+      const prompt = String(ctx.args.prompt || '').trim();
+      if (prompt) void callbacks.submitPrompt(prompt, []);
+    }
+  }
+
+  function renderArtifactDeck(): void {
+    const entries = [...artifactEntries.values()];
+    if (entries.length === 0) {
+      if (artifactDeckSurface) {
+        artifactDeckSurface.dispose();
+        artifactDeckSurface = null;
+      }
+      return;
+    }
+    const items: ArtifactDeckItem[] = entries.map((entry) => {
+      const cleanPath = entry.path;
+      const parts = cleanPath.split('/').filter(Boolean);
+      const filename = parts.length > 0 ? parts[parts.length - 1]! : cleanPath;
+      const directory = parts.length > 1 ? `${parts.slice(0, -1).join('/')}/` : '';
+      const badge = artifactBadgeFor(cleanPath, '');
+      const isWorking = entry.phase === 'draft' || entry.phase === 'working';
+      const isFailed = entry.phase === 'failed';
+      const isDeleted = entry.operation === 'Removing';
+      const opPast = isWorking
+        ? (entry.operation || 'Updating')
+        : (entry.operation === 'Creating'
+          ? 'Created'
+          : entry.operation === 'Editing'
+            ? 'Edited'
+            : entry.operation === 'Removing'
+              ? 'Removed'
+              : entry.operation === 'Moving'
+                ? 'Moved'
+                : 'Updated');
+      const lineStr = typeof entry.lineCount === 'number' && entry.lineCount > 0
+        ? `${entry.lineCount} ${entry.lineCount === 1 ? 'line' : 'lines'}`
+        : '';
+      const metaParts = [opPast, badge.label, lineStr].filter(Boolean);
+      if (isWorking) metaParts.push('updating');
+      else if (isFailed) metaParts.push('failed');
+      const canAccess = !isWorking && !isDeleted && entry.existsOnDisk && (entry.isWorkspaceFile || Boolean(entry.fullCode));
+      return {
+        path: cleanPath,
+        filename,
+        directory,
+        badge: badge.tag,
+        kindLabel: badge.label,
+        statusLabel: isFailed ? 'Failed' : (isWorking ? 'Working' : 'Ready'),
+        statusTone: isFailed ? 'err' : (isWorking ? 'lime' : 'ok'),
+        metaSummary: metaParts.join(' · '),
+        canPreview: canAccess && isPreviewableArtifactPath(cleanPath),
+        canOpenCode: canAccess,
+        isWorking,
+        snippetTail: entry.snippetTail
+      };
+    });
+    const spec = buildArtifactDeckSurface('artifact-deck', items);
+    if (!artifactDeckSurface) {
+      artifactDeckSurface = mountUiSurface(spec, handleSurfaceAction);
+      artifactsSlot.appendChild(artifactDeckSurface.root);
+    } else {
+      artifactDeckSurface.updateSpec(spec);
+    }
+  }
 
   if (currentFeedback) {
     turn.dataset.hasFeedback = 'true';
@@ -435,6 +763,8 @@ export function createAssistantTurn(
 
   function markOutputArrived(): void {
     row.classList.remove('is-awaiting');
+    hasPriorOutputAboveLive = true;
+    liveRow.classList.add('has-divider');
   }
 
   function renderText(textToRender: string, isStreaming: boolean): void {
@@ -452,9 +782,12 @@ export function createAssistantTurn(
     if (!reasonBody) return;
     reasonBody.textContent = visibleReasoning;
     reasonBody.scrollTop = reasonBody.scrollHeight;
-    if (reasonCard && isStreaming) {
-      const sec = Math.max(1, Math.round((Date.now() - reasonStartedAt) / 1000));
-      reasonCard.labelEl.textContent = `Thinking · ${sec}s`;
+    if (reasonCard) {
+      reasonCard.setPreview(latestThoughtPreviewLine(visibleReasoning, isStreaming), isStreaming);
+      if (isStreaming) {
+        const sec = Math.max(1, Math.round((Date.now() - reasonStartedAt) / 1000));
+        reasonCard.labelEl.textContent = sec >= 2 ? `Thinking · ${formatLiveElapsedDuration(sec * 1000)}` : 'Thinking';
+      }
     }
     updateThreadSpacer();
     scrollToBottom(false);
@@ -463,7 +796,7 @@ export function createAssistantTurn(
   function ensureTimeline(): void {
     if (timelineCard) return;
     timelineStartedAt = Date.now();
-    const card = createCollapsibleCard('Working...', !isRestored, isRestored ? 'done' : 'running');
+    const card = createCollapsibleCard('Working', !isRestored, isRestored ? 'done' : 'running');
     if (!isRestored) card.setActive(true);
     const stepsWrap = document.createElement('div');
     stepsWrap.className = 'timeline-steps';
@@ -489,18 +822,39 @@ export function createAssistantTurn(
     reasonCard.setActive(false);
     reasonCard.dot.className = 'status-dot done';
     reasonCard.labelEl.textContent = formatThoughtDuration(Date.now() - reasonStartedAt);
+    reasonCard.setPreview(latestThoughtPreviewLine(reasoningText, false), false);
     if (!reasonCard.wasUserToggled()) reasonCard.setOpen(false, false);
   }
 
   function syncLoopbackButtons(): void {
-    urlPreviewSlot.textContent = '';
-    for (const u of extractLoopbackUrls(rawText)) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'preview-url-btn';
-      btn.textContent = `Open ${u} in Live Browser`;
-      btn.addEventListener('click', () => callbacks.openBrowserUrl(u));
-      urlPreviewSlot.appendChild(btn);
+    const urls = extractLoopbackUrls(rawText);
+    if (urls.length === 0) {
+      if (serverLaunchSurface) {
+        serverLaunchSurface.dispose();
+        serverLaunchSurface = null;
+      }
+      urlPreviewSlot.textContent = '';
+      return;
+    }
+    const servers: ServerLaunchItem[] = urls.map((u) => {
+      try {
+        const parsed = new URL(u);
+        return {
+          url: u,
+          hostLabel: parsed.host,
+          pathLabel: `${parsed.pathname}${parsed.search}`
+        };
+      } catch {
+        return { url: u, hostLabel: u, pathLabel: '' };
+      }
+    });
+    const spec = buildServerLaunchSurface('server-launch', servers);
+    if (!serverLaunchSurface) {
+      urlPreviewSlot.textContent = '';
+      serverLaunchSurface = mountUiSurface(spec, handleSurfaceAction);
+      urlPreviewSlot.appendChild(serverLaunchSurface.root);
+    } else {
+      serverLaunchSurface.updateSpec(spec);
     }
   }
 
@@ -511,26 +865,30 @@ export function createAssistantTurn(
     failed: boolean,
     outputText: string
   ): { card: HTMLDivElement; statusEl: HTMLSpanElement; dotEl: HTMLSpanElement } {
+    const isRunning = statusText === 'running...' || statusText === 'running';
     const card = document.createElement('div');
-    card.className = 'tool-card';
+    card.className = `step-row${isRunning ? ' is-running' : failed ? ' is-failed' : ' is-done'}`;
     const head = document.createElement('div');
-    head.className = 'tool-card-head';
+    head.className = 'step-row-head';
     const hLeft = document.createElement('span');
-    hLeft.className = 'tool-head-left';
+    hLeft.className = 'step-row-left';
     const sDot = document.createElement('span');
-    sDot.className = `status-dot ${statusText === 'running...' ? 'running' : failed ? 'failed' : 'done'}`;
+    sDot.className = `status-dot ${isRunning ? 'running' : failed ? 'failed' : 'done'}`;
     const name = document.createElement('span');
-    name.className = 'tool-badge';
-    name.textContent = toolName;
-    const target = document.createElement('span');
-    target.className = 'tool-target';
-    target.textContent = targetText;
+    name.className = 'step-row-verb';
+    name.textContent = humanizeToolLabel(toolName);
     hLeft.appendChild(sDot);
     hLeft.appendChild(name);
-    hLeft.appendChild(target);
+    if (targetText) {
+      const target = document.createElement('span');
+      target.className = 'step-row-target';
+      target.textContent = targetText;
+      target.title = targetText;
+      hLeft.appendChild(target);
+    }
     const st = document.createElement('span');
-    st.className = 'tool-state';
-    st.textContent = statusText;
+    st.className = 'step-row-state';
+    st.textContent = isRunning ? 'running' : statusText;
     if (failed) st.style.color = 'var(--err)';
     head.appendChild(hLeft);
     head.appendChild(st);
@@ -653,8 +1011,16 @@ export function createAssistantTurn(
   return {
     setActivity(active: boolean, label: string): void {
       if (isRestored) return;
-      liveRow.classList.toggle('is-active', Boolean(active));
-      if (label) liveLabel.textContent = label;
+      const on = Boolean(active);
+      liveRow.classList.toggle('is-active', on);
+      if (label) {
+        liveBasePhase = humanizeLivenessText(label);
+        syncLiveClockDisplay();
+      }
+      if (!on && liveClockTimer) {
+        clearInterval(liveClockTimer);
+        liveClockTimer = null;
+      }
     },
     setMessageMeta(meta: TurnMessageMeta): void {
       if (meta.sessionId !== undefined && meta.sessionId !== null) turnSessionId = meta.sessionId;
@@ -671,11 +1037,19 @@ export function createAssistantTurn(
     },
     appendText(delta: string): void {
       collapseThinkingOnProse();
-      rawText += delta;
-      proseSmoother.push(delta);
+      let chunk = delta;
+      if (needsParagraphBreak && chunk.length > 0) {
+        needsParagraphBreak = false;
+        if (rawText.trim().length > 0 && !rawText.endsWith('\n\n') && !chunk.startsWith('\n')) {
+          chunk = (rawText.endsWith('\n') ? '\n' : '\n\n') + chunk.replace(/^\s+/, '');
+        }
+      }
+      rawText += chunk;
+      proseSmoother.push(chunk);
     },
     setText(full: string, streaming: boolean): void {
       if (full) collapseThinkingOnProse();
+      needsParagraphBreak = false;
       rawText = full;
       proseSmoother.setFull(full, Boolean(streaming));
     },
@@ -683,12 +1057,12 @@ export function createAssistantTurn(
       markOutputArrived();
       if (!reasonCard) {
         reasonStartedAt = Date.now();
-        const openInit = Boolean(ev.streaming && !isRestored);
         reasonCard = createCollapsibleCard(
-          isRestored ? 'Thought process' : 'Thinking...',
-          openInit,
+          isRestored ? 'Thought process' : 'Thinking',
+          false,
           ev.streaming ? 'thinking' : 'done'
         );
+        reasonCard.root.classList.add('reason-card');
         reasonCard.setActive(Boolean(ev.streaming && !isRestored));
         reasonBody = document.createElement('div');
         reasonBody.className = 'reason-body';
@@ -706,11 +1080,13 @@ export function createAssistantTurn(
         reasonCard.labelEl.textContent = 'Thought process';
         reasonCard.setActive(false);
         reasonCard.dot.className = 'status-dot done';
+        reasonCard.setPreview(latestThoughtPreviewLine(reasoningText, false), false);
       } else if (!ev.streaming) {
         const ms = typeof ev.elapsedMs === 'number' ? ev.elapsedMs : (Date.now() - reasonStartedAt);
         reasonCard.labelEl.textContent = formatThoughtDuration(ms);
         reasonCard.setActive(false);
         reasonCard.dot.className = 'status-dot done';
+        reasonCard.setPreview(latestThoughtPreviewLine(reasoningText, false), false);
       }
       updateThreadSpacer();
       scrollToBottom(false);
@@ -721,6 +1097,7 @@ export function createAssistantTurn(
       for (const blk of blocks) {
         if (blk.kind === 'reasoning' && blk.content) {
           const rc = createCollapsibleCard('Thought process', false, 'done');
+          rc.setPreview(latestThoughtPreviewLine(blk.content, false), false);
           const rb = document.createElement('div');
           rb.className = 'reason-body';
           rb.textContent = blk.content;
@@ -748,6 +1125,23 @@ export function createAssistantTurn(
           }
           tc.inner.appendChild(sw);
           eventsSlot.appendChild(tc.root);
+        } else if (blk.kind === 'artifacts' && Array.isArray(blk.artifacts) && blk.artifacts.length > 0) {
+          for (const art of blk.artifacts as RestoredArtifact[]) {
+            const rel = toClientWorkspaceRelativePath(art.path);
+            if (!rel) continue;
+            artifactEntries.set(rel, {
+              key: rel,
+              path: rel,
+              isWorkspaceFile: true,
+              operation: art.operation || 'Editing',
+              phase: art.status === 'failed' ? 'failed' : 'done',
+              fullCode: '',
+              snippetTail: '',
+              lineCount: typeof art.lines === 'number' ? art.lines : null,
+              existsOnDisk: art.existsOnDisk !== false
+            });
+          }
+          renderArtifactDeck();
         } else if (blk.kind === 'text' && blk.content) {
           allTextParts.push(blk.content);
           const seg = document.createElement('div');
@@ -790,21 +1184,24 @@ export function createAssistantTurn(
         line.appendChild(txt);
         planCard.appendChild(line);
       }
+      updateThreadSpacer();
       scrollToBottom(false);
     },
     addStepStart(ev: StreamEventPayload): void {
       markOutputArrived();
+      if (rawText.trim().length > 0) needsParagraphBreak = true;
       ensureTimeline();
       stepCount += 1;
       runningSteps += 1;
       stepKinds.push(classifyStepKind(ev.tool));
       const targetStr = summarizeToolTarget(ev.args);
-      const built = buildStepRow(ev.tool || 'tool', targetStr, 'running...', false, '');
+      const built = buildStepRow(ev.tool || 'tool', targetStr, 'running', false, '');
       timelineStepsEl?.appendChild(built.card);
+      if (timelineStepsEl) timelineStepsEl.scrollTop = timelineStepsEl.scrollHeight;
       const key = ev.toolCallId || (`${ev.tool || 'tool'}:${stepCount}`);
       toolCards.set(key, { card: built.card, status: built.statusEl, dot: built.dotEl, startedAt: Date.now() });
       refreshTimelineHeader(false);
-      setLiveness(true, (ev.tool || 'Running') + (targetStr ? ` · ${targetStr}` : ''));
+      setLiveness(true, humanizeToolLabel(ev.tool));
       updateThreadSpacer();
       scrollToBottom(false);
     },
@@ -824,8 +1221,11 @@ export function createAssistantTurn(
         timelineStepsEl?.appendChild(built.card);
       } else {
         const elapsed = Math.max(1, Date.now() - entry.startedAt);
-        entry.status.textContent = `${failed ? 'failed · ' : 'done · '}${elapsed}ms`;
+        const dur = elapsed >= 1000 ? `${(elapsed / 1000).toFixed(1)}s` : `${elapsed}ms`;
+        entry.status.textContent = failed ? `failed · ${dur}` : dur;
         entry.dot.className = `status-dot ${failed ? 'failed' : 'done'}`;
+        entry.card.classList.remove('is-running');
+        entry.card.classList.add(failed ? 'is-failed' : 'is-done');
         if (failed) entry.status.style.color = 'var(--err)';
         if (rawOut) {
           const out = document.createElement('div');
@@ -834,6 +1234,7 @@ export function createAssistantTurn(
           entry.card.appendChild(out);
         }
       }
+      if (timelineStepsEl) timelineStepsEl.scrollTop = timelineStepsEl.scrollHeight;
       refreshTimelineHeader(false);
       scrollToBottom(false);
     },
@@ -843,95 +1244,108 @@ export function createAssistantTurn(
       const msg = String(ev.message || '').trim();
       if (actionName === 'true' || actionName === ':' || detail === 'true' || detail === ':') return;
       if (!actionName && (!msg || /(?:^|\s)(?:true|:)$/.test(msg))) return;
+      markOutputArrived();
+      if (rawText.trim().length > 0) needsParagraphBreak = true;
       ensureTimeline();
       stepCount += 1;
       const cleanAction = actionName.replace(/^causyne[-_]browser[_:]/i, '');
       stepKinds.push(classifyStepKind(cleanAction));
+      const cleanDetail = detail && !/^https?:\/\//i.test(detail)
+        ? (toClientWorkspaceRelativePath(detail) || detail)
+        : detail;
       const cleanMsg = msg.replace(/^acp\/[a-z0-9._-]+\s+/i, '').replace(/^causyne[-_]browser[_:]/i, '');
       const built = buildStepRow(
         cleanAction || 'step',
-        detail || (cleanMsg && cleanMsg !== cleanAction ? cleanMsg : ''),
+        cleanDetail || (cleanMsg && cleanMsg !== cleanAction ? cleanMsg : ''),
         failed ? 'failed' : 'done',
         failed,
         ''
       );
       timelineStepsEl?.appendChild(built.card);
+      if (timelineStepsEl) timelineStepsEl.scrollTop = timelineStepsEl.scrollHeight;
       refreshTimelineHeader(false);
       scrollToBottom(false);
     },
     upsertCodeProgress(ev: StreamEventPayload): void {
-      const key = ev.id || ev.path || (`code-${codeCards.size}`);
-      let slot = codeCards.get(key);
-      if (!slot) {
-        const card = document.createElement('div');
-        card.className = 'artifact-card streaming';
-        const top = document.createElement('div');
-        top.className = 'artifact-top';
-        const meta = document.createElement('div');
-        meta.className = 'artifact-meta';
-        const ic = document.createElement('div');
-        ic.className = 'artifact-icon';
-        const textBox = document.createElement('div');
-        textBox.style.minWidth = '0';
-        const title = document.createElement('div');
-        title.className = 'artifact-title';
-        const sub = document.createElement('div');
-        sub.className = 'artifact-sub';
-        textBox.appendChild(title);
-        textBox.appendChild(sub);
-        meta.appendChild(ic);
-        meta.appendChild(textBox);
-        const btns = document.createElement('div');
-        btns.className = 'artifact-btns';
-        top.appendChild(meta);
-        top.appendChild(btns);
-        const pre = document.createElement('pre');
-        pre.className = 'artifact-stream-pre';
-        card.appendChild(top);
-        card.appendChild(pre);
-        artifactsSlot.appendChild(card);
-        slot = { card, ic, title, sub, btns, pre, code: '', path: '' };
-        codeCards.set(key, slot);
+      markOutputArrived();
+      const rawPath = typeof ev.path === 'string' ? ev.path.trim() : '';
+      const normPath = rawPath ? toClientWorkspaceRelativePath(rawPath) : '';
+      const isModelDraft = ev.id === 'model-draft' || (!normPath && ev.phase === 'draft');
+      // Drop transient model-draft card once a real workspace file card arrives.
+      if (!isModelDraft && artifactEntries.has('model-draft')) {
+        artifactEntries.delete('model-draft');
       }
-      const relPath = ev.path || slot.path || 'workspace-file';
-      slot.path = relPath;
-      if (typeof ev.code === 'string') slot.code = ev.code;
-      const badge = artifactBadgeFor(relPath, '');
-      slot.ic.textContent = badge.tag;
-      slot.title.textContent = relPath;
-      const lines = slot.code ? slot.code.split('\n').length : 0;
+      if (!normPath && !isModelDraft) return;
+      const key = isModelDraft ? 'model-draft' : normPath;
+      const prev = artifactEntries.get(key);
+      const operation = prev?.operation === 'Creating' && ev.operation === 'Editing'
+        ? 'Creating'
+        : (ev.operation || prev?.operation || (isModelDraft ? 'Drafting' : 'Updating'));
       const phase = ev.phase || 'working';
-      slot.card.classList.toggle('streaming', phase === 'draft' || phase === 'working');
-      slot.sub.textContent = `${ev.operation || 'Updating'} · ${badge.label}${lines > 0 ? ` · ${lines} lines` : ''} · ${phase}`;
-      if (slot.code) {
-        slot.pre.style.display = 'block';
-        slot.pre.textContent = slot.code.split('\n').slice(-10).join('\n');
-      } else {
-        slot.pre.style.display = 'none';
+      const isFullCode = ev.codeScope === 'full' || (ev.codeScope !== 'patch' && operation === 'Creating');
+      let fullCode = prev?.fullCode || '';
+      let snippetTail = prev?.snippetTail || '';
+      if (typeof ev.code === 'string' && ev.code.length > 0) {
+        if (isFullCode) fullCode = ev.code;
+        snippetTail = ev.code;
       }
-      slot.btns.textContent = '';
-      if (phase === 'done') {
-        slot.pre.style.display = 'none';
-        const openBtn = document.createElement('button');
-        openBtn.type = 'button';
-        openBtn.className = 'btn-ghost';
-        openBtn.textContent = 'Open';
-        const capturedCode = slot.code;
-        openBtn.addEventListener('click', () => {
-          if (capturedCode) callbacks.openInCanvas(relPath, capturedCode, relPath.endsWith('.md') || isHtmlOrSvgPath(relPath));
-          else void callbacks.openFile(relPath);
-        });
-        slot.btns.appendChild(openBtn);
-        if (isHtmlOrSvgPath(relPath) && capturedCode) {
-          const liveBtn = document.createElement('button');
-          liveBtn.type = 'button';
-          liveBtn.className = 'btn-primary';
-          liveBtn.textContent = 'Preview';
-          liveBtn.addEventListener('click', () => callbacks.openBrowserArtifact(relPath, capturedCode));
-          slot.btns.appendChild(liveBtn);
-        }
+      let lineCount: number | null = prev?.lineCount ?? null;
+      if (typeof ev.fileLineCount === 'number' && Number.isFinite(ev.fileLineCount) && ev.fileLineCount > 0) {
+        lineCount = Math.round(ev.fileLineCount);
+      } else if (isFullCode && fullCode) {
+        lineCount = countLinesClean(fullCode);
       }
+      artifactEntries.set(key, {
+        key,
+        path: isModelDraft ? 'draft-snippet' : normPath,
+        isWorkspaceFile: !isModelDraft,
+        operation,
+        phase,
+        fullCode,
+        snippetTail: phase === 'done' || phase === 'failed' ? '' : snippetTail,
+        lineCount,
+        existsOnDisk: operation !== 'Removing'
+      });
+      renderArtifactDeck();
+      updateThreadSpacer();
       scrollToBottom(false);
+    },
+    upsertUiSurface(ev: StreamEventPayload): void {
+      const surfaceId = typeof ev.surfaceId === 'string' ? ev.surfaceId.trim() : '';
+      if (!surfaceId || surfaceId === 'artifact-deck' || surfaceId === 'server-launch') return;
+      const components = Array.isArray(ev.components) ? (ev.components as UiComponentNode[]) : [];
+      const existing = dynamicSurfaces.get(surfaceId);
+      if (existing) {
+        if (components.length > 0) existing.upsertComponents(components);
+        if (ev.dataModel && typeof ev.dataModel === 'object') {
+          existing.updateData('/', ev.dataModel);
+        }
+      } else if (components.length > 0) {
+        const spec: UiSurfaceSpec = {
+          surfaceId,
+          rootId: typeof ev.rootId === 'string' && ev.rootId.trim() ? ev.rootId.trim() : 'root',
+          catalogId: 'causyne:studio/v1',
+          components,
+          ...(ev.dataModel && typeof ev.dataModel === 'object' ? { dataModel: ev.dataModel } : {})
+        };
+        const mounted = mountUiSurface(spec, handleSurfaceAction);
+        dynamicSurfaces.set(surfaceId, mounted);
+        surfacesSlot.appendChild(mounted.root);
+      }
+      markOutputArrived();
+      updateThreadSpacer();
+      scrollToBottom(false);
+    },
+    updateUiSurfaceData(surfaceId: string, pointerPath: string, value: unknown): void {
+      const mounted = dynamicSurfaces.get(surfaceId);
+      if (mounted) mounted.updateData(pointerPath, value);
+    },
+    deleteUiSurface(surfaceId: string): void {
+      const mounted = dynamicSurfaces.get(surfaceId);
+      if (mounted) {
+        mounted.dispose();
+        dynamicSurfaces.delete(surfaceId);
+      }
     },
     addApproval(ev: StreamEventPayload): void {
       const box = document.createElement('div');
@@ -1141,6 +1555,10 @@ export function createAssistantTurn(
     },
     finish(): void {
       finishedRendering = true;
+      if (liveClockTimer) {
+        clearInterval(liveClockTimer);
+        liveClockTimer = null;
+      }
       row.classList.remove('is-streaming');
       row.classList.remove('is-awaiting');
       liveRow.classList.remove('is-active');
@@ -1150,7 +1568,12 @@ export function createAssistantTurn(
         reasonCard.setActive(false);
         reasonCard.dot.className = 'status-dot done';
         reasonCard.labelEl.textContent = formatThoughtDuration(Date.now() - reasonStartedAt);
+        reasonCard.setPreview(latestThoughtPreviewLine(reasoningText, false), false);
         if (!reasonCard.wasUserToggled()) reasonCard.setOpen(false, false);
+      }
+      if (artifactEntries.has('model-draft')) {
+        artifactEntries.delete('model-draft');
+        renderArtifactDeck();
       }
       syncLoopbackButtons();
       refreshTimelineHeader(true);
