@@ -423,7 +423,11 @@ async function invokePythonBridge(action, args, context) {
 
     let stdout = '';
     let stderr = '';
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
     let settled = false;
+    const MAX_STDOUT_BYTES = 1024 * 1024;
+    const MAX_STDERR_BYTES = 256 * 1024;
 
     const finish = (val) => {
       if (settled) return;
@@ -437,8 +441,24 @@ async function invokePythonBridge(action, args, context) {
       finish({ success: false, error: 'Python bridge timed out after 55 seconds' });
     }, 55000);
 
-    child.stdout.on('data', (chunk) => { stdout += chunk; });
-    child.stderr.on('data', (chunk) => { stderr += chunk; });
+    child.stdout.on('data', (chunk) => {
+      stdoutBytes += chunk.length;
+      if (stdoutBytes > MAX_STDOUT_BYTES) {
+        child.kill('SIGKILL');
+        finish({ success: false, error: 'Python bridge output exceeded 1 MB' });
+        return;
+      }
+      stdout += chunk;
+    });
+    child.stderr.on('data', (chunk) => {
+      stderrBytes += chunk.length;
+      if (stderrBytes > MAX_STDERR_BYTES) {
+        child.kill('SIGKILL');
+        finish({ success: false, error: 'Python bridge stderr exceeded 256 KB' });
+        return;
+      }
+      stderr += chunk;
+    });
 
     child.on('error', (err) => {
       finish({

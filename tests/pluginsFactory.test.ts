@@ -1057,6 +1057,12 @@ test('PluginsFactory: Python bridge handles empty output, early exit, and platfo
     fs.writeFileSync(silent, '#!/usr/bin/env node\nprocess.stdin.resume();\nprocess.stdin.on("end", () => process.exit(0));\n', { mode: 0o755 });
     const instant = path.join(tmpDir, 'instant-python');
     fs.writeFileSync(instant, '#!/usr/bin/env node\nprocess.exit(0);\n', { mode: 0o755 });
+    const flood = path.join(tmpDir, 'flood-python');
+    fs.writeFileSync(
+      flood,
+      '#!/usr/bin/env node\nprocess.stdin.resume();\nprocess.stdin.on("end", () => process.stdout.write("x".repeat(1100000)));\n',
+      { mode: 0o755 }
+    );
 
     const pluginsDir = path.join(tmpDir, 'plugins');
     const factory = new PluginsFactory({
@@ -1088,6 +1094,14 @@ test('PluginsFactory: Python bridge handles empty output, early exit, and platfo
     const instantModule = await import(pathToFileURL(path.join(instantScaffold.targetDirectory, 'index.js')).href);
     const instantResult = await instantModule.execute({});
     assert.equal(instantResult.success, false);
+
+    process.env.CAUSYNE_PYTHON = flood;
+    const floodScaffold = await factory.scaffold(factory.assess(makeService('flood-bridge')));
+    assert.equal(floodScaffold.success, true);
+    const floodModule = await import(pathToFileURL(path.join(floodScaffold.targetDirectory, 'index.js')).href);
+    const floodResult = await floodModule.execute({});
+    assert.equal(floodResult.success, false);
+    assert.match(floodResult.error, /output exceeded 1 MB/);
   } finally {
     if (previousPython === undefined) delete process.env.CAUSYNE_PYTHON;
     else process.env.CAUSYNE_PYTHON = previousPython;
