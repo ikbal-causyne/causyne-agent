@@ -424,6 +424,9 @@ export class PluginsFactory {
         if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
             return `Endpoint must use http or https, received "${parsed.protocol}".`;
         }
+        if (parsed.username || parsed.password) {
+            return 'Endpoint must not embed credentials. Use authEnvVar instead.';
+        }
         return null;
     }
     /**
