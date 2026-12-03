@@ -1336,3 +1336,30 @@ test('plugins_factory tool rejects invalid endpoints during assessment', async (
   assert.equal(malformed.success, false);
   assert.match(malformed.error ?? '', /valid URL/);
 });
+
+test('PluginsFactory: rejects unsupported HTTP methods from direct descriptors', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'causyne-factory-method-'));
+  try {
+    const factory = new PluginsFactory({
+      pluginsDir: path.join(tmpDir, 'plugins'),
+      mcpServersDir: path.join(tmpDir, 'mcp-servers')
+    });
+    const service: ServiceDescriptor = {
+      name: 'bad-method',
+      description: 'Method probe',
+      serviceKind: 'http_api',
+      endpoint: 'https://api.example.com',
+      tools: [{
+        name: 'get_item',
+        description: 'Get',
+        httpMethod: 'TRACE' as ServiceDescriptor['tools'][number]['httpMethod'],
+        parameters: { type: 'object', properties: {} }
+      }]
+    };
+    const result = await factory.scaffold(factory.assess(service));
+    assert.equal(result.success, false);
+    assert.match(result.error ?? '', /invalid httpMethod/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

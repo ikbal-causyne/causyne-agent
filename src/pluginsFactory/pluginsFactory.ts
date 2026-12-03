@@ -45,6 +45,7 @@ const NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const TOOL_NAME_PATTERN = /^[a-z][a-z0-9_-]{0,63}$/;
 const MAX_TOOLS = 32;
 const CAPABILITIES = new Set(['workspace:read', 'workspace:write', 'network', 'subprocess']);
+const HTTP_METHODS = new Set(['GET', 'POST', 'PUT', 'DELETE', 'PATCH']);
 
 /**
  * Resolves symlinked ancestors even when the final path does not exist yet.
@@ -437,6 +438,9 @@ export class PluginsFactory {
       seen.add(tool.name);
       if (!tool.parameters || tool.parameters.type !== 'object') {
         return `Tool "${tool.name}" parameters must be an object JSON schema.`;
+      }
+      if (tool.httpMethod !== undefined && !HTTP_METHODS.has(tool.httpMethod)) {
+        return `Tool "${tool.name}" has invalid httpMethod "${String(tool.httpMethod)}".`;
       }
       if (tool.httpPath !== undefined) {
         const httpPath = tool.httpPath;
