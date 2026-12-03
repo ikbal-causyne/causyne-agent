@@ -10,14 +10,22 @@ export function configureModelPickerCallbacks(cbs) {
     callbacks = cbs;
 }
 export async function loadHealth() {
-    const res = await fetch(apiUrl('/api/health'), { headers: authHeaders() });
+    const res = await fetch(apiUrl('/api/health'), { headers: authHeaders() }).catch(() => null);
+    if (!res) {
+        dom.wsMetaEl.textContent = 'Local server unreachable';
+        return;
+    }
     if (!res.ok) {
         dom.wsNameEl.textContent = 'Auth required';
         dom.wsMetaEl.textContent = 'Open URL printed by causyne web';
         callbacks.createErrorTurn('Missing or invalid Skybridge token. Open the URL printed by `causyne web`.');
         return;
     }
-    const data = await res.json();
+    const data = await res.json().catch(() => null);
+    if (!data) {
+        dom.wsMetaEl.textContent = 'Invalid server response';
+        return;
+    }
     state.activeProvider = data.provider || 'unconfigured';
     state.activeModel = data.model || 'default';
     state.workspaceRoot = data.workspaceRoot || '';
