@@ -442,6 +442,12 @@ export class PluginsFactory {
       if (tool.httpMethod !== undefined && !HTTP_METHODS.has(tool.httpMethod)) {
         return `Tool "${tool.name}" has invalid httpMethod "${String(tool.httpMethod)}".`;
       }
+      for (const field of ['httpPath', 'cliSubcommand', 'pythonMethod'] as const) {
+        const value = tool[field];
+        if (value !== undefined && typeof value !== 'string') {
+          return `Tool "${tool.name}" field "${field}" must be a string.`;
+        }
+      }
       if (tool.httpPath !== undefined) {
         const httpPath = tool.httpPath;
         if (
