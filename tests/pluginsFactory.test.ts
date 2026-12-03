@@ -70,6 +70,15 @@ test('PluginsFactory: estimateServiceCosts calculates lean native footprint vs h
   assert.ok(disclosure.includes('Token Economy Disclosure: test-api'));
   assert.ok(disclosure.includes('Model Context Protocol (MCP) servers incur higher token consumption'));
   assert.ok(disclosure.includes('Causyne will faithfully implement and configure the MCP server'));
+
+  const emptyComparison = estimateServiceCosts({
+    name: 'empty-tools',
+    description: 'No declared tools',
+    serviceKind: 'custom',
+    tools: []
+  });
+  assert.equal(emptyComparison.nativePlugin.estimatedSchemaTokens, 50);
+  assert.ok(emptyComparison.mcpServer.estimatedSchemaTokens > emptyComparison.nativePlugin.estimatedSchemaTokens);
 });
 
 test('PluginsFactory: route strategy selects lean native plugin for HTTP and CLI services', () => {

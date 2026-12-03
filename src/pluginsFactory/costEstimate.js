@@ -23,11 +23,16 @@ export function estimateToolSchemaTokens(parameters) {
  * Compute comparative token footprint and runtime cost across all three routes.
  */
 export function estimateServiceCosts(service) {
-    const toolCount = Math.max(1, service.tools.length);
-    const rawSchemaTokens = service.tools.reduce((total, tool) => total + estimateToolSchemaTokens(tool.parameters), 0);
+    const tools = Array.isArray(service.tools) ? service.tools : [];
+    const toolCount = Math.max(1, tools.length);
+    const rawSchemaTokens = tools.reduce((total, tool) => total + estimateToolSchemaTokens(tool.parameters), 0);
+    // Generators synthesize one empty-schema tool when the descriptor has none.
+    const syntheticToolTokens = tools.length === 0
+        ? estimateToolSchemaTokens({ type: 'object', properties: {} })
+        : 0;
     // 1. Native Plugin (HTTP / CLI)
     // Minimal envelope overhead: name, description, parameters schema (~35 tokens per tool)
-    const nativeSchemaTokens = rawSchemaTokens + toolCount * 35;
+    const nativeSchemaTokens = rawSchemaTokens + syntheticToolTokens + toolCount * 35;
     const nativePerCallTokens = 120; // Compact direct return payload
     const nativePlugin = {
         route: 'native_plugin',
@@ -39,7 +44,7 @@ export function estimateServiceCosts(service) {
     };
     // 2. Python Bridge Plugin
     // Slightly higher envelope overhead for bridge parameter marshalling (~45 tokens per tool)
-    const bridgeSchemaTokens = rawSchemaTokens + toolCount * 45;
+    const bridgeSchemaTokens = rawSchemaTokens + syntheticToolTokens + toolCount * 45;
     const bridgePerCallTokens = 150; // JSON stdin/stdout pipe payload
     const pythonBridge = {
         route: 'python_bridge',
@@ -51,7 +56,7 @@ export function estimateServiceCosts(service) {
     };
     // 3. MCP Server
     // MCP requires full JSON-RPC schema envelope, inputSchema wrapping, and server capabilities (~160 tokens per tool)
-    const mcpSchemaTokens = rawSchemaTokens + toolCount * 160 + 120;
+    const mcpSchemaTokens = rawSchemaTokens + syntheticToolTokens + toolCount * 160 + 120;
     const mcpPerCallTokens = 420; // Full JSON-RPC 2.0 result envelope with text/content arrays
     const mcpMultiplier = Number((mcpSchemaTokens / Math.max(1, nativeSchemaTokens)).toFixed(1));
     const mcpServer = {
