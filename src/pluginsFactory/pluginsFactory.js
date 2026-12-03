@@ -466,6 +466,9 @@ export class PluginsFactory {
         if (parsed.username || parsed.password) {
             return 'Endpoint must not embed credentials. Use authEnvVar instead.';
         }
+        if (parsed.search || parsed.hash) {
+            return 'Endpoint must not include query strings or fragments. Put query parameters in httpPath.';
+        }
         return null;
     }
     /**

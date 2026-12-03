@@ -429,7 +429,7 @@ test('PluginsFactory: rejects non-HTTP endpoints before scaffolding', async () =
     const tools: ServiceDescriptor['tools'] = [
       { name: 'get_item', description: 'Get', parameters: { type: 'object', properties: {} } }
     ];
-    for (const endpoint of ['javascript:alert(1)', 'not-a-url', 'ftp://example.com/file', 'https://user:pass@example.com']) {
+    for (const endpoint of ['javascript:alert(1)', 'not-a-url', 'ftp://example.com/file', 'https://user:pass@example.com', 'https://api.example.com?key=1', 'https://api.example.com/base#frag']) {
       const service: ServiceDescriptor = {
         name: 'bad-endpoint',
         description: 'Endpoint probe',
