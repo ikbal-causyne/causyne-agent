@@ -1280,9 +1280,10 @@ async function scanLocalChromeTabs(): Promise<void> {
     dom.cdpSyncStatus.textContent = `No Chrome debugging port found on ${port}. Enable chrome://inspect/#remote-debugging or launch Chrome with --remote-debugging-port=${port}.`;
     return;
   }
-  const data = await res.json() as { port: number; tabs?: Array<{ id: string; title?: string; url?: string }> };
-  const tabs = data.tabs || [];
-  dom.cdpSyncStatus.textContent = `${tabs.length} open tab(s) on port ${data.port}`;
+  const data = await res.json().catch(() => null) as { port?: number; tabs?: Array<{ id: string; title?: string; url?: string }> } | null;
+  const tabs = Array.isArray(data?.tabs) ? data.tabs : [];
+  const resolvedPort = typeof data?.port === 'number' && data.port > 0 ? data.port : port;
+  dom.cdpSyncStatus.textContent = `${tabs.length} open tab(s) on port ${resolvedPort}`;
   for (const tab of tabs) {
     const row = document.createElement('div');
     row.className = 'sync-row';
@@ -1293,12 +1294,12 @@ async function scanLocalChromeTabs(): Promise<void> {
     openOnly.type = 'button';
     openOnly.className = 'btn-ghost';
     openOnly.textContent = 'Open';
-    openOnly.addEventListener('click', () => { void syncChromeTab(data.port, tab.id, false); });
+    openOnly.addEventListener('click', () => { void syncChromeTab(resolvedPort, tab.id, false); });
     const syncBtn = document.createElement('button');
     syncBtn.type = 'button';
     syncBtn.className = 'btn-primary';
     syncBtn.textContent = 'Import tab';
-    syncBtn.addEventListener('click', () => { void syncChromeTab(data.port, tab.id, true); });
+    syncBtn.addEventListener('click', () => { void syncChromeTab(resolvedPort, tab.id, true); });
     row.appendChild(title);
     row.appendChild(openOnly);
     row.appendChild(syncBtn);
