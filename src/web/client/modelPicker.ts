@@ -69,7 +69,7 @@ async function selectModel(provider: string, model: string): Promise<void> {
     body: JSON.stringify({ provider, model })
   });
   if (!res.ok) return;
-  const data = await res.json() as { provider?: string; model?: string };
+  const data = (await res.json().catch(() => null) as { provider?: string; model?: string } | null) ?? {};
   state.activeProvider = data.provider || provider;
   state.activeModel = data.model || model;
   const cleanModel = String(state.activeModel || '').split('/').pop() || state.activeProvider;
@@ -85,7 +85,7 @@ async function disconnectOpenRouterAccount(): Promise<void> {
     body: JSON.stringify({ action: 'disconnect', provider: 'openrouter' })
   });
   if (!res.ok) return;
-  const data = await res.json() as { provider?: string; model?: string };
+  const data = (await res.json().catch(() => null) as { provider?: string; model?: string } | null) ?? {};
   state.activeProvider = data.provider || state.activeProvider;
   state.activeModel = data.model || state.activeModel;
   state.modelNotice = 'Disconnected OpenRouter account.';
@@ -425,9 +425,10 @@ export async function loadModels(mode?: string): Promise<void> {
   }
   const qs = isRefresh ? '?refresh=1' : (isLive ? '?live=1' : '');
   try {
-    const res = await fetch(apiUrl(`/api/models${qs}`), { headers: authHeaders() });
-    if (!res.ok) return;
-    const data = await res.json() as ModelsResponse;
+    const res = await fetch(apiUrl(`/api/models${qs}`), { headers: authHeaders() }).catch(() => null);
+    if (!res || !res.ok) return;
+    const data = await res.json().catch(() => null) as ModelsResponse | null;
+    if (!data) return;
     state.models = data;
     if (!state.modelTab) state.modelTab = data.initialTab || 'acp';
     if (data.activeProvider) state.activeProvider = data.activeProvider;
