@@ -30,6 +30,18 @@ function normalizeServiceDescriptor(args) {
     }
     assertOptionalString(args.serviceDescription, 'serviceDescription');
     assertOptionalString(args.endpoint, 'endpoint');
+    if (args.endpoint !== undefined && args.endpoint.trim()) {
+        let parsed;
+        try {
+            parsed = new URL(args.endpoint);
+        }
+        catch {
+            throw new Error('"endpoint" must be a valid URL.');
+        }
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+            throw new Error('"endpoint" must use http or https.');
+        }
+    }
     assertOptionalString(args.authEnvVar, 'authEnvVar');
     if (args.authEnvVar !== undefined && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(args.authEnvVar)) {
         throw new Error('"authEnvVar" must be a valid environment variable name.');

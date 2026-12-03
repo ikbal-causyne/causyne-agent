@@ -1318,3 +1318,21 @@ test('plugins_factory tool rejects blank binary and module names', async () => {
   assert.equal(blankModule.success, false);
   assert.match(blankModule.error ?? '', /pythonModule.*non-empty/);
 });
+
+test('plugins_factory tool rejects invalid endpoints during assessment', async () => {
+  const invalid = await pluginsFactoryTool.execute({
+    action: 'assess',
+    serviceName: 'invalid-endpoint',
+    endpoint: 'ftp://example.com'
+  });
+  assert.equal(invalid.success, false);
+  assert.match(invalid.error ?? '', /http or https/);
+
+  const malformed = await pluginsFactoryTool.execute({
+    action: 'assess',
+    serviceName: 'malformed-endpoint',
+    endpoint: 'not-a-url'
+  });
+  assert.equal(malformed.success, false);
+  assert.match(malformed.error ?? '', /valid URL/);
+});
