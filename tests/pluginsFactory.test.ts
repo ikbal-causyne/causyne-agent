@@ -1300,3 +1300,21 @@ test('plugins_factory tool execution: assess and scaffold actions work via tool 
   }
 });
 
+
+test('plugins_factory tool rejects blank binary and module names', async () => {
+  const blankBinary = await pluginsFactoryTool.execute({
+    action: 'assess',
+    serviceName: 'blank-binary',
+    cliBinary: '   '
+  });
+  assert.equal(blankBinary.success, false);
+  assert.match(blankBinary.error ?? '', /cliBinary.*non-empty/);
+
+  const blankModule = await pluginsFactoryTool.execute({
+    action: 'assess',
+    serviceName: 'blank-module',
+    pythonModule: ''
+  });
+  assert.equal(blankModule.success, false);
+  assert.match(blankModule.error ?? '', /pythonModule.*non-empty/);
+});

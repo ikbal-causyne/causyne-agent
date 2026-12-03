@@ -84,6 +84,12 @@ function normalizeServiceDescriptor(args: PluginsFactoryArgs): ServiceDescriptor
   }
   assertOptionalString(args.cliBinary, 'cliBinary');
   assertOptionalString(args.pythonModule, 'pythonModule');
+  if (args.cliBinary !== undefined && !args.cliBinary.trim()) {
+    throw new Error('"cliBinary" must be a non-empty string when provided.');
+  }
+  if (args.pythonModule !== undefined && !args.pythonModule.trim()) {
+    throw new Error('"pythonModule" must be a non-empty string when provided.');
+  }
   if (args.capabilities !== undefined) {
     if (!Array.isArray(args.capabilities)) {
       throw new Error('"capabilities" must be an array.');
@@ -265,10 +271,12 @@ export const pluginsFactoryTool = {
         },
         cliBinary: {
           type: 'string',
+          minLength: 1,
           description: 'Binary executable name for CLI plugins (e.g. "ffmpeg", "yt-dlp").'
         },
         pythonModule: {
           type: 'string',
+          minLength: 1,
           description: 'Python package/module name for Python bridges (e.g. "bpy", "torch").'
         },
         tools: {
