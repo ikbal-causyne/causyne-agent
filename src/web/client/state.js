@@ -207,9 +207,12 @@ export function toClientWorkspaceRelativePath(rawPath, workspaceRoot = state.wor
 export function buildWorkspacePreviewUrl(relPath, cacheBust = true) {
     const base = (state.previewBaseUrl || '').replace(/\/+$/, '');
     const rel = toClientWorkspaceRelativePath(relPath);
-    if (!base || !rel || rel.includes('..') || rel.startsWith('/'))
+    if (!base || !rel || rel.startsWith('/'))
         return null;
-    const encoded = rel.split('/').filter(Boolean).map((seg) => encodeURIComponent(seg)).join('/');
+    const segments = rel.split('/').filter(Boolean);
+    if (segments.some((seg) => seg === '..' || seg === '.'))
+        return null;
+    const encoded = segments.map((seg) => encodeURIComponent(seg)).join('/');
     if (!encoded)
         return null;
     return cacheBust ? `${base}/${encoded}?_v=${Date.now()}` : `${base}/${encoded}`;
