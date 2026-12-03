@@ -746,10 +746,10 @@ async function togglePluginEnabled(name: string, enabled: boolean, inputEl: HTML
 
 export async function loadDoctorReport(): Promise<void> {
   dom.doctorPre.textContent = 'Loading redacted diagnostics...';
-  const res = await fetch(apiUrl('/api/doctor/report'), { headers: authHeaders() });
-  if (!res.ok) { dom.doctorPre.textContent = 'Unable to load diagnostics.'; return; }
-  const data = await res.json() as { report?: string };
-  dom.doctorPre.textContent = data.report || 'No diagnostics available.';
+  const res = await fetch(apiUrl('/api/doctor/report'), { headers: authHeaders() }).catch(() => null);
+  if (!res || !res.ok) { dom.doctorPre.textContent = 'Unable to load diagnostics.'; return; }
+  const data = await res.json().catch(() => null) as { report?: string } | null;
+  dom.doctorPre.textContent = data?.report || 'No diagnostics available.';
 }
 
 export async function loadLicenseStatus(forceLive: boolean): Promise<void> {

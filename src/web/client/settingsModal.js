@@ -577,13 +577,13 @@ async function togglePluginEnabled(name, enabled, inputEl) {
 }
 export async function loadDoctorReport() {
     dom.doctorPre.textContent = 'Loading redacted diagnostics...';
-    const res = await fetch(apiUrl('/api/doctor/report'), { headers: authHeaders() });
-    if (!res.ok) {
+    const res = await fetch(apiUrl('/api/doctor/report'), { headers: authHeaders() }).catch(() => null);
+    if (!res || !res.ok) {
         dom.doctorPre.textContent = 'Unable to load diagnostics.';
         return;
     }
-    const data = await res.json();
-    dom.doctorPre.textContent = data.report || 'No diagnostics available.';
+    const data = await res.json().catch(() => null);
+    dom.doctorPre.textContent = data?.report || 'No diagnostics available.';
 }
 export async function loadLicenseStatus(forceLive) {
     if (!dom.licenseSummaryEl)
