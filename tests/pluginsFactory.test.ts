@@ -1390,3 +1390,29 @@ test('PluginsFactory: rejects non-string tool path fields from direct descriptor
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('PluginsFactory: rejects blank tool descriptions from direct descriptors', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'causyne-factory-desc-'));
+  try {
+    const factory = new PluginsFactory({
+      pluginsDir: path.join(tmpDir, 'plugins'),
+      mcpServersDir: path.join(tmpDir, 'mcp-servers')
+    });
+    const service = {
+      name: 'blank-desc',
+      description: 'Description probe',
+      serviceKind: 'http_api',
+      endpoint: 'https://api.example.com',
+      tools: [{
+        name: 'get_item',
+        description: '   ',
+        parameters: { type: 'object', properties: {} }
+      }]
+    } as unknown as ServiceDescriptor;
+    const result = await factory.scaffold(factory.assess(service));
+    assert.equal(result.success, false);
+    assert.match(result.error ?? '', /non-empty description/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

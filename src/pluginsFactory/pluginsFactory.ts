@@ -436,6 +436,9 @@ export class PluginsFactory {
         return `Duplicate tool name "${tool.name}".`;
       }
       seen.add(tool.name);
+      if (typeof tool.description !== 'string' || !tool.description.trim()) {
+        return `Tool "${tool.name}" requires a non-empty description.`;
+      }
       if (!tool.parameters || tool.parameters.type !== 'object') {
         return `Tool "${tool.name}" parameters must be an object JSON schema.`;
       }
