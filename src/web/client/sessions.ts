@@ -163,10 +163,12 @@ export function renderSessionList(): void {
 }
 
 export async function loadSessions(): Promise<void> {
-  const res = await fetch(apiUrl('/api/sessions'), { headers: authHeaders() });
-  if (!res.ok) return;
-  const data = await res.json() as { sessions?: SessionSummary[] };
-  state.sessions = data.sessions || [];
+  const res = await fetch(apiUrl('/api/sessions'), { headers: authHeaders() }).catch(() => null);
+  if (!res || !res.ok) return;
+  const data = await res.json().catch(() => null) as { sessions?: SessionSummary[] } | null;
+  // Keep the current sidebar instead of blanking it on a transient bad response.
+  if (!data || !Array.isArray(data.sessions)) return;
+  state.sessions = data.sessions;
   renderSessionList();
 }
 

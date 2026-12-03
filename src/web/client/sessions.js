@@ -150,11 +150,14 @@ export function renderSessionList() {
     dom.sessionListEl.scrollTop = prevScroll;
 }
 export async function loadSessions() {
-    const res = await fetch(apiUrl('/api/sessions'), { headers: authHeaders() });
-    if (!res.ok)
+    const res = await fetch(apiUrl('/api/sessions'), { headers: authHeaders() }).catch(() => null);
+    if (!res || !res.ok)
         return;
-    const data = await res.json();
-    state.sessions = data.sessions || [];
+    const data = await res.json().catch(() => null);
+    // Keep the current sidebar instead of blanking it on a transient bad response.
+    if (!data || !Array.isArray(data.sessions))
+        return;
+    state.sessions = data.sessions;
     renderSessionList();
 }
 export function saveCurrentSessionWorkspace() {
