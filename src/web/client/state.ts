@@ -147,7 +147,8 @@ function cleanLivenessLabel(raw: string): string {
     return clean ? `${clean.charAt(0).toUpperCase()}${clean.slice(1)}` : 'Working';
   }
   const stripped = text.replace(/causyne[-_]browser[_:]/gi, '').replace(/\.\.\.$/, '').trim();
-  return stripped.length > 32 ? `${stripped.slice(0, 31).trimEnd()}…` : (stripped || 'Working');
+  const chars = Array.from(stripped);
+  return chars.length > 32 ? `${chars.slice(0, 31).join('').trimEnd()}…` : (stripped || 'Working');
 }
 
 export function setLiveness(active: boolean, label: string): void {
