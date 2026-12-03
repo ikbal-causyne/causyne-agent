@@ -769,7 +769,8 @@ export async function checkDocumentExternalChange(relPath: string): Promise<void
   if (!rec || rec.isDraftOnly || !rec.version || rec.loading) return;
   const res = await fetch(apiUrl(`/api/file/stat?path=${encodeURIComponent(relPath)}`), { headers: authHeaders() }).catch(() => null);
   if (!res || !res.ok) return;
-  const st = await res.json() as { exists?: boolean; version?: string };
+  const st = await res.json().catch(() => null) as { exists?: boolean; version?: string } | null;
+  if (!st || openDocs.get(relPath) !== rec || rec.loading) return;
   if (st.exists && st.version && st.version !== rec.version) {
     if (!rec.dirty) {
       await loadDocumentFromDisk(relPath, { forceReload: true });
