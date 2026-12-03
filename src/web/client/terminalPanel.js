@@ -468,7 +468,10 @@ export async function loadTerminalSessions() {
     const res = await fetch(apiUrl('/api/terminal/sessions'), { headers: authHeaders() }).catch(() => null);
     if (!res || !res.ok)
         return;
-    const data = await res.json();
+    const data = await res.json().catch(() => null);
+    // A malformed payload must not wipe the tabs of sessions that are still running.
+    if (!data)
+        return;
     if (Array.isArray(data.shells)) {
         state.availableShells = data.shells;
         hydrateStartShellOptions(data.shells);

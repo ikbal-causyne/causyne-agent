@@ -488,10 +488,12 @@ export function selectTerminalSession(sessionId: string): void {
 export async function loadTerminalSessions(): Promise<void> {
   const res = await fetch(apiUrl('/api/terminal/sessions'), { headers: authHeaders() }).catch(() => null);
   if (!res || !res.ok) return;
-  const data = await res.json() as {
+  const data = await res.json().catch(() => null) as {
     sessions?: TerminalSessionPayload[];
     shells?: AvailableShellPayload[];
-  };
+  } | null;
+  // A malformed payload must not wipe the tabs of sessions that are still running.
+  if (!data) return;
   if (Array.isArray(data.shells)) {
     state.availableShells = data.shells;
     hydrateStartShellOptions(data.shells);
