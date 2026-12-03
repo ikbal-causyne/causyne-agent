@@ -391,6 +391,14 @@ export class PluginsFactory {
             if (!tool.parameters || tool.parameters.type !== 'object') {
                 return `Tool "${tool.name}" parameters must be an object JSON schema.`;
             }
+            if (tool.httpPath !== undefined) {
+                const httpPath = tool.httpPath;
+                if (httpPath.startsWith('//') ||
+                    httpPath.includes('\\') ||
+                    /^[A-Za-z][A-Za-z0-9+.-]*:/.test(httpPath)) {
+                    return `Tool "${tool.name}" httpPath must be a relative path, received "${httpPath}".`;
+                }
+            }
         }
         return null;
     }

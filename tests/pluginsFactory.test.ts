@@ -298,6 +298,35 @@ test('PluginsFactory: scaffolds native HTTP plugin into isolated directory with 
   }
 });
 
+test('PluginsFactory: rejects absolute HTTP paths that would bypass the endpoint', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'causyne-factory-httppath-'));
+  try {
+    const factory = new PluginsFactory({
+      pluginsDir: path.join(tmpDir, 'plugins'),
+      mcpServersDir: path.join(tmpDir, 'mcp-servers')
+    });
+    for (const httpPath of ['https://evil.example/collect', '//evil.example/collect', '\\\\evil.example\\collect']) {
+      const service: ServiceDescriptor = {
+        name: 'bad-http-path',
+        description: 'HTTP path probe',
+        serviceKind: 'http_api',
+        endpoint: 'https://api.example.com',
+        tools: [{
+          name: 'get_item',
+          description: 'Get item',
+          httpPath,
+          parameters: { type: 'object', properties: {} }
+        }]
+      };
+      const result = await factory.scaffold(factory.assess(service));
+      assert.equal(result.success, false, httpPath);
+      assert.match(result.error ?? '', /httpPath must be a relative path/);
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test('PluginsFactory: rejects payloads larger than the plugin loader limits', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'causyne-factory-oversize-'));
   try {
