@@ -1442,3 +1442,33 @@ test('PluginsFactory: rejects malformed parameter schemas from direct descriptor
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('PluginsFactory: reports digest failures instead of throwing on forced scaffolds', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'causyne-factory-digest-'));
+  try {
+    const pluginsDir = path.join(tmpDir, 'plugins');
+    const targetDir = path.join(pluginsDir, 'digest-probe');
+    fs.mkdirSync(targetDir, { recursive: true });
+    fs.symlinkSync('/etc/hosts', path.join(targetDir, 'extra-link'));
+    const factory = new PluginsFactory({
+      pluginsDir,
+      mcpServersDir: path.join(tmpDir, 'mcp-servers')
+    });
+    const service: ServiceDescriptor = {
+      name: 'digest-probe',
+      description: 'Digest probe',
+      serviceKind: 'http_api',
+      endpoint: 'https://api.example.com',
+      tools: [{
+        name: 'ping',
+        description: 'Ping',
+        parameters: { type: 'object', properties: {} }
+      }]
+    };
+    const result = await factory.scaffold(factory.assess(service), { force: true });
+    assert.equal(result.success, false);
+    assert.match(result.error ?? '', /Failed to finalize|symlink/i);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

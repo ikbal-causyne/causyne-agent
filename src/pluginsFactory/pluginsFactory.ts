@@ -357,11 +357,26 @@ export class PluginsFactory {
     let instructions: string;
 
     if (!isMcp) {
-      // Calculate plugin digest
-      digest = computePluginDirectoryDigest(targetDir);
-
-      // Record disabled state in state.json next to the scaffolded plugin.
-      this.recordPluginState(normalizedName, digest, baseDir);
+      try {
+        digest = computePluginDirectoryDigest(targetDir);
+        this.recordPluginState(normalizedName, digest, baseDir);
+      } catch (err) {
+        if (createdRoot) {
+          try {
+            fs.rmSync(targetDir, { recursive: true, force: true });
+          } catch {
+            // Preserve the original digest failure.
+          }
+        }
+        return {
+          success: false,
+          route,
+          targetDirectory: targetDir,
+          createdFiles: [],
+          instructions: '',
+          error: `Failed to finalize ${normalizedName}: ${err instanceof Error ? err.message : String(err)}`
+        };
+      }
 
       instructions = [
         `Custom plugin '${normalizedName}' successfully scaffolded at: ${targetDir}`,
