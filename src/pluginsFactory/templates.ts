@@ -604,10 +604,11 @@ ${service.description}
 - **Capabilities Required**: \`${capabilities.join(', ')}\`
 
 ## Prerequisites
-Ensure Python 3 is installed:
+Ensure Python 3 is installed (\`python3\` on macOS/Linux, \`python\` on Windows):
 \`\`\`bash
 python3 --version
 \`\`\`
+Set \`CAUSYNE_PYTHON\` to use a specific interpreter or virtual environment.
 
 ## Security & Activation
 This plugin is created disabled. Review the code in \`bridge.py\` and \`index.js\`, then enable:

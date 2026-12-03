@@ -49,6 +49,9 @@ test('E2E: generated Python bridge actually executes python3 and communicates vi
     const indexJs = path.join(targetDir, 'index.js');
     assert.ok(fs.existsSync(bridgePy));
     assert.ok(fs.existsSync(indexJs));
+    const readme = fs.readFileSync(path.join(targetDir, 'README.md'), 'utf8');
+    assert.match(readme, /CAUSYNE_PYTHON/);
+    assert.match(readme, /Windows/);
 
     // Test Python script directly via stdin/stdout
     const pyResult = await new Promise<{ success: boolean; result?: unknown }>((resolve, reject) => {
