@@ -1416,3 +1416,29 @@ test('PluginsFactory: rejects blank tool descriptions from direct descriptors', 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('PluginsFactory: rejects malformed parameter schemas from direct descriptors', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'causyne-factory-params-'));
+  try {
+    const factory = new PluginsFactory({
+      pluginsDir: path.join(tmpDir, 'plugins'),
+      mcpServersDir: path.join(tmpDir, 'mcp-servers')
+    });
+    const service = {
+      name: 'bad-params',
+      description: 'Schema probe',
+      serviceKind: 'http_api',
+      endpoint: 'https://api.example.com',
+      tools: [{
+        name: 'get_item',
+        description: 'Get',
+        parameters: { type: 'object', properties: [] }
+      }]
+    } as unknown as ServiceDescriptor;
+    const result = await factory.scaffold(factory.assess(service));
+    assert.equal(result.success, false);
+    assert.match(result.error ?? '', /parameters\.properties must be an object/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

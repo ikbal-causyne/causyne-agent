@@ -442,6 +442,18 @@ export class PluginsFactory {
       if (!tool.parameters || tool.parameters.type !== 'object') {
         return `Tool "${tool.name}" parameters must be an object JSON schema.`;
       }
+      if (
+        tool.parameters.properties !== undefined &&
+        (tool.parameters.properties === null || typeof tool.parameters.properties !== 'object' || Array.isArray(tool.parameters.properties))
+      ) {
+        return `Tool "${tool.name}" parameters.properties must be an object.`;
+      }
+      if (
+        tool.parameters.required !== undefined &&
+        (!Array.isArray(tool.parameters.required) || tool.parameters.required.some(item => typeof item !== 'string'))
+      ) {
+        return `Tool "${tool.name}" parameters.required must be an array of strings.`;
+      }
       if (tool.httpMethod !== undefined && !HTTP_METHODS.has(tool.httpMethod)) {
         return `Tool "${tool.name}" has invalid httpMethod "${String(tool.httpMethod)}".`;
       }
