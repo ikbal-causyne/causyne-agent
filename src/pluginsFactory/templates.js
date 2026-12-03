@@ -682,7 +682,8 @@ function handleRequest(request) {
 
     case 'tools/call': {
       const toolName = params?.name;
-      const toolArgs = params?.arguments || {};
+      const rawArgs = params?.arguments;
+      const toolArgs = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? rawArgs : {};
       const found = TOOLS.find(t => t.name === toolName);
 
       if (!found) {

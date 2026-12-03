@@ -242,7 +242,8 @@ test('E2E: generated MCP server answers unknown tools with -32602 and non-object
       'null',
       '123',
       '[1,2]',
-      JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'missing_tool' } })
+      JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'missing_tool' } }),
+      JSON.stringify({ jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 'known_tool', arguments: 'not-an-object' } })
     ].join('\n') + '\n';
 
     const output = await new Promise<string>((resolve, reject) => {
@@ -257,13 +258,16 @@ test('E2E: generated MCP server answers unknown tools with -32602 and non-object
     });
 
     const replies = output.trim().split('\n').map(line => JSON.parse(line));
-    assert.equal(replies.length, 4, 'every malformed or failing request receives exactly one reply');
+    assert.equal(replies.length, 5, 'every malformed or failing request receives exactly one reply');
     for (const reply of replies.slice(0, 3)) {
       assert.equal(reply.id, null);
       assert.equal(reply.error.code, -32600);
     }
     assert.equal(replies[3].id, 7);
     assert.equal(replies[3].error.code, -32602);
+    assert.equal(replies[4].id, 8);
+    const echoed = JSON.parse(replies[4].result.content[0].text);
+    assert.deepEqual(echoed.echo, {});
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
