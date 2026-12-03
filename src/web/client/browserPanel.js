@@ -780,7 +780,11 @@ export async function refreshLiveBrowserState(ensureStarted) {
     const res = await fetch(apiUrl(`/api/browser/state${qs}`), { headers: authHeaders() }).catch(() => null);
     if (!res || !res.ok || epoch !== browserSessionEpoch)
         return;
-    applyLiveBrowserFrame(await res.json(), epoch);
+    const frame = await res.json().catch(() => null);
+    // Re-check the epoch: the session can switch while the body is still being read.
+    if (!frame || epoch !== browserSessionEpoch)
+        return;
+    applyLiveBrowserFrame(frame, epoch);
 }
 export async function runBrowserAction(payload) {
     const epoch = browserSessionEpoch;
