@@ -862,8 +862,8 @@ async function saveVaultApiKey(): Promise<void> {
   }).catch(() => null);
   dom.vaultKeyInput.value = '';
   if (!res || !res.ok) { dom.vaultStatusEl.textContent = 'Could not save key.'; return; }
-  const data = await res.json() as { provider?: string };
-  dom.vaultStatusEl.textContent = `Saved for ${data.provider || provider}.`;
+  const data = await res.json().catch(() => null) as { provider?: string } | null;
+  dom.vaultStatusEl.textContent = `Saved for ${data?.provider || provider}.`;
   void callbacks.loadHealth();
   void callbacks.loadModels();
   void loadSettingsOverview();
