@@ -207,6 +207,28 @@ test('PluginsFactory: invalid route preferences fall back to heuristics', () => 
   assert.equal(assessRoute(stored).recommendedRoute, 'native_plugin');
 });
 
+test('PluginsFactory: Python keyword routing uses whole words', () => {
+  const base: ServiceDescriptor = {
+    name: 'keyword-probe',
+    description: 'Plain integration',
+    serviceKind: 'custom',
+    tools: [{ name: 'query', description: 'Query', parameters: { type: 'object', properties: {} } }]
+  };
+  assert.equal(assessRoute(base).recommendedRoute, 'native_plugin');
+
+  const pythonic = assessRoute({ ...base, name: 'pythonic-branding', description: 'A branding page' });
+  assert.equal(pythonic.recommendedRoute, 'native_plugin');
+
+  const dns = assessRoute({ ...base, name: 'dns-resolver', description: 'Resolve DNS records over HTTP' });
+  assert.equal(dns.recommendedRoute, 'native_plugin');
+
+  const davinci = assessRoute({ ...base, name: 'davinci-workflow', description: 'DaVinci Resolve automation' });
+  assert.equal(davinci.recommendedRoute, 'python_bridge');
+
+  const pytorch = assessRoute({ ...base, name: 'vision-lab', description: 'Built with PyTorch' });
+  assert.equal(pytorch.recommendedRoute, 'python_bridge');
+});
+
 test('PluginsFactory: explicit service kinds outrank Python keyword heuristics', () => {
   const base: ServiceDescriptor = {
     name: 'transport-probe',

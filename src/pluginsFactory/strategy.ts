@@ -23,7 +23,7 @@ const PYTHON_KEYWORDS = [
   'tensorflow',
   'keras',
   'blender',
-  'resolve',
+  'davinci',
   'bpy',
   'da_vinci',
   'sympy',
@@ -32,12 +32,15 @@ const PYTHON_KEYWORDS = [
   'huggingface'
 ];
 
+function normalizeKeywords(value: string): string {
+  return ` ${value.toLowerCase().replace(/[-_]+/g, ' ')} `;
+}
+
 function isPythonSpecific(service: ServiceDescriptor): boolean {
   if (service.serviceKind === 'python_sdk') return true;
   if (service.pythonModule && service.pythonModule.trim()) return true;
-  const nameLower = service.name.toLowerCase();
-  const descLower = (service.description || '').toLowerCase();
-  return PYTHON_KEYWORDS.some(kw => nameLower.includes(kw) || descLower.includes(kw));
+  const haystack = normalizeKeywords(service.name) + normalizeKeywords(service.description || '');
+  return PYTHON_KEYWORDS.some(keyword => haystack.includes(normalizeKeywords(keyword)));
 }
 
 const ROUTE_KINDS: RouteKind[] = ['native_plugin', 'python_bridge', 'mcp_server'];
