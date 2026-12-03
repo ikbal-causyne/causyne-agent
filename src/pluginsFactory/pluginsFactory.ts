@@ -37,6 +37,10 @@ import type {
   ServiceToolDescriptor
 } from './types.js';
 
+const MAX_MANIFEST_BYTES = 64 * 1024;
+const MAX_ENTRY_BYTES = 512 * 1024;
+const MAX_PLUGIN_BYTES = 2 * 1024 * 1024;
+const MAX_PLUGIN_FILES = 128;
 const NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const TOOL_NAME_PATTERN = /^[a-z][a-z0-9_-]{0,63}$/;
 const MAX_TOOLS = 32;
@@ -278,6 +282,20 @@ export class PluginsFactory {
       payload = generateMcpServerScaffold(normalizedService);
     }
 
+    if (!isMcp) {
+      const payloadError = this.validatePayload(payload.files);
+      if (payloadError) {
+        return {
+          success: false,
+          route,
+          targetDirectory: targetDir,
+          createdFiles: [],
+          instructions: '',
+          error: payloadError
+        };
+      }
+    }
+
     if (options.dryRun) {
       return {
         success: true,
@@ -377,6 +395,27 @@ export class PluginsFactory {
       result.digest = digest;
     }
     return result;
+  }
+
+  private validatePayload(files: Array<{ relativePath: string; content: string }>): string | null {
+    if (files.length > MAX_PLUGIN_FILES) {
+      return `Plugin exceeds ${MAX_PLUGIN_FILES} files.`;
+    }
+    let totalBytes = 0;
+    for (const file of files) {
+      const bytes = Buffer.byteLength(file.content, 'utf8');
+      if (file.relativePath === 'plugin.json' && bytes > MAX_MANIFEST_BYTES) {
+        return `plugin.json exceeds ${MAX_MANIFEST_BYTES} bytes. Shorten descriptions or parameter schemas.`;
+      }
+      if (file.relativePath === 'index.js' && bytes > MAX_ENTRY_BYTES) {
+        return `index.js exceeds ${MAX_ENTRY_BYTES} bytes. Shorten descriptions or parameter schemas.`;
+      }
+      totalBytes += bytes;
+    }
+    if (totalBytes > MAX_PLUGIN_BYTES) {
+      return `Plugin exceeds ${MAX_PLUGIN_BYTES} bytes in total.`;
+    }
+    return null;
   }
 
   /**

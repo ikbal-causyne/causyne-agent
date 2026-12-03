@@ -298,6 +298,31 @@ test('PluginsFactory: scaffolds native HTTP plugin into isolated directory with 
   }
 });
 
+test('PluginsFactory: rejects payloads larger than the plugin loader limits', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'causyne-factory-oversize-'));
+  try {
+    const pluginsDir = path.join(tmpDir, 'plugins');
+    const factory = new PluginsFactory({
+      pluginsDir,
+      mcpServersDir: path.join(tmpDir, 'mcp-servers')
+    });
+    const service: ServiceDescriptor = {
+      name: 'oversize',
+      description: 'x'.repeat(70 * 1024),
+      serviceKind: 'http_api',
+      endpoint: 'https://api.example.com',
+      tools: [{ name: 'get_item', description: 'Get', parameters: { type: 'object', properties: {} } }]
+    };
+
+    const result = await factory.scaffold(factory.assess(service));
+    assert.equal(result.success, false);
+    assert.match(result.error ?? '', /plugin\.json exceeds/);
+    assert.equal(fs.existsSync(path.join(pluginsDir, 'oversize')), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test('PluginsFactory: refuses to overwrite symlinked plugin files', async (t) => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'causyne-factory-filelink-'));
   try {
