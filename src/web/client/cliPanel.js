@@ -30,14 +30,14 @@ export async function loadCliCommands() {
     const res = await fetch(apiUrl('/api/commands'), { headers: authHeaders() }).catch(() => null);
     if (!res || !res.ok)
         return;
-    const data = await res.json();
-    state.cliCommands = data.commands || [];
+    const data = await res.json().catch(() => null);
+    state.cliCommands = Array.isArray(data?.commands) ? data.commands : [];
 }
 export async function loadCliOverview() {
     const res = await fetch(apiUrl('/api/cli/overview'), { headers: authHeaders() }).catch(() => null);
     if (!res || !res.ok)
         return;
-    const d = await res.json();
+    const d = await res.json().catch(() => null) ?? {};
     const parts = [
         `${d.commandsCount || 0} commands`,
         `${d.skillsCount || 0} skills`
@@ -145,7 +145,11 @@ export async function runZeroSpendProbe() {
         dom.cliConsoleEl.textContent = 'Connection test failed.';
         return;
     }
-    const data = await res.json();
+    const data = await res.json().catch(() => null);
+    if (!data) {
+        dom.cliConsoleEl.textContent = 'Connection test returned an invalid response.';
+        return;
+    }
     dom.cliConsoleEl.textContent = data.report || 'Completed.';
     dom.cliStatusEl.textContent = `${data.summary?.passedCount || 0} connected`;
 }

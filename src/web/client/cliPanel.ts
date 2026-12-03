@@ -41,20 +41,20 @@ export function renderCliQuickGrid(): void {
 export async function loadCliCommands(): Promise<void> {
   const res = await fetch(apiUrl('/api/commands'), { headers: authHeaders() }).catch(() => null);
   if (!res || !res.ok) return;
-  const data = await res.json() as { commands?: CliCommandEntry[] };
-  state.cliCommands = data.commands || [];
+  const data = await res.json().catch(() => null) as { commands?: CliCommandEntry[] } | null;
+  state.cliCommands = Array.isArray(data?.commands) ? data.commands : [];
 }
 
 export async function loadCliOverview(): Promise<void> {
   const res = await fetch(apiUrl('/api/cli/overview'), { headers: authHeaders() }).catch(() => null);
   if (!res || !res.ok) return;
-  const d = await res.json() as {
+  const d = (await res.json().catch(() => null) as {
     commandsCount?: number;
     skillsCount?: number;
     checkpoints?: unknown[];
     mcpServers?: unknown[];
     tasks?: unknown[];
-  };
+  } | null) ?? {};
   const parts = [
     `${d.commandsCount || 0} commands`,
     `${d.skillsCount || 0} skills`
@@ -150,7 +150,8 @@ export async function runZeroSpendProbe(): Promise<void> {
   dom.cliConsoleEl.textContent = 'Checking local Ollama and configured providers...';
   const res = await fetch(apiUrl('/api/doctor/probe'), { method: 'POST', headers: authHeaders() }).catch(() => null);
   if (!res || !res.ok) { dom.cliConsoleEl.textContent = 'Connection test failed.'; return; }
-  const data = await res.json() as { report?: string; summary?: { passedCount?: number } };
+  const data = await res.json().catch(() => null) as { report?: string; summary?: { passedCount?: number } } | null;
+  if (!data) { dom.cliConsoleEl.textContent = 'Connection test returned an invalid response.'; return; }
   dom.cliConsoleEl.textContent = data.report || 'Completed.';
   dom.cliStatusEl.textContent = `${data.summary?.passedCount || 0} connected`;
 }
