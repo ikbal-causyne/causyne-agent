@@ -1536,3 +1536,25 @@ test('plugins_factory tool rejects httpPath fragments', async () => {
   assert.equal(result.success, false);
   assert.match(result.error ?? '', /unsafe httpPath/);
 });
+
+test('PluginsFactory: rejects null tool entries without throwing', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'causyne-factory-null-tool-'));
+  try {
+    const factory = new PluginsFactory({
+      pluginsDir: path.join(tmpDir, 'plugins'),
+      mcpServersDir: path.join(tmpDir, 'mcp-servers')
+    });
+    const service = {
+      name: 'null-tool',
+      description: 'Null tool probe',
+      serviceKind: 'http_api',
+      endpoint: 'https://api.example.com',
+      tools: [null]
+    } as unknown as ServiceDescriptor;
+    const result = await factory.scaffold(factory.assess(service));
+    assert.equal(result.success, false);
+    assert.match(result.error ?? '', /index 0 must be an object/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

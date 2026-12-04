@@ -34,7 +34,7 @@ export function estimateServiceCosts(service: ServiceDescriptor): RouteCostCompa
   const tools = Array.isArray(service.tools) ? service.tools : [];
   const toolCount = Math.max(1, tools.length);
   const rawSchemaTokens = tools.reduce(
-    (total, tool) => total + estimateToolSchemaTokens(tool.parameters),
+    (total, tool) => total + estimateToolSchemaTokens(tool?.parameters),
     0
   );
   // Generators synthesize one empty-schema tool when the descriptor has none.

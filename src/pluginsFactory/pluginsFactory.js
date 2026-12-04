@@ -409,7 +409,11 @@ export class PluginsFactory {
             return `Plugin exceeds ${MAX_TOOLS} tools.`;
         }
         const seen = new Set();
-        for (const tool of tools) {
+        for (let index = 0; index < tools.length; index += 1) {
+            const tool = tools[index];
+            if (!tool || typeof tool !== 'object' || Array.isArray(tool)) {
+                return `Tool at index ${index} must be an object.`;
+            }
             if (!TOOL_NAME_PATTERN.test(tool.name)) {
                 return `Invalid tool name "${tool.name}". Must match ^[a-z][a-z0-9_-]{0,63}$`;
             }

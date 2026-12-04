@@ -25,7 +25,7 @@ export function estimateToolSchemaTokens(parameters) {
 export function estimateServiceCosts(service) {
     const tools = Array.isArray(service.tools) ? service.tools : [];
     const toolCount = Math.max(1, tools.length);
-    const rawSchemaTokens = tools.reduce((total, tool) => total + estimateToolSchemaTokens(tool.parameters), 0);
+    const rawSchemaTokens = tools.reduce((total, tool) => total + estimateToolSchemaTokens(tool?.parameters), 0);
     // Generators synthesize one empty-schema tool when the descriptor has none.
     const syntheticToolTokens = tools.length === 0
         ? estimateToolSchemaTokens({ type: 'object', properties: {} })

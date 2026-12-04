@@ -50,7 +50,7 @@ export function assessRoute(
   userPreference?: RouteKind
 ): FactoryRouteProposal {
   const costComparison = estimateServiceCosts(service);
-  const capabilityQuery = [service.name, ...service.tools.map(tool => tool.name)].join(' ');
+  const capabilityQuery = [service.name, ...service.tools.map(tool => tool?.name)].join(' ');
   const existingCapability = findExistingCapability(capabilityQuery);
   const reasonWithCapability = (reason: string): string => {
     if (!existingCapability.covered) return reason;
