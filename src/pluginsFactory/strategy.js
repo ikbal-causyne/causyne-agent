@@ -29,7 +29,7 @@ const PYTHON_KEYWORDS = [
     'huggingface'
 ];
 function normalizeKeywords(value) {
-    return ` ${value.toLowerCase().replace(/[-_]+/g, ' ')} `;
+    return ` ${String(value ?? '').toLowerCase().replace(/[-_]+/g, ' ')} `;
 }
 function isPythonSpecific(service) {
     if (service.serviceKind === 'python_sdk')

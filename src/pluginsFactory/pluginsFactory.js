@@ -104,6 +104,16 @@ export class PluginsFactory {
      */
     async scaffold(proposal, options = {}) {
         const service = proposal.service;
+        if (typeof service.name !== 'string') {
+            return {
+                success: false,
+                route: proposal.recommendedRoute,
+                targetDirectory: '',
+                createdFiles: [],
+                instructions: '',
+                error: 'Invalid service name. Must match ^[a-z0-9][a-z0-9-]{0,63}$'
+            };
+        }
         const normalizedName = service.name.trim().toLowerCase();
         if (!NAME_PATTERN.test(normalizedName)) {
             return {
