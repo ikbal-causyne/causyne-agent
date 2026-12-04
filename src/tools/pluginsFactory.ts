@@ -117,6 +117,12 @@ function normalizeServiceDescriptor(args: PluginsFactoryArgs): ServiceDescriptor
   if (args.authType !== undefined && !AUTH_TYPES.has(args.authType)) {
     throw new Error(`Invalid authType "${String(args.authType)}".`);
   }
+  if (args.authType !== undefined && args.authType !== 'none' && !args.authEnvVar) {
+    throw new Error(`"authEnvVar" is required when authType is "${args.authType}".`);
+  }
+  if (args.authType === 'none' && args.authEnvVar !== undefined) {
+    throw new Error('"authEnvVar" cannot be combined with authType "none".');
+  }
   if (args.userPreferredRoute !== undefined && !ROUTE_KINDS.has(args.userPreferredRoute)) {
     throw new Error(`Invalid userPreferredRoute "${String(args.userPreferredRoute)}".`);
   }

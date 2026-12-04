@@ -1472,3 +1472,22 @@ test('PluginsFactory: reports digest failures instead of throwing on forced scaf
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('plugins_factory tool requires consistent auth configuration', async () => {
+  const missingEnv = await pluginsFactoryTool.execute({
+    action: 'assess',
+    serviceName: 'auth-missing',
+    authType: 'bearer'
+  });
+  assert.equal(missingEnv.success, false);
+  assert.match(missingEnv.error ?? '', /authEnvVar.*required/);
+
+  const contradictory = await pluginsFactoryTool.execute({
+    action: 'assess',
+    serviceName: 'auth-none',
+    authType: 'none',
+    authEnvVar: 'API_KEY'
+  });
+  assert.equal(contradictory.success, false);
+  assert.match(contradictory.error ?? '', /cannot be combined/);
+});
