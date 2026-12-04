@@ -307,6 +307,8 @@ test('E2E: generated Native CLI plugin runs system binary and captures stdout/st
     assert.equal(scaffold.success, true);
 
     const indexJs = path.join(scaffold.targetDirectory, 'index.js');
+    const cliSource = fs.readFileSync(indexJs, 'utf8');
+    assert.match(cliSource, /typeof val === 'object' \? JSON\.stringify\(val\)/);
     const imported = await import(`file://${indexJs}`);
     assert.equal(typeof imported.execute, 'function');
 

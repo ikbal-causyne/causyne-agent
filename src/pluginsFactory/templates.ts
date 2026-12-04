@@ -317,7 +317,7 @@ export async function ${fnName}(args = {}, context = {}) {
   for (const [key, val] of Object.entries(args || {})) {
     if (val === true) cliArgs.push(\`--\${key}\`);
     else if (val !== false && val !== null && val !== undefined) {
-      cliArgs.push(\`--\${key}\`, String(val));
+      cliArgs.push(\`--\${key}\`, typeof val === 'object' ? JSON.stringify(val) : String(val));
     }
   }
 
