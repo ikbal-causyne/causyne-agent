@@ -1603,3 +1603,25 @@ test('PluginsFactory: rejects non-string service names without throwing', async 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('PluginsFactory: rejects non-array tool collections without throwing', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'causyne-factory-tools-'));
+  try {
+    const factory = new PluginsFactory({
+      pluginsDir: path.join(tmpDir, 'plugins'),
+      mcpServersDir: path.join(tmpDir, 'mcp-servers')
+    });
+    const service = {
+      name: 'bad-tools',
+      description: 'Tools probe',
+      serviceKind: 'http_api',
+      endpoint: 'https://api.example.com',
+      tools: 'not-an-array'
+    } as unknown as ServiceDescriptor;
+    const result = await factory.scaffold(factory.assess(service));
+    assert.equal(result.success, false);
+    assert.match(result.error ?? '', /tools must be an array/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

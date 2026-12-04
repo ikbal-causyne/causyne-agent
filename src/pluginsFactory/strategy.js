@@ -42,7 +42,7 @@ function isPythonSpecific(service) {
 const ROUTE_KINDS = ['native_plugin', 'python_bridge', 'mcp_server'];
 export function assessRoute(service, userPreference) {
     const costComparison = estimateServiceCosts(service);
-    const capabilityQuery = [service.name, ...service.tools.map(tool => tool?.name)].join(' ');
+    const capabilityQuery = [service.name, ...(Array.isArray(service.tools) ? service.tools : []).map(tool => tool?.name)].join(' ');
     const existingCapability = findExistingCapability(capabilityQuery);
     const reasonWithCapability = (reason) => {
         if (!existingCapability.covered)

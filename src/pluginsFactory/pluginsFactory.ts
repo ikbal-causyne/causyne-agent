@@ -184,6 +184,17 @@ export class PluginsFactory {
     }
     const isMcp = route === 'mcp_server';
 
+    if (!Array.isArray(service.tools)) {
+      return {
+        success: false,
+        route,
+        targetDirectory: '',
+        createdFiles: [],
+        instructions: '',
+        error: 'Service tools must be an array.'
+      };
+    }
+
     const toolError = this.validateTools(service.tools);
     if (toolError) {
       return {
