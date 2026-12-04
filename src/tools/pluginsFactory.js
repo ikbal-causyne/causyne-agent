@@ -173,7 +173,7 @@ function normalizeServiceDescriptor(args) {
     }
     const desc = {
         name: normalizedServiceName,
-        description: args.serviceDescription || `Custom integration for ${normalizedServiceName}`,
+        description: args.serviceDescription?.trim() || `Custom integration for ${normalizedServiceName}`,
         serviceKind: args.serviceKind || 'custom',
         tools
     };

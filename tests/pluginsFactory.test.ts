@@ -1491,3 +1491,13 @@ test('plugins_factory tool requires consistent auth configuration', async () => 
   assert.equal(contradictory.success, false);
   assert.match(contradictory.error ?? '', /cannot be combined/);
 });
+
+test('plugins_factory tool replaces whitespace-only descriptions with a fallback', async () => {
+  const result = await pluginsFactoryTool.execute({
+    action: 'assess',
+    serviceName: 'blank-description',
+    serviceDescription: '   '
+  });
+  assert.equal(result.success, true);
+  assert.equal(result.proposal?.service.description, 'Custom integration for blank-description');
+});

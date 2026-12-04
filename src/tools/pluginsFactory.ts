@@ -226,7 +226,7 @@ function normalizeServiceDescriptor(args: PluginsFactoryArgs): ServiceDescriptor
 
   const desc: ServiceDescriptor = {
     name: normalizedServiceName,
-    description: args.serviceDescription || `Custom integration for ${normalizedServiceName}`,
+    description: args.serviceDescription?.trim() || `Custom integration for ${normalizedServiceName}`,
     serviceKind: args.serviceKind || 'custom',
     tools
   };
