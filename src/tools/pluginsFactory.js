@@ -29,6 +29,9 @@ function normalizeServiceDescriptor(args) {
         throw new Error('"serviceName" must match ^[a-zA-Z0-9][a-zA-Z0-9-]{0,63}$.');
     }
     assertOptionalString(args.serviceDescription, 'serviceDescription');
+    if (args.serviceDescription !== undefined && args.serviceDescription.length > 2000) {
+        throw new Error('"serviceDescription" must not exceed 2000 characters.');
+    }
     assertOptionalString(args.endpoint, 'endpoint');
     if (args.endpoint !== undefined && args.endpoint.trim()) {
         let parsed;

@@ -116,6 +116,16 @@ export class PluginsFactory {
             };
         }
         const normalizedService = { ...service, name: normalizedName };
+        if (typeof service.description !== 'string' || service.description.length > 2000) {
+            return {
+                success: false,
+                route: proposal.recommendedRoute,
+                targetDirectory: '',
+                createdFiles: [],
+                instructions: '',
+                error: 'Service description must be a string of at most 2000 characters.'
+            };
+        }
         const route = proposal.userConfirmedRoute ?? proposal.recommendedRoute;
         if (route !== 'native_plugin' && route !== 'python_bridge' && route !== 'mcp_server') {
             return {

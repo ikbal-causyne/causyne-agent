@@ -368,10 +368,14 @@ test('PluginsFactory: rejects payloads larger than the plugin loader limits', as
     });
     const service: ServiceDescriptor = {
       name: 'oversize',
-      description: 'x'.repeat(70 * 1024),
+      description: 'Oversized manifest probe',
       serviceKind: 'http_api',
       endpoint: 'https://api.example.com',
-      tools: [{ name: 'get_item', description: 'Get', parameters: { type: 'object', properties: {} } }]
+      tools: Array.from({ length: 32 }, (_, index) => ({
+        name: `get_item_${index}`,
+        description: 'x'.repeat(2000),
+        parameters: { type: 'object', properties: {} }
+      }))
     };
 
     const result = await factory.scaffold(factory.assess(service));
@@ -1500,4 +1504,14 @@ test('plugins_factory tool replaces whitespace-only descriptions with a fallback
   });
   assert.equal(result.success, true);
   assert.equal(result.proposal?.service.description, 'Custom integration for blank-description');
+});
+
+test('plugins_factory tool rejects descriptions over the manifest limit', async () => {
+  const result = await pluginsFactoryTool.execute({
+    action: 'assess',
+    serviceName: 'long-description',
+    serviceDescription: 'x'.repeat(2001)
+  });
+  assert.equal(result.success, false);
+  assert.match(result.error ?? '', /2000 characters/);
 });
