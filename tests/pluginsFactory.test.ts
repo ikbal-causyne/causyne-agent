@@ -1515,3 +1515,13 @@ test('plugins_factory tool rejects descriptions over the manifest limit', async 
   assert.equal(result.success, false);
   assert.match(result.error ?? '', /2000 characters/);
 });
+
+test('plugins_factory tool rejects blank endpoints when provided', async () => {
+  const result = await pluginsFactoryTool.execute({
+    action: 'assess',
+    serviceName: 'blank-endpoint',
+    endpoint: '   '
+  });
+  assert.equal(result.success, false);
+  assert.match(result.error ?? '', /endpoint.*non-empty/);
+});

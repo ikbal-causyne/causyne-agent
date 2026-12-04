@@ -81,6 +81,9 @@ function normalizeServiceDescriptor(args: PluginsFactoryArgs): ServiceDescriptor
     throw new Error('"serviceDescription" must not exceed 2000 characters.');
   }
   assertOptionalString(args.endpoint, 'endpoint');
+  if (args.endpoint !== undefined && !args.endpoint.trim()) {
+    throw new Error('"endpoint" must be a non-empty string when provided.');
+  }
   if (args.endpoint !== undefined && args.endpoint.trim()) {
     let parsed: URL;
     try {
