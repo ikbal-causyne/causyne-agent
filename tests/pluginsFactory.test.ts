@@ -1558,3 +1558,26 @@ test('PluginsFactory: rejects null tool entries without throwing', async () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('PluginsFactory: rejects non-array capabilities without throwing', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'causyne-factory-caps-'));
+  try {
+    const factory = new PluginsFactory({
+      pluginsDir: path.join(tmpDir, 'plugins'),
+      mcpServersDir: path.join(tmpDir, 'mcp-servers')
+    });
+    const service = {
+      name: 'bad-caps',
+      description: 'Capability probe',
+      serviceKind: 'http_api',
+      endpoint: 'https://api.example.com',
+      capabilities: 42,
+      tools: [{ name: 'ping', description: 'Ping', parameters: { type: 'object', properties: {} } }]
+    } as unknown as ServiceDescriptor;
+    const result = await factory.scaffold(factory.assess(service));
+    assert.equal(result.success, false);
+    assert.match(result.error ?? '', /Capabilities must be an array/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

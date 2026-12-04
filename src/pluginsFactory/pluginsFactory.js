@@ -149,7 +149,7 @@ export class PluginsFactory {
                 error: toolError
             };
         }
-        const capabilityError = this.validateCapabilities(service.capabilities || []);
+        const capabilityError = this.validateCapabilities(service.capabilities);
         if (capabilityError) {
             return {
                 success: false,
@@ -457,6 +457,10 @@ export class PluginsFactory {
         return null;
     }
     validateCapabilities(capabilities) {
+        if (capabilities === undefined || capabilities === null)
+            return null;
+        if (!Array.isArray(capabilities))
+            return 'Capabilities must be an array.';
         for (const capability of capabilities) {
             if (!CAPABILITIES.has(capability)) {
                 return `Unknown capability "${capability}".`;
