@@ -443,6 +443,7 @@ export class PluginsFactory {
             if (tool.httpPath !== undefined) {
                 const httpPath = tool.httpPath;
                 if (httpPath.startsWith('//') ||
+                    httpPath.includes('#') ||
                     httpPath.includes('\\') ||
                     /^[A-Za-z][A-Za-z0-9+.-]*:/.test(httpPath)) {
                     return `Tool "${tool.name}" httpPath must be a relative path, received "${httpPath}".`;

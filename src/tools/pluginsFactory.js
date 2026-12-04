@@ -127,6 +127,7 @@ function normalizeServiceDescriptor(args) {
             const hp = t.httpPath.trim();
             const stripped = hp.replace(/^\/+/, '');
             if (/[\x00-\x1f\x7f]/.test(hp) ||
+                hp.includes('#') ||
                 /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(hp) ||
                 hp.startsWith('//') ||
                 hp.startsWith('///') ||

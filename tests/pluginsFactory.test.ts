@@ -1525,3 +1525,14 @@ test('plugins_factory tool rejects blank endpoints when provided', async () => {
   assert.equal(result.success, false);
   assert.match(result.error ?? '', /endpoint.*non-empty/);
 });
+
+test('plugins_factory tool rejects httpPath fragments', async () => {
+  const result = await pluginsFactoryTool.execute({
+    action: 'assess',
+    serviceName: 'fragment-path',
+    endpoint: 'https://api.example.com',
+    tools: [{ name: 'get_item', description: 'Get', httpPath: '/items#frag' }]
+  });
+  assert.equal(result.success, false);
+  assert.match(result.error ?? '', /unsafe httpPath/);
+});

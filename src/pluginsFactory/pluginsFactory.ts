@@ -492,6 +492,7 @@ export class PluginsFactory {
         const httpPath = tool.httpPath;
         if (
           httpPath.startsWith('//') ||
+          httpPath.includes('#') ||
           httpPath.includes('\\') ||
           /^[A-Za-z][A-Za-z0-9+.-]*:/.test(httpPath)
         ) {
