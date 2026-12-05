@@ -85,6 +85,10 @@ export const state = {
     previewBaseUrl: '',
     lastScrollTop: 0,
     attachments: [],
+    inlineComments: [],
+    docPreviewDevice: 'desktop',
+    docPreviewRotated: false,
+    docInspectActive: false,
     currentDir: '',
     parentDir: '',
     studioTab: 'start',
@@ -205,7 +209,7 @@ export function toClientWorkspaceRelativePath(rawPath, workspaceRoot = state.wor
     }
     return cleaned.replace(/^\/+/, '').replace(/^\.\//, '');
 }
-export function buildWorkspacePreviewUrl(relPath, cacheBust = true) {
+export function buildWorkspacePreviewUrl(relPath, cacheBust = true, enableInspector = false) {
     const base = (state.previewBaseUrl || '').replace(/\/+$/, '');
     const rel = toClientWorkspaceRelativePath(relPath);
     if (!base || !rel || rel.startsWith('/'))
@@ -216,7 +220,12 @@ export function buildWorkspacePreviewUrl(relPath, cacheBust = true) {
     const encoded = segments.map((seg) => encodeURIComponent(seg)).join('/');
     if (!encoded)
         return null;
-    return cacheBust ? `${base}/${encoded}?_v=${Date.now()}` : `${base}/${encoded}`;
+    const params = [];
+    if (cacheBust)
+        params.push(`_v=${Date.now()}`);
+    if (enableInspector)
+        params.push('_inspect=1');
+    return params.length > 0 ? `${base}/${encoded}?${params.join('&')}` : `${base}/${encoded}`;
 }
 export function applyTheme(theme) {
     const next = theme === 'light' ? 'light' : 'dark';
@@ -267,7 +276,7 @@ export function updateComposerMetrics() {
     dom.promptInput.style.height = 'auto';
     const nextH = Math.min(200, Math.max(26, dom.promptInput.scrollHeight));
     dom.promptInput.style.height = `${nextH}px`;
-    const hasText = Boolean((dom.promptInput.value || '').trim());
+    const hasText = Boolean((dom.promptInput.value || '').trim()) || state.inlineComments.length > 0;
     const streaming = state.activeController !== null;
     dom.sendBtn.classList.toggle('ready', !streaming && hasText);
     dom.sendBtn.classList.toggle('stopping', streaming);

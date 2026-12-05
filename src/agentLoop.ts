@@ -65,7 +65,7 @@ import {
 } from './planCache.js';
 import { routedConfig } from './modelRouter.js';
 import { assessStep, isThrashing } from './uncertainty.js';
-import { assessDecisionRequirement, isMutatingToolCall, requiresImplementationPlan } from './decisionPolicy.js';
+import { assessDecisionRequirement, isMutatingToolCall, requiresImplementationPlan, shouldExposeDecisionTool } from './decisionPolicy.js';
 import { normalizePeerPlanEntries, extractLivePlanFromText, stripToolCallMarkup, stripThinkBlocks, extractToolCallJsonObjects, resolveToolCallEnvelopeArguments } from './implementationPlan.js';
 import { isWholeFileDeletion, requiresToolApproval, withToolAutonomyMode } from './approvalPolicy.js';
 import { evaluateEnterprisePolicy } from './enterprisePolicy.js';
@@ -260,7 +260,7 @@ ${AGENT_USER_POLICY}
 - **Proportional Exploration & No Blind Patching**: When the user names specific target files, read them directly instead of running redundant repository scans or \`git log\`. When targets are unspecified, inspect relevant docs/configs/structure first; never blindly scaffold template web files in an existing non-web project. Base edits on observed file contents; prefer \`apply_patch\` for multi-file edits and \`fs_edit\` for single-file surgical changes.
 - **Verification Loop**: After editing code, run the project's actual tests, typecheck, or build commands (e.g., \`node --test\`, \`tsc --noEmit\`, \`npm test\`, \`pytest\`). State only observed results and checks.
 - **Code Quality**: Write clear, runnable, idiomatic code following existing project conventions without trivial inline comments or TODO placeholders. Preserve unrelated behavior.
-- **Planning & Decisions**: Batch independent read-only calls together. Use \`update_plan\` only for genuinely complex multi-stage implementations (keep one step \`in_progress\`). Use \`request_decision\` only when a material architecture/product/security choice genuinely blocks progress.
+- **Planning & Decisions**: Batch independent read-only calls together. Use \`update_plan\` only for genuinely complex multi-stage implementations (keep one step \`in_progress\`). Use \`request_decision\` whenever a significant architecture choice, breaking/destructive change, confirmation, or genuinely underspecified multi-step build needs user direction: ALWAYS invoke \`request_decision\` (provide 3 concise options with \`recommended: true\` on the strongest choice; the UI automatically adds an \`Other\` free-text option) instead of typing clarifying questions in plain text. Skip \`request_decision\` for casual chat, quick factual queries, obvious targeted bug fixes, or requests where the user already stated their direction clearly.
 - **Git Commits**: Follow the target repository's commit message conventions and project instructions (such as \`AGENTS.md\` or \`git log\`) when committing changes.
 - **Permission Presets & Safety Boundaries**:
   - **Read Only (\`read-only\`)**: Inspect files, search code, and read documentation only; file modifications and mutating shell commands are blocked.
@@ -1713,11 +1713,13 @@ export class AgentLoop {
     const normalized = {
       requestId: request.id,
       optionId: typeof answer.optionId === 'string' ? answer.optionId : null,
+      ...(Array.isArray(answer.selectedOptionIds) ? { selectedOptionIds: answer.selectedOptionIds } : {}),
       label: answer.label.trim(),
-      custom: answer.custom === true
+      custom: answer.custom === true,
+      ...(Array.isArray(answer.answers) ? { answers: answer.answers } : {})
     };
     if (request.ephemeral !== true) this._decisionAnswers.set(fingerprint, normalized);
-    if (request.kind === 'architecture') this._decisionResolved = true;
+    if (request.kind === 'architecture' || this._decisionRequirement.required) this._decisionResolved = true;
     // The user's answer can change what the work needs (a framework, a medium).
     if (request.ephemeral !== true) this.routeTools({ source: 'plan', text: normalized.label });
     this.emitEvent({ type: 'decision_result', request, answer: normalized });
@@ -1982,7 +1984,10 @@ export class AgentLoop {
       this._implementationPlanSeeded = false;
     }
     this._decisionAnswers = new Map();
-    this._decisionRequirement = assessDecisionRequirement(this.userPrompt || '');
+    const isInteractiveSession = (this as any).nonInteractive !== true && (this.subagentDepth || 0) === 0;
+    this._decisionRequirement = isInteractiveSession
+      ? assessDecisionRequirement(this.userPrompt || '')
+      : { required: false, kind: 'architecture', reason: '' };
     this._decisionResolved = !this._decisionRequirement.required;
     this._taskStartedAt = performance.now();
     this._totalPlanMs = 0;
@@ -1996,12 +2001,12 @@ export class AgentLoop {
         this.taskShape?.archetype || '',
         this.taskShape?.confidence || ''
       );
-      // request_decision is comparatively large and most tasks never need it.
-      // On providers without server-side schema deferral, expose it from the
-      // first model call only when the deterministic task policy found an
-      // unresolved durable choice. This keeps the resident prompt within its
-      // measured budget without making the checkpoint undiscoverable.
-      if (this._decisionRequirement.required) this.unlockedTools.add('request_decision');
+      // Expose request_decision proactively for interactive actionable sessions so the model
+      // can surface an inline 3-option + Other decision card whenever it reaches a significant
+      // architecture, product, security, or destructive confirmation point without extra discovery hops.
+      if (this._decisionRequirement.required || shouldExposeDecisionTool(this.userPrompt, isInteractiveSession)) {
+        this.unlockedTools.add('request_decision');
+      }
 
       // Reuse a known route before the first model call. Exact keyword-set
       // matches are always eligible; fuzzy reuse requires at least medium task

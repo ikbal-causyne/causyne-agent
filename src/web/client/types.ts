@@ -176,12 +176,38 @@ export interface DecisionOption {
   id?: string;
   label?: string;
   description?: string;
+  recommended?: boolean;
+}
+
+export interface DecisionQuestionPayload {
+  id?: string;
+  header?: string;
+  question?: string;
+  reason?: string;
+  multiSelect?: boolean;
+  allowCustom?: boolean;
+  options?: DecisionOption[];
 }
 
 export interface DecisionRequestPayload {
   id?: string;
+  kind?: string;
+  header?: string;
   question?: string;
+  reason?: string;
+  multiSelect?: boolean;
+  allowCustom?: boolean;
   options?: DecisionOption[];
+  questions?: DecisionQuestionPayload[];
+}
+
+export interface DecisionResultPayload {
+  requestId?: string;
+  optionId?: string | null;
+  selectedOptionIds?: string[];
+  label?: string;
+  custom?: boolean;
+  skipped?: boolean;
 }
 
 export interface PlanItemPayload {
@@ -225,6 +251,7 @@ export interface StreamEventPayload {
   dataModel?: Record<string, unknown>;
   value?: unknown;
   request?: DecisionRequestPayload;
+  answer?: DecisionResultPayload | null;
   totalTokens?: number;
   sessionTokens?: number;
   promptTokens?: number;
@@ -258,6 +285,7 @@ export interface AssistantTurnHandle {
   deleteUiSurface?(surfaceId: string): void;
   addApproval(ev: StreamEventPayload): void;
   addDecision(reqObj: DecisionRequestPayload): void;
+  resolveDecisionCard?(requestId: string, answer: DecisionResultPayload | null): void;
   addNotice(msg: string): void;
   addError(msg: string, retryText?: string, code?: string): void;
   addInterrupted(msg: string, retryText?: string): void;
@@ -296,6 +324,19 @@ export interface TerminalSessionPayload {
   scrollbackBytes: number;
 }
 
+export interface InlineCommentRef {
+  id: string;
+  kind: 'code' | 'text' | 'diff' | 'element';
+  path: string;
+  startLine?: number | undefined;
+  endLine?: number | undefined;
+  snippet: string;
+  comment?: string | undefined;
+  selector?: string | undefined;
+  tag?: string | undefined;
+  styles?: Record<string, string> | undefined;
+}
+
 export interface AppState {
   sessionId: string | null;
   sessions: SessionSummary[];
@@ -315,6 +356,10 @@ export interface AppState {
   previewBaseUrl: string;
   lastScrollTop: number;
   attachments: string[];
+  inlineComments: InlineCommentRef[];
+  docPreviewDevice: 'desktop' | 'tablet' | 'mobile';
+  docPreviewRotated: boolean;
+  docInspectActive: boolean;
   currentDir: string;
   parentDir: string;
   studioTab: string;

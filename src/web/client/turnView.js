@@ -5,6 +5,7 @@ import { renderMarkdownInto } from './markdown.js';
 import { createStreamSmoother } from './streamSmoother.js';
 import { buildArtifactDeckSurface, buildServerLaunchSurface } from './uiSurface/catalog.js';
 import { isSafeUiHttpUrl, mountUiSurface } from './uiSurface/renderer.js';
+import { mountDecisionCard } from './decisionCard.js';
 let callbacks = {
     openFile: async () => { },
     openInCanvas: () => { },
@@ -349,7 +350,7 @@ export function appendUserTurn(prompt, attachments, animate = false) {
         for (const p of attachments) {
             const tag = document.createElement('span');
             tag.className = 'attach-tag';
-            tag.textContent = `@${p}`;
+            tag.textContent = p.startsWith('UI ') ? p : `@${p}`;
             line.appendChild(tag);
         }
         turn.appendChild(line);
@@ -512,6 +513,7 @@ export function createAssistantTurn(promptForRetry, opts) {
     let runningSteps = 0;
     const stepKinds = [];
     const toolCards = new Map();
+    const decisionCards = new Map();
     const artifactEntries = new Map();
     let artifactDeckSurface = null;
     let serverLaunchSurface = null;
@@ -821,6 +823,9 @@ export function createAssistantTurn(promptForRetry, opts) {
                     turn.dataset.hasFeedback = 'true';
                 else
                     delete turn.dataset.hasFeedback;
+                for (const card of decisionCards.values()) {
+                    card.dispose();
+                }
                 renderActionsRow();
                 announceStatus(next === 'up' ? 'Marked response helpful.' : 'Cleared feedback.');
                 if (effectiveSessionId && effectiveFeedbackIdx !== null) {
@@ -831,6 +836,9 @@ export function createAssistantTurn(promptForRetry, opts) {
                                 turn.dataset.hasFeedback = 'true';
                             else
                                 delete turn.dataset.hasFeedback;
+                            for (const card of decisionCards.values()) {
+                                card.dispose();
+                            }
                             renderActionsRow();
                         }
                     });
@@ -850,6 +858,9 @@ export function createAssistantTurn(promptForRetry, opts) {
                     turn.dataset.hasFeedback = 'true';
                 else
                     delete turn.dataset.hasFeedback;
+                for (const card of decisionCards.values()) {
+                    card.dispose();
+                }
                 renderActionsRow();
                 announceStatus(next === 'down' ? 'Marked response not helpful.' : 'Cleared feedback.');
                 if (effectiveSessionId && effectiveFeedbackIdx !== null) {
@@ -860,6 +871,9 @@ export function createAssistantTurn(promptForRetry, opts) {
                                 turn.dataset.hasFeedback = 'true';
                             else
                                 delete turn.dataset.hasFeedback;
+                            for (const card of decisionCards.values()) {
+                                card.dispose();
+                            }
                             renderActionsRow();
                         }
                     });
@@ -1324,87 +1338,40 @@ export function createAssistantTurn(promptForRetry, opts) {
         addDecision(reqObj) {
             if (!reqObj || typeof reqObj !== 'object')
                 return;
-            const box = document.createElement('div');
-            box.className = 'decision-card';
-            const q = document.createElement('div');
-            q.className = 'decision-q';
-            q.textContent = reqObj.question || 'Choose how to proceed:';
-            box.appendChild(q);
-            const optsWrap = document.createElement('div');
-            optsWrap.className = 'decision-options';
-            const optButtons = [];
-            let resolved = false;
-            const customInput = document.createElement('input');
-            const customBtn = document.createElement('button');
-            const submitChoice = async (optionId, label, custom) => {
-                if (resolved || !label)
-                    return;
-                resolved = true;
-                for (const b of optButtons)
-                    b.disabled = true;
-                customInput.disabled = true;
-                customBtn.disabled = true;
+            const reqId = String(reqObj.id || '');
+            if (reqId && decisionCards.has(reqId))
+                return;
+            markOutputArrived();
+            const mounted = mountDecisionCard(reqObj, async (payload) => {
+                setLiveness(true, payload.skipped ? 'Continuing...' : 'Applying decision...');
                 await fetch(apiUrl('/api/decision'), {
                     method: 'POST',
                     headers: authHeaders({ 'Content-Type': 'application/json' }),
                     body: JSON.stringify({
                         sessionId: state.sessionId || undefined,
-                        requestId: reqObj.id || '',
-                        optionId: optionId || null,
-                        label,
-                        custom: Boolean(custom)
+                        requestId: payload.requestId,
+                        optionId: payload.optionId,
+                        ...(payload.selectedOptionIds ? { selectedOptionIds: payload.selectedOptionIds } : {}),
+                        label: payload.label,
+                        custom: payload.custom,
+                        ...(payload.skipped ? { skipped: true } : {}),
+                        ...(payload.answers ? { answers: payload.answers } : {})
                     })
                 }).catch(() => { });
-                optsWrap.textContent = '';
-                const chosen = document.createElement('span');
-                chosen.className = 'pop-sub';
-                chosen.textContent = `Selected: ${label}`;
-                optsWrap.appendChild(chosen);
-            };
-            const options = Array.isArray(reqObj.options) ? reqObj.options : [];
-            for (const opt of options) {
-                const btn = document.createElement('button');
-                btn.type = 'button';
-                btn.className = 'decision-opt-btn';
-                const lbl = document.createElement('span');
-                lbl.className = 'decision-opt-label';
-                lbl.textContent = opt.label || opt.id || 'Option';
-                btn.appendChild(lbl);
-                if (opt.description) {
-                    const desc = document.createElement('span');
-                    desc.className = 'decision-opt-desc';
-                    desc.textContent = opt.description;
-                    btn.appendChild(desc);
-                }
-                btn.addEventListener('click', () => {
-                    void submitChoice(opt.id || null, opt.label || opt.id || '', false);
-                });
-                optButtons.push(btn);
-                optsWrap.appendChild(btn);
-            }
-            const customRow = document.createElement('div');
-            customRow.className = 'decision-custom-row';
-            customInput.type = 'text';
-            customInput.className = 'decision-custom-input';
-            customInput.placeholder = 'Or type a custom answer...';
-            customBtn.type = 'button';
-            customBtn.className = 'btn-ghost';
-            customBtn.textContent = 'Send';
-            customBtn.addEventListener('click', () => { void submitChoice(null, (customInput.value || '').trim(), true); });
-            customInput.addEventListener('keydown', (e) => {
-                if (e.key === 'Enter') {
-                    e.preventDefault();
-                    void submitChoice(null, (customInput.value || '').trim(), true);
-                }
+                updateThreadSpacer();
             });
-            customRow.appendChild(customInput);
-            customRow.appendChild(customBtn);
-            box.appendChild(optsWrap);
-            box.appendChild(customRow);
-            eventsSlot.appendChild(box);
+            decisionCards.set(mounted.requestId, mounted);
+            eventsSlot.appendChild(mounted.root);
             setLiveness(true, 'Waiting for your decision...');
             updateThreadSpacer();
             scrollToBottom(true);
+        },
+        resolveDecisionCard(requestId, answer) {
+            const card = requestId ? decisionCards.get(requestId) : [...decisionCards.values()].pop();
+            if (!card)
+                return;
+            card.settle(answer);
+            updateThreadSpacer();
         },
         addNotice(msg) {
             const card = document.createElement('div');
@@ -1506,6 +1473,9 @@ export function createAssistantTurn(promptForRetry, opts) {
             refreshTimelineHeader(true);
             if (timelineCard && stepCount > 0 && !timelineCard.wasUserToggled())
                 timelineCard.setOpen(false, false);
+            for (const card of decisionCards.values()) {
+                card.dispose();
+            }
             renderActionsRow();
             updateThreadSpacer();
         }
