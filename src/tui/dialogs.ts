@@ -756,14 +756,17 @@ export class DecisionLayer extends Layer {
     for (const [index, option] of this.options.entries()) {
       const selected = index === this.selected;
       const marker = selected ? paint('accent', GLYPHS.arrow) : paint('muted', GLYPHS.dot);
-      rows.push(`${marker} ${selected ? bold(safeDisplay(option.label || '')) : safeDisplay(option.label || '')}`);
-      if (option.description) rows.push(`  ${dim(truncate(safeDisplay(option.description), Math.max(1, width - 2), GLYPHS.ellipsis))}`);
+      const recTag = (option as any).recommended === true ? ` ${paint('accent', '(Recommended)')}` : '';
+      const numPrefix = dim(`${index + 1}.`);
+      rows.push(`${marker} ${numPrefix} ${selected ? bold(safeDisplay(option.label || '')) : safeDisplay(option.label || '')}${recTag}`);
+      if (option.description) rows.push(`     ${dim(truncate(safeDisplay(option.description), Math.max(1, width - 5), GLYPHS.ellipsis))}`);
     }
 
     const safeWidth = Number.isFinite(width) && width > 0 ? Math.floor(width) : 8;
     const safeHeight = Number.isFinite(height) && height > 0 ? Math.floor(height) : rows.length + 2;
     const customSelected = this.selected === this.customIndex;
-    rows.push(`${customSelected ? paint('accent', GLYPHS.arrow) : paint('muted', GLYPHS.dot)} ${customSelected ? bold('Type your own answer') : 'Type your own answer'}`);
+    const otherNum = dim(`${this.options.length + 1}.`);
+    rows.push(`${customSelected ? paint('accent', GLYPHS.arrow) : paint('muted', GLYPHS.dot)} ${otherNum} ${customSelected ? bold('Other (type your own answer)') : 'Other (type your own answer)'}`);
     if (this.customMode) {
       const raw = this.editor.getText();
       const value = cleanDialogText(raw);
@@ -810,6 +813,21 @@ export class DecisionLayer extends Layer {
 
     if (event.name === 'escape') { this.answer(null); return 'close'; }
     const count = this.options.length + 1;
+    if (event.name === 'char' && /^[1-9]$/.test(String(event.text || ''))) {
+      const numIdx = Number.parseInt(String(event.text), 10) - 1;
+      if (numIdx >= 0 && numIdx < this.options.length) {
+        this.selected = numIdx;
+        const option = this.options[numIdx];
+        if (option) {
+          this.answer({ requestId: this.request.id, optionId: option.id, label: option.label, custom: false });
+          return 'close';
+        }
+      } else if (numIdx === this.customIndex) {
+        this.selected = this.customIndex;
+        this.customMode = true;
+        return 'handled';
+      }
+    }
     if (event.name === 'up') { this.selected = (this.selected - 1 + count) % count; return 'handled'; }
     if (event.name === 'down') { this.selected = (this.selected + 1) % count; return 'handled'; }
     if (event.name === 'enter' || event.name === 'return') {

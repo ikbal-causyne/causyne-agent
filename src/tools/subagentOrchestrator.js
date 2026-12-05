@@ -49,6 +49,7 @@ async function executeSubagent(record, parentLoop, parentSignal) {
     if (parentLoop?.autonomyOverride)
         child.autonomyOverride = parentLoop.autonomyOverride;
     // Non-interactive approval boundary: a delegated subagent must never hang waiting for a TTY prompt.
+    child.nonInteractive = true;
     child.waitForApproval = async () => false;
     child.waitForDecision = async () => null;
     child.maxStepsCeiling = record.maxSteps;

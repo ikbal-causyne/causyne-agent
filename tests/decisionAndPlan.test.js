@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import {
   assessDecisionRequirement,
   isMutatingToolCall,
-  requiresImplementationPlan
+  requiresImplementationPlan,
+  shouldExposeDecisionTool
 } from '../src/decisionPolicy.js';
 import { normalizePlanUpdate } from '../src/implementationPlan.js';
 import { requestDecision } from '../src/tools/requestDecision.js';
@@ -164,6 +165,102 @@ describe('structured decision interaction', () => {
     assert.equal(rows.some(row => row.includes('\x1b[2J')), false);
     assert.ok(layer.cursor.x <= 23, `expected cursor.x <= 23, got ${layer.cursor.x}`);
     assert.ok(layer.cursor.y < rows.length, `expected cursor.y < ${rows.length}, got ${layer.cursor.y}`);
+  });
+
+  test('triggers decisions on significant destructive boundaries and underspecified major builds', () => {
+    const destructive = assessDecisionRequirement('Drop and reset the production database schema');
+    assert.equal(destructive.required, true);
+    assert.equal(destructive.kind, 'security');
+
+    const underspecified = assessDecisionRequirement('Build a full-stack SaaS platform for teams');
+    assert.equal(underspecified.required, true);
+    assert.equal(underspecified.kind, 'architecture');
+
+    const specified = assessDecisionRequirement('Build a full-stack SaaS app with Next.js and PostgreSQL');
+    assert.equal(specified.required, false);
+
+    assert.equal(shouldExposeDecisionTool('Build a new billing module with webhooks', true), true);
+    assert.equal(shouldExposeDecisionTool('hello', true), false);
+    assert.equal(shouldExposeDecisionTool('What is TypeScript?', true), false);
+    assert.equal(shouldExposeDecisionTool('Build a new billing module with webhooks', false), false);
+  });
+
+  test('supports recommended options, multiSelect, multi-question batches, and TUI number hotkeys', async () => {
+    let captured = null;
+    const result = await requestDecision.execute({
+      kind: 'architecture',
+      header: 'App Architecture',
+      question: 'Which architecture should we use?',
+      reason: 'Defines state management, persistence, and deployment.',
+      options: [
+        { id: 'modular', label: 'Modular monolith', description: 'Single deployable service with clean domains.', recommended: true },
+        { id: 'edge', label: 'Edge functions', description: 'Stateless workers with managed DB.' },
+        { id: 'micro', label: 'Microservices', description: 'Separate services per domain.' }
+      ],
+      questions: [
+        {
+          header: 'Architecture',
+          question: 'Which architecture should we use?',
+          options: [
+            { id: 'modular', label: 'Modular monolith', description: 'Single deployable service.', recommended: true },
+            { id: 'edge', label: 'Edge functions', description: 'Stateless workers.' },
+            { id: 'micro', label: 'Microservices', description: 'Separate services.' }
+          ]
+        },
+        {
+          header: 'Capabilities',
+          question: 'Which features should be included?',
+          multiSelect: true,
+          options: [
+            { id: 'auth', label: 'Authentication', description: 'Email and OAuth sign-in.' },
+            { id: 'billing', label: 'Billing', description: 'Subscription checkout.' },
+            { id: 'analytics', label: 'Analytics', description: 'Usage metrics dashboard.' }
+          ]
+        }
+      ]
+    }, {
+      parentLoop: {
+        requestDecision: async request => {
+          captured = request;
+          return {
+            requestId: request.id,
+            optionId: 'modular',
+            selectedOptionIds: ['modular', 'auth', 'billing'],
+            label: 'Architecture: Modular monolith | Capabilities: Authentication; Billing',
+            custom: false
+          };
+        }
+      }
+    });
+
+    assert.equal(result.success, true);
+    assert.equal(captured.allowCustom, true);
+    assert.equal(captured.options[0].recommended, true);
+    assert.equal(captured.questions.length, 2);
+    assert.equal(captured.questions[1].multiSelect, true);
+
+    // TUI DecisionLayer number key '1' immediately selects option 1 and renders (Recommended)
+    let picked = null;
+    const numLayer = new DecisionLayer({
+      request: {
+        ...REQUEST,
+        options: [
+          { id: 'node', label: 'Node.js', description: 'Use existing runtime.', recommended: true },
+          { id: 'rust', label: 'Rust', description: 'Introduce native runtime.' }
+        ]
+      },
+      onAnswer: value => { picked = value; }
+    });
+    const renderedRows = numLayer.body(80, 20).join('\n');
+    assert.match(renderedRows, /Recommended/);
+    assert.match(renderedRows, /Other/);
+    assert.equal(numLayer.key({ name: 'char', text: '1' }), 'close');
+    assert.equal(picked.optionId, 'node');
+
+    // Number key '3' opens Other custom answer mode directly
+    const otherLayer = new DecisionLayer({ request: REQUEST });
+    assert.equal(otherLayer.key({ name: 'char', text: '3' }), 'handled');
+    assert.equal(otherLayer.customMode, true);
   });
 
   test('ask helpers guard nullish requests/items and fallbackQuestion resolves null on EOF', async () => {

@@ -505,6 +505,7 @@ export async function runHeadlessTask(taskPrompt, options = {}) {
     if (maxBudgetUsd !== undefined)
         loop.taskCostLimitUsd = maxBudgetUsd;
     // Non-interactive approval boundary: never hang waiting for a TTY prompt.
+    loop.nonInteractive = true;
     loop.waitForApproval = async () => false;
     loop.waitForDecision = async () => null;
     if (format === 'stream-json') {

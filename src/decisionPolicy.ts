@@ -4,6 +4,17 @@ export interface DecisionOption {
   id: string;
   label: string;
   description: string;
+  recommended?: boolean | undefined;
+}
+
+export interface DecisionQuestionItem {
+  id: string;
+  header: string;
+  question: string;
+  reason?: string | undefined;
+  multiSelect?: boolean | undefined;
+  allowCustom: boolean;
+  options: DecisionOption[];
 }
 
 export interface DecisionRequest {
@@ -14,13 +25,28 @@ export interface DecisionRequest {
   reason: string;
   options: DecisionOption[];
   allowCustom: boolean;
+  multiSelect?: boolean | undefined;
+  questions?: DecisionQuestionItem[] | undefined;
+}
+
+export interface DecisionQuestionAnswer {
+  questionId: string;
+  question: string;
+  optionId: string | null;
+  selectedOptionIds: string[];
+  label: string;
+  custom: boolean;
+  skipped: boolean;
 }
 
 export interface DecisionAnswer {
   requestId: string;
   optionId: string | null;
+  selectedOptionIds?: string[] | undefined;
   label: string;
   custom: boolean;
+  skipped?: boolean | undefined;
+  answers?: DecisionQuestionAnswer[] | undefined;
 }
 
 export interface DecisionRequirement {
@@ -154,6 +180,12 @@ function containsAny(text: string, terms: readonly string[]): boolean {
   return terms.some(term => text.includes(term));
 }
 
+const SIGNIFICANT_DESTRUCTIVE_RE = /\b(?:drop|wipe|truncate|purge|reset|destroy|overwrite\s+all|delete\s+all|replace\s+(?:the\s+)?(?:entire|whole|current))\b/i;
+const SIGNIFICANT_BOUNDARY_RE = /\b(?:database|schema|auth|authentication|authorization|billing|payment|payments|production|deployment|architecture|system|security|storage)\b/i;
+const UNDERSPECIFIED_BUILD_RE = /\b(?:build|create|design|redesign|refactor|rebuild|architect)\s+(?:a\s+|an\s+|the\s+|me\s+(?:a\s+|an\s+)?)?(?:full[- ]?stack|saas|platform|backend|web\s+app|mobile\s+app|system|dashboard|auth(?:entication)?\s+system|payment\s+system|api\s+platform)\b/i;
+const CONCRETE_STACK_SPEC_RE = /\b(?:react|next\.?js|vue|svelte|angular|express|fastify|nest\.?js|django|fastapi|flask|rails|spring|postgres(?:ql)?|mysql|sqlite|mongodb|supabase|firebase|prisma|drizzle|tailwind|vanilla\s+(?:js|html|ts)|single[- ]file|html5?|canvas)\b/i;
+const SIMPLE_CHAT_OR_QUERY_RE = /^(?:hi|hello|hey|thanks|thank you|ok|okay|yes|no|continue|what is|who is|when was|where is|why does|how does|explain\b|summarize\b)\b/i;
+
 export function assessDecisionRequirement(prompt: string): DecisionRequirement {
   const raw = String(prompt ?? '').trim();
   const text = raw.toLowerCase();
@@ -161,18 +193,56 @@ export function assessDecisionRequirement(prompt: string): DecisionRequirement {
   const change = containsAny(text, CHANGE_TERMS);
   const alternatives = /\b(?:or|versus|vs\.?)\b/i.test(raw);
   const asksForChoice = /\b(?:which|what should|should we)\b/i.test(raw);
-  const delegatesBroadRedesign = /\b(?:redesign|restructure)\s+(?:the\s+)?(?:architecture|system|runtime|database)\b/i.test(raw);
+  const delegatesBroadRedesign = /\b(?:redesign|restructure|rewrite|rebuild)\s+(?:the\s+)?(?:architecture|system|runtime|database|auth(?:entication)?|storage|backend)\b/i.test(raw);
   const explicit = EXPLICIT_CHOICE_PATTERNS.some(pattern => pattern.test(raw));
 
-  if (!architectural || explicit || (!alternatives && !asksForChoice && !(change && delegatesBroadRedesign))) {
+  if (explicit) {
     return { required: false, kind: 'architecture', reason: '' };
   }
 
-  return {
-    required: true,
-    kind: 'architecture',
-    reason: 'The request reaches a durable architecture boundary with more than one plausible implementation.'
-  };
+  // 1. Explicit architecture alternatives or broad structural redesign.
+  if (architectural && (alternatives || asksForChoice || (change && delegatesBroadRedesign))) {
+    return {
+      required: true,
+      kind: 'architecture',
+      reason: 'The request reaches a durable architecture boundary with more than one plausible implementation.'
+    };
+  }
+
+  // 2. Significant destructive or breaking system changes without explicit direction.
+  if (SIGNIFICANT_DESTRUCTIVE_RE.test(raw) && SIGNIFICANT_BOUNDARY_RE.test(raw)) {
+    return {
+      required: true,
+      kind: 'security',
+      reason: 'The request proposes a high-impact or destructive change across a critical boundary and needs user confirmation.'
+    };
+  }
+
+  // 3. Underspecified major greenfield build/architecture request lacking concrete stack details.
+  if (UNDERSPECIFIED_BUILD_RE.test(raw) && !CONCRETE_STACK_SPEC_RE.test(raw) && raw.length < 180) {
+    return {
+      required: true,
+      kind: 'architecture',
+      reason: 'The build request leaves core architecture and stack choices open; clarifying upfront prevents rework.'
+    };
+  }
+
+  return { required: false, kind: 'architecture', reason: '' };
+}
+
+/**
+ * Expose `request_decision` proactively during interactive sessions on actionable tasks
+ * so the model can surface a structured 3-option + Other card whenever it hits a real
+ * architecture, product, security, or destructive decision mid-task.
+ */
+export function shouldExposeDecisionTool(prompt: string, interactive = true): boolean {
+  if (!interactive) return false;
+  const raw = String(prompt ?? '').trim();
+  if (!raw || raw.length < 12) return false;
+  if (SIMPLE_CHAT_OR_QUERY_RE.test(raw) && !/\b(?:build|create|refactor|redesign|migrate|delete|replace|architecture|choose|decide)\b/i.test(raw)) {
+    return false;
+  }
+  return true;
 }
 
 function extractPreviousCueWord(beforeRaw: string): string {
