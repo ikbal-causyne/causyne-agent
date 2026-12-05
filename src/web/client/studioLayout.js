@@ -96,7 +96,10 @@ export function loadPersistedStudioLayout() {
             || window.localStorage.getItem('causyne/web/studioLayout/v1');
         if (!raw)
             return defaults;
-        const parsed = JSON.parse(raw);
+        const rawParsed = JSON.parse(raw);
+        if (!rawParsed || typeof rawParsed !== 'object' || Array.isArray(rawParsed))
+            return defaults;
+        const parsed = rawParsed;
         const primaryTab = isValidStudioTab(parsed.primaryTab) ? parsed.primaryTab : defaults.primaryTab;
         const splitActive = Boolean(parsed.splitActive);
         const openSeed = Array.isArray(parsed.openTabs)
