@@ -268,7 +268,12 @@ export function analyzeTask(prompt: string, workspaceContext: WorkspaceContext |
   }
 
   const explicitBuildOrCode = /\b(?:build\s+me|create\s+a|make\s+me|develop\s+a|from\s+scratch|new\s+app|new\s+project|scaffold|implement|refactor|write\s+code|fix\s+(?:the\s+)?(?:bug|error|test|build)|compile|deploy|commit|bump\s+version)\b/i.test(text);
+  const explicitMarketplaceOrTravelLookup =
+    /\b(?:shopee|shoppe|tokopedia|lazada|bukalapak|blibli|amazon|ebay|aliexpress|traveloka|tiket\.com|skyscanner|agoda|airbnb|booking\.com|expedia)\b/i.test(text)
+    || (/\b(?:carikan|cariin|tolong\s+cari|find\s+me|look\s+for|compare\s+prices?)\b/i.test(text)
+      && /\b(?:harga|ongkir|produk|handphone|hp\b|laptop|tiket|pesawat|hotel|flight|price|deal|cheapest|link(?:nya)?)\b/i.test(text));
   const explicitBrowserUrlOrPlay = /https?:\/\/\S+/i.test(text)
+    || explicitMarketplaceOrTravelLookup
     || /\b(?:in\s+(?:the\s+)?browser|di\s+browser|play\s+(?:this\s+|the\s+)?game|search\s+(?:the\s+)?web|open\s+(?:this\s+)?(?:site|website|page|link|url))\b/i.test(text);
   if (!lightweightLookup && explicitBrowserUrlOrPlay && !explicitBuildOrCode) {
     bestArchetype = 'browse';

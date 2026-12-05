@@ -158,9 +158,28 @@ export interface LazyPlaybookResult {
 const DESKTOP_PERSONALIZATION_PATTERN =
   /\b(desktop (picture|wallpaper|background|image)|set wallpaper|change wallpaper)\b/i;
 
-// Pure web search / retrieval without UI/frontend construction
+// Pure web search / live browser & marketplace lookup without UI/frontend construction
 const PURE_WEB_SEARCH_PATTERN =
-  /\b(search(ing)? (the )?web|web search|look up online|find on google|brows(e|ing) (the )?web)\b/i;
+  /\b(search(ing)? (the )?web|web search|look up online|find on google|brows(e|ing) (the )?web|in (the )?browser|di browser)\b/i;
+
+const LIVE_MARKETPLACE_OR_BROWSE_PATTERN =
+  /\b(shopee|shoppe|tokopedia|lazada|bukalapak|blibli|amazon|ebay|aliexpress|traveloka|tiket\.com|skyscanner|agoda|airbnb|booking\.com|expedia)\b/i;
+
+function isLiveWebResearchOrBrowseIntent(text: string, taskShape?: unknown): boolean {
+  if (PURE_WEB_SEARCH_PATTERN.test(text)) return true;
+  const shapeArchetype = (taskShape && typeof taskShape === 'object' && 'archetype' in taskShape)
+    ? String((taskShape as { archetype?: unknown }).archetype || '')
+    : '';
+  if (shapeArchetype === 'browse') return true;
+  if (LIVE_MARKETPLACE_OR_BROWSE_PATTERN.test(text)) return true;
+  if (
+    /\b(?:carikan|cariin|tolong\s+cari|find\s+me|look\s+for|compare\s+prices?)\b/i.test(text)
+    && /\b(?:harga|ongkir|produk|handphone|hp\b|laptop|tiket|pesawat|hotel|flight|price|deal|cheapest|link(?:nya)?)\b/i.test(text)
+  ) {
+    return true;
+  }
+  return false;
+}
 
 const WEB_CONSTRUCTION_EXCLUSION =
   /\b(build|create|make|design|develop|scaffold|code|program|css|html|tailwind|component|frontend|front-end|landing page|website|webpage|dashboard)\b/i;
@@ -287,11 +306,16 @@ export function determineToolScope(
     };
   }
 
-  // 2. Pure web research (searching/fetching online information without web app construction)
-  if (PURE_WEB_SEARCH_PATTERN.test(effectiveText) && !WEB_CONSTRUCTION_EXCLUSION.test(effectiveText)) {
+  // 2. Pure web research & live browsing (searching/browsing online information without web app construction)
+  if (
+    isLiveWebResearchOrBrowseIntent(effectiveText, _taskShape)
+    && !WEB_CONSTRUCTION_EXCLUSION.test(effectiveText)
+    && !EXPLICIT_SOFTWARE_ENGINEERING_PATTERN.test(effectiveText)
+  ) {
     const tools = new Set([
       'web_search',
       'web_fetch',
+      'browser_act',
       'sysRun',
       'fs_read',
       'fs_write',
@@ -302,7 +326,7 @@ export function determineToolScope(
       toolScope: tools,
       archetype: 'web_research_only',
       suppressedPacks: ['media', 'game', 'web', 'advanced'],
-      reason: 'Pure information retrieval requires web search tools; suppresses UI forge and creative packs.'
+      reason: 'Pure information retrieval and live browsing preload web_search, web_fetch, and browser_act; suppresses UI forge and creative packs.'
     };
   }
 

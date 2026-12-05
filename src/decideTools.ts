@@ -170,6 +170,12 @@ export function decideTools(input: DecideToolsInput): ToolDecision {
       }
       reasons.push(`scope ${scope.archetype}`);
     }
+    if (input.taskShape?.archetype === 'browse') {
+      for (const name of ['browser_act', 'web_search', 'web_fetch']) {
+        const canonical = known.get(name.toLowerCase());
+        if (canonical && !tools.includes(canonical)) tools.push(canonical);
+      }
+    }
     const scored = packsFromShape(input.taskShape ?? null);
     const fallback = routePacks(prompt, input.workspace ?? null);
     const candidates = filterSuppressedPacks([...scored, ...fallback], prompt);
