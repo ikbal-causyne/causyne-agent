@@ -113,6 +113,45 @@ export interface UiCollapsibleNode extends UiNodeBase {
   readonly children: UiChildList;
 }
 
+export interface UiCalloutNode extends UiNodeBase {
+  readonly component: 'Callout';
+  readonly tone?: 'info' | 'ok' | 'warn' | 'err' | undefined;
+  readonly title?: BindableValue<string> | undefined;
+  readonly body: BindableValue<string>;
+}
+
+export interface UiProgressBarNode extends UiNodeBase {
+  readonly component: 'ProgressBar';
+  readonly value: BindableValue<number>;
+  readonly max?: BindableValue<number> | undefined;
+  readonly label?: BindableValue<string> | undefined;
+  readonly tone?: 'lime' | 'ok' | 'warn' | 'err' | undefined;
+}
+
+export interface UiTagListNode extends UiNodeBase {
+  readonly component: 'TagList';
+  readonly items: BindableValue<readonly string[]>;
+  readonly tone?: 'neutral' | 'lime' | 'ok' | 'warn' | 'err' | undefined;
+}
+
+export interface UiChoiceItemSpec {
+  readonly id: string;
+  readonly label: string;
+  readonly description?: string | undefined;
+  readonly recommended?: boolean | undefined;
+  readonly badge?: string | undefined;
+}
+
+export interface UiChoiceGroupNode extends UiNodeBase {
+  readonly component: 'ChoiceGroup';
+  readonly variant?: 'cards' | 'pills' | undefined;
+  readonly multiSelect?: boolean | undefined;
+  readonly items: BindableValue<readonly UiChoiceItemSpec[]>;
+  readonly selectedIds?: BindableValue<readonly string[]> | undefined;
+  readonly disabled?: BindableValue<boolean> | undefined;
+  readonly action: UiActionSpec;
+}
+
 export type UiComponentNode =
   | UiCardNode
   | UiRowNode
@@ -123,7 +162,11 @@ export type UiComponentNode =
   | UiDividerNode
   | UiCodeSnippetNode
   | UiMetricItemNode
-  | UiCollapsibleNode;
+  | UiCollapsibleNode
+  | UiCalloutNode
+  | UiProgressBarNode
+  | UiTagListNode
+  | UiChoiceGroupNode;
 
 export interface UiSurfaceSpec {
   readonly surfaceId: string;

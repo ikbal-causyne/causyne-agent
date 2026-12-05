@@ -297,6 +297,154 @@ export function mountUiSurface(spec, onAction) {
                 applyAccessibility(wrap, node.a11y);
                 return wrap;
             }
+            case 'Callout': {
+                const el = document.createElement('div');
+                el.className = `cui-callout cui-callout-${node.tone || 'info'}`;
+                if (node.title !== undefined) {
+                    const titleText = String(store.resolveValue(node.title, '', scopePrefix)).trim();
+                    if (titleText) {
+                        const titleEl = document.createElement('div');
+                        titleEl.className = 'cui-callout-title';
+                        titleEl.textContent = titleText;
+                        el.appendChild(titleEl);
+                    }
+                }
+                const bodyEl = document.createElement('div');
+                bodyEl.className = 'cui-callout-body';
+                bodyEl.textContent = String(store.resolveValue(node.body, '', scopePrefix));
+                el.appendChild(bodyEl);
+                applyAccessibility(el, node.a11y);
+                return el;
+            }
+            case 'ProgressBar': {
+                const rawVal = Number(store.resolveValue(node.value, 0, scopePrefix));
+                const rawMax = Number(node.max !== undefined ? store.resolveValue(node.max, 100, scopePrefix) : 100);
+                const max = Number.isFinite(rawMax) && rawMax > 0 ? rawMax : 100;
+                const value = Number.isFinite(rawVal) ? Math.max(0, Math.min(max, rawVal)) : 0;
+                const pct = Math.round((value / max) * 100);
+                const wrap = document.createElement('div');
+                wrap.className = `cui-progress cui-progress-${node.tone || 'lime'}`;
+                if (node.label !== undefined) {
+                    const head = document.createElement('div');
+                    head.className = 'cui-progress-head';
+                    const lbl = document.createElement('span');
+                    lbl.textContent = String(store.resolveValue(node.label, '', scopePrefix));
+                    const val = document.createElement('span');
+                    val.className = 'cui-progress-pct';
+                    val.textContent = `${pct}%`;
+                    head.appendChild(lbl);
+                    head.appendChild(val);
+                    wrap.appendChild(head);
+                }
+                const track = document.createElement('div');
+                track.className = 'cui-progress-track';
+                track.setAttribute('role', 'progressbar');
+                track.setAttribute('aria-valuemin', '0');
+                track.setAttribute('aria-valuemax', String(max));
+                track.setAttribute('aria-valuenow', String(value));
+                const fill = document.createElement('div');
+                fill.className = 'cui-progress-fill';
+                fill.style.width = `${pct}%`;
+                track.appendChild(fill);
+                wrap.appendChild(track);
+                applyAccessibility(wrap, node.a11y);
+                return wrap;
+            }
+            case 'TagList': {
+                const rawItems = store.resolveValue(node.items, [], scopePrefix);
+                const list = Array.isArray(rawItems) ? rawItems : [];
+                const wrap = document.createElement('div');
+                wrap.className = 'cui-tag-list';
+                const tone = node.tone || 'neutral';
+                for (const item of list.slice(0, 24)) {
+                    const txt = String(item ?? '').trim();
+                    if (!txt)
+                        continue;
+                    const pill = document.createElement('span');
+                    pill.className = `cui-badge cui-badge-${tone}`;
+                    pill.textContent = txt;
+                    wrap.appendChild(pill);
+                }
+                applyAccessibility(wrap, node.a11y);
+                return wrap;
+            }
+            case 'ChoiceGroup': {
+                const rawItems = store.resolveValue(node.items, [], scopePrefix);
+                const items = Array.isArray(rawItems) ? rawItems : [];
+                const rawSel = node.selectedIds !== undefined ? store.resolveValue(node.selectedIds, [], scopePrefix) : [];
+                const selectedSet = new Set(Array.isArray(rawSel) ? rawSel.map((s) => String(s)) : []);
+                const disabled = Boolean(node.disabled !== undefined ? store.resolveValue(node.disabled, false, scopePrefix) : false);
+                const variant = node.variant || 'cards';
+                const wrap = document.createElement('div');
+                wrap.className = `cui-choice-group cui-choice-group-${variant}`;
+                wrap.setAttribute('role', node.multiSelect ? 'group' : 'radiogroup');
+                for (let idx = 0; idx < items.length && idx < 12; idx += 1) {
+                    const item = items[idx];
+                    if (!item || typeof item !== 'object')
+                        continue;
+                    const id = String(item.id ?? `opt-${idx + 1}`);
+                    const label = String(item.label ?? id);
+                    const desc = typeof item.description === 'string' ? item.description.trim() : '';
+                    const isSelected = selectedSet.has(id);
+                    const btn = document.createElement('button');
+                    btn.type = 'button';
+                    btn.className = `cui-choice-item${isSelected ? ' is-selected' : ''}`;
+                    btn.disabled = disabled;
+                    btn.setAttribute('role', node.multiSelect ? 'checkbox' : 'radio');
+                    btn.setAttribute('aria-checked', isSelected ? 'true' : 'false');
+                    const keycap = document.createElement('span');
+                    keycap.className = 'cui-choice-keycap';
+                    keycap.textContent = String(idx + 1);
+                    btn.appendChild(keycap);
+                    const body = document.createElement('span');
+                    body.className = 'cui-choice-body';
+                    const titleRow = document.createElement('span');
+                    titleRow.className = 'cui-choice-title-row';
+                    const titleTxt = document.createElement('span');
+                    titleTxt.className = 'cui-choice-label';
+                    titleTxt.textContent = label;
+                    titleRow.appendChild(titleTxt);
+                    if (item.recommended === true || typeof item.badge === 'string') {
+                        const badge = document.createElement('span');
+                        badge.className = 'cui-badge cui-badge-lime';
+                        badge.textContent = typeof item.badge === 'string' && item.badge.trim() ? item.badge.trim() : 'Recommended';
+                        titleRow.appendChild(badge);
+                    }
+                    body.appendChild(titleRow);
+                    if (desc) {
+                        const descEl = document.createElement('span');
+                        descEl.className = 'cui-choice-desc';
+                        descEl.textContent = desc;
+                        body.appendChild(descEl);
+                    }
+                    btn.appendChild(body);
+                    btn.addEventListener('click', (ev) => {
+                        ev.stopPropagation();
+                        const resolvedArgs = {
+                            choiceId: id,
+                            choiceLabel: label,
+                            choiceIndex: idx
+                        };
+                        if (node.action.args) {
+                            for (const [k, rawVal] of Object.entries(node.action.args)) {
+                                const v = store.resolveValue(rawVal, '', scopePrefix);
+                                if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+                                    resolvedArgs[k] = v;
+                                }
+                            }
+                        }
+                        void onAction({
+                            surfaceId: store.surfaceId,
+                            action: node.action.name,
+                            args: resolvedArgs,
+                            triggerEl: btn
+                        });
+                    });
+                    wrap.appendChild(btn);
+                }
+                applyAccessibility(wrap, node.a11y);
+                return wrap;
+            }
             default:
                 return null;
         }
