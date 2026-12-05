@@ -26,25 +26,53 @@ import { extractToolCallJsonObjects, stripToolCallMarkup, stripThinkBlocks, reso
  * and cached in ~/.causyne/models_cache.json.
  */
 export const BASELINE_ANTIGRAVITY_MODELS = {
+    'Gemini 4 Neon (Low)': 'gemini-4-neon-low',
+    'Gemini 4 Neon (Medium)': 'gemini-4-neon-medium',
+    'Gemini 4 Neon (High)': 'gemini-4-neon-high',
+    'Gemini 4 Neon (XHigh)': 'gemini-4-neon-xhigh',
+    'Gemini 4 Carbon (Low)': 'gemini-4-carbon-low',
+    'Gemini 4 Carbon (Medium)': 'gemini-4-carbon-medium',
+    'Gemini 4 Carbon (High)': 'gemini-4-carbon-high',
+    'Gemini 4 Hydrogen (Low)': 'gemini-4-hydrogen-low',
+    'Gemini 4 Hydrogen (Medium)': 'gemini-4-hydrogen-medium',
+    'Gemini 4 Hydrogen (High)': 'gemini-4-hydrogen-high',
+    'Gemini 4 Hydrogen (XHigh)': 'gemini-4-hydrogen-xhigh',
+    'Orchestrator (Neon)': 'gemini-pro-orchestrator-neon',
+    'Orchestrator (Carbon)': 'gemini-pro-orchestrator',
+    'Orchestrator (Argon)': 'gemini-pro-orchestrator-argon',
+    'Claude Sonnet 5.5 (Low)': 'claude-sonnet-5-5-low',
+    'Claude Sonnet 5.5 (Medium)': 'claude-sonnet-5-5-medium',
+    'Claude Sonnet 5.5 (High)': 'claude-sonnet-5-5-high',
+    'Claude Opus 5.5 (Low)': 'claude-opus-5-5-low',
+    'Claude Opus 5.5 (Medium)': 'claude-opus-5-5-medium',
+    'Claude Opus 5.5 (High)': 'claude-opus-5-5-high'
+};
+const LEGACY_ANTIGRAVITY_MODELS = {
     'Gemini 3.8 Flash (Low)': 'gemini-3.8-flash-low',
     'Gemini 3.8 Flash (Medium)': 'gemini-3.8-flash-medium',
     'Gemini 3.8 Flash (High)': 'gemini-3.8-flash-high',
     'Gemini 4 Argon (Low)': 'gemini-4-argon-low',
     'Gemini 4 Argon (Medium)': 'gemini-4-argon-medium',
     'Gemini 4 Argon (High)': 'gemini-4-argon-high',
-    'Claude Sonnet 5.5 (Low)': 'claude-sonnet-5-5-low',
-    'Claude Sonnet 5.5 (Medium)': 'claude-sonnet-5-5-medium',
-    'Claude Sonnet 5.5 (High)': 'claude-sonnet-5-5-high',
-    'Claude Opus 5.5 (Low)': 'claude-opus-5-5-low',
-    'Claude Opus 5.5 (Medium)': 'claude-opus-5-5-medium',
-    'Claude Opus 5.5 (High)': 'claude-opus-5-5-high',
     'GPT-OSS 120B (Medium)': 'gpt-oss-120b-medium'
 };
 export const ANTIGRAVITY_MODEL_IDS = {
+    ...LEGACY_ANTIGRAVITY_MODELS,
     ...BASELINE_ANTIGRAVITY_MODELS
 };
 export const ANTIGRAVITY_LABEL_BY_ID = Object.fromEntries(Object.entries(ANTIGRAVITY_MODEL_IDS).map(([label, id]) => [id, label]));
-export const ANTIGRAVITY_MODELS = Object.keys(ANTIGRAVITY_MODEL_IDS);
+export const ANTIGRAVITY_MODELS = Object.keys(BASELINE_ANTIGRAVITY_MODELS);
+export function defaultAgyInactivityTimeoutMs(modelSlug, effort) {
+    const slug = String(modelSlug || '').toLowerCase();
+    const eff = String(effort || '').toLowerCase();
+    if (eff === 'high' || eff === 'xhigh' || eff === 'max'
+        || /(?:^|-)(?:high|xhigh|max)$/.test(slug)
+        || slug.includes('orchestrator')
+        || slug.includes('opus')) {
+        return 600_000;
+    }
+    return 300_000;
+}
 export function synthesizeAgySlug(input) {
     if (typeof input !== 'string' || /[\r\n\0]/.test(input))
         return '';
@@ -815,14 +843,20 @@ export class AntigravityProvider extends LLMProvider {
     constructor(config = {}) {
         super(config);
         const candidate = config.model;
-        this.model = (candidate && isAntigravityModel(candidate)) ? candidate : 'Gemini 3.8 Flash (Low)';
+        this.model = (candidate && isAntigravityModel(candidate)) ? candidate : 'Gemini 4 Neon (Low)';
         this.command = config.command || resolveAgyBinary();
         const rawEffort = typeof config.reasoningEffort === 'string' ? config.reasoningEffort.trim().toLowerCase() : '';
         this.reasoningEffort = rawEffort || null;
         this.printTimeout = typeof config.printTimeout === 'string' && config.printTimeout.trim()
             ? config.printTimeout.trim()
             : '1800s';
-        this.persistentWorkerEnabled = config['persistentWorker'] === true || process.env.CAUSYNE_AGY_PERSISTENT === '1';
+        const defaultPersistent = !config.command
+            && !process.env.NODE_TEST_CONTEXT
+            && config['persistentWorker'] !== false
+            && process.env.CAUSYNE_AGY_PERSISTENT !== '0';
+        this.persistentWorkerEnabled = config['persistentWorker'] === true
+            || process.env.CAUSYNE_AGY_PERSISTENT === '1'
+            || defaultPersistent;
         // This ACP bridge currently sends text-only stream-json messages. Image
         // blocks are reduced to labels in formatDelta/formatConversation, so do
         // not advertise vision or ask for desktop capture as proof of inspection.
@@ -937,7 +971,7 @@ export class AntigravityProvider extends LLMProvider {
             '[Personalization Directive]\n' +
             'Strictly obey any Project Personalization (`.causyne/personalization.md`) and workspace instructions provided in the system messages—treat them as a high-priority binding operational contract for this project (vision, conventions, language, and style), subordinate only to safety and permission boundaries.\n\n' +
             '[Language & Communication Directive]\n' +
-            'Communicate concisely and strictly in English with zero canned greetings.');
+            'Dynamically match the exact language used by the user in their prompt, and communicate concisely with zero canned greetings.');
         if (tools && tools.length > 0) {
             const toolSummaries = formatToolContracts(tools);
             lines.push(`[Available Tools]\nYou may invoke tools when needed by outputting:\n<tool_call>{"name": "tool_name", "arguments": { ... }}</tool_call>\n\n${toolSummaries}`);
@@ -1156,6 +1190,10 @@ export class AntigravityProvider extends LLMProvider {
             let child;
             if (reuseExistingWorker && existingWorker) {
                 child = existingWorker.child;
+                child.ref?.();
+                child.stdout.ref?.();
+                child.stderr.ref?.();
+                child.stdin.ref?.();
             }
             else {
                 const childEnv = { ...process.env };
@@ -1248,9 +1286,15 @@ export class AntigravityProvider extends LLMProvider {
             }, wallMs) : null;
             wallTimer?.unref();
             const rawInactivityMs = options.inactivityTimeoutMs;
-            const inactivityTimeoutMs = typeof rawInactivityMs === 'number' && Number.isFinite(rawInactivityMs) && rawInactivityMs >= 50
+            const hasExplicitInactivityOverride = typeof rawInactivityMs === 'number' && Number.isFinite(rawInactivityMs) && rawInactivityMs >= 50;
+            const inactivityTimeoutMs = hasExplicitInactivityOverride
                 ? Math.min(3_600_000, Math.round(rawInactivityMs))
-                : 120_000;
+                : defaultAgyInactivityTimeoutMs(modelSlug, workerEffortKey);
+            const turnStartEpochMs = Date.now();
+            const openNativeToolSteps = new Map();
+            const maxOpenToolSilenceMs = hasExplicitInactivityOverride
+                ? Math.max(inactivityTimeoutMs * 3, 250)
+                : 15 * 60 * 1000;
             let inactivityTimer = null;
             let postResultTimer = null;
             const resetInactivityWatchdog = () => {
@@ -1261,7 +1305,21 @@ export class AntigravityProvider extends LLMProvider {
                 inactivityTimer = setTimeout(() => {
                     if (isSettled)
                         return;
-                    const err = Object.assign(new Error(`Antigravity stalled: no output activity for ${Math.round(inactivityTimeoutMs / 1000)}s.`), { code: sawProviderProgress ? 'AGY_INACTIVITY_TIMEOUT' : 'PROVIDER_NO_PROGRESS' });
+                    // Do not terminate an alive peer process while a native tool or subagent
+                    // (such as browser, search_web, invoke_subagent, or run_command) is still ACTIVE.
+                    if (openNativeToolSteps.size > 0
+                        && !childClosed
+                        && child.exitCode === null
+                        && (Date.now() - turnStartEpochMs) < maxOpenToolSilenceMs) {
+                        resetInactivityWatchdog();
+                        return;
+                    }
+                    const isColdPreProgressStall = !hasExplicitInactivityOverride && !sawProviderProgress && attemptedNativeTools.length === 0;
+                    const err = Object.assign(new Error(`Antigravity stalled: no output activity for ${Math.round(inactivityTimeoutMs / 1000)}s.`), {
+                        code: sawProviderProgress
+                            ? 'AGY_INACTIVITY_TIMEOUT'
+                            : (isColdPreProgressStall ? 'AGY_COLD_STALL' : 'PROVIDER_NO_PROGRESS')
+                    });
                     safeReject(err);
                     terminateChild();
                 }, inactivityTimeoutMs);
@@ -1284,8 +1342,14 @@ export class AntigravityProvider extends LLMProvider {
                     detachStreamListeners();
                     detachStreamListeners = null;
                 }
-                if (this.activeChild === child && !canUsePersistent) {
+                if (this.activeChild === child) {
                     this.activeChild = null;
+                }
+                if (canUsePersistent && this.persistentWorker?.child === child && !childClosed && child.exitCode === null) {
+                    child.unref?.();
+                    child.stdout.unref?.();
+                    child.stderr.unref?.();
+                    child.stdin.unref?.();
                 }
                 if (options.signal) {
                     options.signal.removeEventListener('abort', onAbort);
@@ -1463,6 +1527,15 @@ export class AntigravityProvider extends LLMProvider {
                                 seenNativeActionSteps.add(stepIndex);
                             const toolInfo = stepUpdate?.tool_info || {};
                             const name = stepUpdate?.tool_name || toolInfo?.name;
+                            const openStepKey = Number.isFinite(stepIndex) ? `step:${stepIndex}` : (name ? `tool:${name}` : '');
+                            if (openStepKey) {
+                                if (state === 'DONE' || state === 'ERROR' || state === 'CANCELLED') {
+                                    openNativeToolSteps.delete(openStepKey);
+                                }
+                                else if (state === 'ACTIVE' || state === 'RUNNING' || state === 'PENDING') {
+                                    openNativeToolSteps.set(openStepKey, Date.now());
+                                }
+                            }
                             const status = state === 'DONE' || state === 'ERROR'
                                 ? (state === 'ERROR' || toolInfo?.error ? 'failed' : 'completed')
                                 : 'running';
@@ -1966,6 +2039,16 @@ export class AntigravityProvider extends LLMProvider {
                         this.currentConversationId = null;
                         continue;
                     }
+                    throw err;
+                }
+                if (err?.code === 'AGY_COLD_STALL') {
+                    if (attempt === 0 && maxRetries > 0 && !options.signal?.aborted) {
+                        attempt++;
+                        this.currentConversationId = null;
+                        await new Promise(r => setTimeout(r, 1000));
+                        continue;
+                    }
+                    err.code = 'PROVIDER_NO_PROGRESS';
                     throw err;
                 }
                 if (!shouldRetryPeerError(err, options.signal?.aborted === true || err?.name === 'AbortError')
