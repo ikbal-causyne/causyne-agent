@@ -19,7 +19,7 @@ import { MODEL_CATALOGUE, PEER_MODEL_CATALOGUE, DEFAULT_MODEL_BY_PROVIDER } from
 import { validateProviderEndpointUrl, readBoundedResponseText } from './providers/byokHttp.js';
 import { ollamaOriginUrl } from './providers/ollama.js';
 import { BASELINE_ANTIGRAVITY_MODELS, ANTIGRAVITY_MODELS, ANTIGRAVITY_MODEL_IDS, ANTIGRAVITY_LABEL_BY_ID, registerAntigravityModel, replaceAntigravityModels, parseAgyModelsOutput, isAntigravityOnboarded, resolveAgyBinary } from './providers/antigravity.js';
-import { isBinaryOnPath, BUILTIN_PEER_PRESETS, probePresetAuth, testPeerHandshake } from './acp/agentCatalog.js';
+import { isBinaryOnPath, BUILTIN_PEER_PRESETS, probePresetAuth, resolvePresetExecution, testPeerHandshake } from './acp/agentCatalog.js';
 import { getPeerProfile } from './acp/peerProfiles.js';
 const execFileAsync = promisify(execFile);
 const BYOK_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour for cloud API model lists
@@ -343,7 +343,7 @@ export function getAvailableProvidersOverview(config = {}) {
         installed: hasAgy,
         status: hasAgy ? 'ready' : 'not_installed',
         isCurrent: currentProvider === 'antigravity',
-        command: 'agy --output-format json',
+        command: 'agy acp',
         models: agyModels,
         setupInstruction: 'Install Antigravity IDE or agy CLI to enable Google AGY models.'
     });
@@ -356,7 +356,7 @@ export function getAvailableProvidersOverview(config = {}) {
     acpPeers.push({
         id: 'pi', providerKey: 'pi', label: 'Pi coding agent',
         installed: hasPi, status: hasPi ? 'ready' : 'not_installed',
-        isCurrent: currentProvider === 'pi', command: 'pi --mode rpc --no-tools',
+        isCurrent: currentProvider === 'pi', command: 'pi --mode rpc --no-session',
         models: piModels,
         setupInstruction: 'Install Pi CLI and configure its model login before selecting it in Causyne.'
     });
@@ -401,6 +401,7 @@ export function getAvailableProvidersOverview(config = {}) {
         if (isCurrent && currentModel && !cachedPeerModels && !models.includes(currentModel)) {
             models = [currentModel, ...models];
         }
+        const resolvedExec = resolvePresetExecution(preset);
         acpPeers.push({
             id: preset.id,
             providerKey,
@@ -408,7 +409,7 @@ export function getAvailableProvidersOverview(config = {}) {
             installed,
             status: installed ? 'ready' : 'not_installed',
             isCurrent,
-            command: `${preset.command} ${preset.args.join(' ')}`,
+            command: [resolvedExec.command, ...resolvedExec.args].filter(Boolean).join(' '),
             models,
             setupInstruction: preset.setupInstruction || `Install ${preset.label} CLI on your system.`
         });
@@ -421,7 +422,7 @@ export function getAvailableProvidersOverview(config = {}) {
     };
 }
 const MODEL_LIST_TIMEOUT_MS = 8000;
-const ACP_DISCOVERY_TIMEOUT_MS = 4500;
+const ACP_DISCOVERY_TIMEOUT_MS = 10_000;
 const ANSI_ESCAPE = /\u001b\[[0-9;]*[A-Za-z]/g;
 const PEER_MODEL_COMMANDS = {
     opencode: { command: 'opencode', args: ['models'] },
@@ -787,8 +788,9 @@ export async function discoverPeerModelsViaAcp(peerId, timeoutMs = ACP_DISCOVERY
         if (!auth.authenticated)
             return [];
     }
-    const command = profile?.command || preset?.command || peer;
-    const args = profile?.args || preset?.args || ['acp'];
+    const resolvedExec = preset ? resolvePresetExecution(preset) : null;
+    const command = profile?.command || resolvedExec?.command || peer;
+    const args = profile?.args || resolvedExec?.args || ['acp'];
     if (!isBinaryOnPath(command))
         return [];
     try {

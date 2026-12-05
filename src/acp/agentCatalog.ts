@@ -61,7 +61,7 @@ export const BUILTIN_PEER_PRESETS: Record<string, BuiltinPeerPreset> = {
     label: 'Google Antigravity (AGY)',
     description: 'Google Antigravity agent CLI with Gemini and Claude frontier models',
     command: 'agy',
-    args: ['--output-format', 'json'],
+    args: ['acp'],
     binaryName: 'agy',
     authType: 'none',
     setupInstruction: 'Install Antigravity IDE or CLI to enable Google AGY models',
@@ -84,9 +84,11 @@ export const BUILTIN_PEER_PRESETS: Record<string, BuiltinPeerPreset> = {
     id: 'claude',
     label: 'Claude Code',
     description: 'Anthropic Claude Code CLI via official ACP bridge adapter',
-    command: 'npx',
-    args: ['-y', '@agentclientprotocol/claude-agent-acp@0.70.0'],
+    command: 'claude-agent-acp',
+    args: [],
     binaryName: 'claude',
+    fallbackCommand: 'npx',
+    fallbackArgs: ['-y', '@agentclientprotocol/claude-agent-acp'],
     authType: 'subscription',
     authProbe: {
       type: 'json',
@@ -94,16 +96,18 @@ export const BUILTIN_PEER_PRESETS: Record<string, BuiltinPeerPreset> = {
       args: ['auth', 'status', '--json'],
       jsonField: 'loggedIn'
     },
-    setupInstruction: 'Run "claude login" to authenticate with your Anthropic subscription or set ANTHROPIC_API_KEY',
+    setupInstruction: 'Run "claude auth login" to authenticate with your Anthropic subscription or set ANTHROPIC_API_KEY',
     timeoutSeconds: 900
   },
   codex: {
     id: 'codex',
     label: 'Codex CLI',
     description: 'OpenAI Codex CLI coding agent via ACP adapter',
-    command: 'npx',
-    args: ['-y', '@agentclientprotocol/codex-acp@1.6.0'],
+    command: 'codex-acp',
+    args: [],
     binaryName: 'codex',
+    fallbackCommand: 'npx',
+    fallbackArgs: ['-y', '@agentclientprotocol/codex-acp'],
     authType: 'subscription',
     authProbe: {
       type: 'output_match',
@@ -255,10 +259,29 @@ export function isBinaryOnPath(binaryName: string): boolean {
   return false;
 }
 
+export function resolvePresetExecution(preset: BuiltinPeerPreset): { command: string; args: string[] } {
+  if (isBinaryOnPath(preset.command)) {
+    return { command: preset.command, args: [...preset.args] };
+  }
+  if (preset.fallbackCommand && isBinaryOnPath(preset.fallbackCommand)) {
+    return { command: preset.fallbackCommand, args: [...(preset.fallbackArgs || [])] };
+  }
+  return { command: preset.command, args: [...preset.args] };
+}
+
 /**
  * Probe authorization state without spending model tokens.
  */
 export async function probePresetAuth(preset: BuiltinPeerPreset): Promise<{ authenticated: boolean; reason?: string }> {
+  if (preset.id === 'claude' && Boolean(process.env.ANTHROPIC_API_KEY?.trim())) {
+    return { authenticated: true, reason: 'ANTHROPIC_API_KEY detected in environment' };
+  }
+  if (preset.id === 'codex' && Boolean(process.env.OPENAI_API_KEY?.trim())) {
+    return { authenticated: true, reason: 'OPENAI_API_KEY detected in environment' };
+  }
+  if (preset.id === 'gemini' && Boolean(process.env.GEMINI_API_KEY?.trim() || process.env.GOOGLE_API_KEY?.trim())) {
+    return { authenticated: true, reason: 'GEMINI_API_KEY detected in environment' };
+  }
   if (!preset.authProbe) {
     return { authenticated: true };
   }
@@ -287,8 +310,18 @@ export async function probePresetAuth(preset: BuiltinPeerPreset): Promise<{ auth
       return { authenticated: false, reason: `${probe.command} CLI not found on PATH` };
     }
     try {
-      const { stdout } = await execFileAsync(probe.command, probe.args || [], { timeout: 8000, windowsHide: true, maxBuffer: 2 * 1024 * 1024 });
-      const parsed = JSON.parse(stdout.trim());
+      // CLIs such as `claude auth status --json` exit with code 1 when loggedIn=false
+      // while still printing valid JSON on stdout. Inspect stdout before treating exit!=0 as a probe crash.
+      const result = await execFileAsync(probe.command, probe.args || [], {
+        timeout: 8000,
+        windowsHide: true,
+        maxBuffer: 2 * 1024 * 1024
+      }).catch((e) => e as { stdout?: string; stderr?: string });
+      const rawOut = String(result?.stdout || '').trim();
+      const firstBrace = rawOut.indexOf('{');
+      const lastBrace = rawOut.lastIndexOf('}');
+      const jsonSlice = firstBrace >= 0 && lastBrace > firstBrace ? rawOut.slice(firstBrace, lastBrace + 1) : rawOut;
+      const parsed = JSON.parse(jsonSlice);
       if (probe.jsonField && typeof parsed === 'object' && parsed !== null) {
         const val = (parsed as Record<string, unknown>)[probe.jsonField];
         const isAuth = Boolean(val);
@@ -433,10 +466,11 @@ export function isAuthRequiredHandshakeFailure(handshake: {
 }): boolean {
   if (handshake.ready) return false;
   const err = String(handshake.error || '');
-  if (/(?:auth|unauthorized|unauthenticated|api[_ ]?key|credential|login|unknown provider|not configured|token.*(?:missing|invalid|expired))/i.test(err)) {
-    return true;
+  if (!err) return false;
+  if (/timed out|timeout|spawn|enoent|unsupported protocol version|malformed agent capabilities|unknown provider/i.test(err)) {
+    return false;
   }
-  return Array.isArray(handshake.authMethods) && handshake.authMethods.length > 0;
+  return /(?:auth(?:entication)?\s*(?:required|failed|needed|error)|unauthorized|unauthenticated|not\s+logged\s+in|login\s+required|sign\s+in|api[_ ]?key.*(?:missing|invalid|required|not\s+set)|missing.*api[_ ]?key|credential|token.*(?:missing|invalid|expired)|-32000)/i.test(err);
 }
 
 /**
@@ -463,14 +497,10 @@ export async function detectAllPeers(cwd: string = process.cwd()): Promise<PeerD
       };
     }
 
-    // Determine actual command to execute
-    let activeCommand = preset.command;
-    let activeArgs = preset.args;
-
-    if (!hasDirectBinary && preset.fallbackCommand && isBinaryOnPath(preset.fallbackCommand)) {
-      activeCommand = preset.fallbackCommand;
-      activeArgs = preset.fallbackArgs || [];
-    }
+    // Determine actual command to execute (prefers direct binary on PATH before npx fallback)
+    const resolvedExec = resolvePresetExecution(preset);
+    const activeCommand = resolvedExec.command;
+    const activeArgs = resolvedExec.args;
 
     // Run auth probe
     const auth = await probePresetAuth(preset);
@@ -486,25 +516,12 @@ export async function detectAllPeers(cwd: string = process.cwd()): Promise<PeerD
       };
     }
 
-    // Antigravity communicates natively via CLI JSON mode
-    if (preset.id === 'antigravity') {
-      return {
-        id: preset.id,
-        label: preset.label,
-        status: 'ready',
-        command: activeCommand,
-        args: activeArgs,
-        agentInfo: { name: 'Google Antigravity', version: '2.0' },
-        details: 'Operational via local AGY CLI with Gemini & Claude frontier models.'
-      };
-    }
-
-    // Run zero-token handshake
+    // Run zero-token ACP handshake across all peers (including native `agy acp`)
     const handshake = await testPeerHandshake({
       command: activeCommand,
       args: activeArgs,
       cwd,
-      timeoutMs: 8000
+      timeoutMs: 15_000
     });
 
     if (handshake.ready) {
@@ -569,11 +586,12 @@ export function getPresetProfile(id: string): PeerProfile | null {
   const preset = BUILTIN_PEER_PRESETS[key];
   if (!preset) return null;
 
+  const resolvedExec = resolvePresetExecution(preset);
   return {
     id: preset.id,
     label: preset.label,
-    command: preset.command,
-    args: [...preset.args],
+    command: resolvedExec.command,
+    args: resolvedExec.args,
     cwd: null,
     policy: 'workspace',
     timeoutSeconds: preset.timeoutSeconds || 900,

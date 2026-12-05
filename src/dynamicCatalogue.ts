@@ -34,6 +34,7 @@ import {
   isBinaryOnPath,
   BUILTIN_PEER_PRESETS,
   probePresetAuth,
+  resolvePresetExecution,
   testPeerHandshake
 } from './acp/agentCatalog.js';
 import { getPeerProfile } from './acp/peerProfiles.js';
@@ -406,7 +407,7 @@ export function getAvailableProvidersOverview(
     installed: hasAgy,
     status: hasAgy ? 'ready' : 'not_installed',
     isCurrent: currentProvider === 'antigravity',
-    command: 'agy --output-format json',
+    command: 'agy acp',
     models: agyModels,
     setupInstruction: 'Install Antigravity IDE or agy CLI to enable Google AGY models.'
   });
@@ -420,7 +421,7 @@ export function getAvailableProvidersOverview(
   acpPeers.push({
     id: 'pi', providerKey: 'pi', label: 'Pi coding agent',
     installed: hasPi, status: hasPi ? 'ready' : 'not_installed',
-    isCurrent: currentProvider === 'pi', command: 'pi --mode rpc --no-tools',
+    isCurrent: currentProvider === 'pi', command: 'pi --mode rpc --no-session',
     models: piModels,
     setupInstruction: 'Install Pi CLI and configure its model login before selecting it in Causyne.'
   });
@@ -464,6 +465,7 @@ export function getAvailableProvidersOverview(
       models = [currentModel, ...models];
     }
 
+    const resolvedExec = resolvePresetExecution(preset);
     acpPeers.push({
       id: preset.id,
       providerKey,
@@ -471,7 +473,7 @@ export function getAvailableProvidersOverview(
       installed,
       status: installed ? 'ready' : 'not_installed',
       isCurrent,
-      command: `${preset.command} ${preset.args.join(' ')}`,
+      command: [resolvedExec.command, ...resolvedExec.args].filter(Boolean).join(' '),
       models,
       setupInstruction: preset.setupInstruction || `Install ${preset.label} CLI on your system.`
     });
@@ -486,7 +488,7 @@ export function getAvailableProvidersOverview(
 }
 
 const MODEL_LIST_TIMEOUT_MS = 8000;
-const ACP_DISCOVERY_TIMEOUT_MS = 4500;
+const ACP_DISCOVERY_TIMEOUT_MS = 10_000;
 const ANSI_ESCAPE = /\u001b\[[0-9;]*[A-Za-z]/g;
 
 const PEER_MODEL_COMMANDS: Record<string, { command: string; args: string[] }> = {
@@ -832,8 +834,9 @@ export async function discoverPeerModelsViaAcp(
     if (!auth.authenticated) return [];
   }
 
-  const command = profile?.command || preset?.command || peer;
-  const args = profile?.args || preset?.args || ['acp'];
+  const resolvedExec = preset ? resolvePresetExecution(preset) : null;
+  const command = profile?.command || resolvedExec?.command || peer;
+  const args = profile?.args || resolvedExec?.args || ['acp'];
   if (!isBinaryOnPath(command)) return [];
 
   try {
