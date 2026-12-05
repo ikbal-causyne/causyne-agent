@@ -1,6 +1,7 @@
 import { announceStatus, copyText, dom } from './dom.js';
 import { apiUrl, authHeaders, buildWorkspacePreviewUrl, state, toClientWorkspaceRelativePath, updateComposerMetrics } from './state.js';
 import { isHtmlOrSvgPath } from './validators.js';
+import { openPreviewElementComment } from './inlineComments.js';
 import { renderMarkdownInto } from './markdown.js';
 import { classifyFileKind, createFileKindSvg, fileExtensionOf, isImagePreviewPath, isKnownUnpreviewableBinary, isMarkdownPreviewPath, isPdfPreviewPath, isTablePreviewPath, languageLabelForPath } from './fileIcons.js';
 import { jumpAndHighlightCodeLine, renderHighlightedCodeInto } from './codeHighlight.js';
@@ -283,6 +284,68 @@ function applyImageZoom(rec) {
             : '';
     }
 }
+function previewExpectedOrigin() {
+    if (!state.previewBaseUrl)
+        return null;
+    try {
+        return new URL(state.previewBaseUrl).origin;
+    }
+    catch {
+        return null;
+    }
+}
+function postInspectStateToFrame(enabled) {
+    const targetOrigin = previewExpectedOrigin();
+    if (!targetOrigin || !dom.canvasHtmlFrame.contentWindow)
+        return;
+    try {
+        dom.canvasHtmlFrame.contentWindow.postMessage({ type: 'causyne:set-inspect', enabled }, targetOrigin);
+    }
+    catch {
+        // ignore cross-origin frame timing races
+    }
+}
+export function setDocInspectActive(enabled) {
+    state.docInspectActive = Boolean(enabled);
+    if (dom.docInspectBtn) {
+        dom.docInspectBtn.classList.toggle('active', state.docInspectActive);
+        dom.docInspectBtn.setAttribute('aria-pressed', state.docInspectActive ? 'true' : 'false');
+    }
+    if (dom.docHtmlStage) {
+        dom.docHtmlStage.classList.toggle('is-inspecting', state.docInspectActive);
+    }
+    postInspectStateToFrame(state.docInspectActive);
+}
+export function applyDocPreviewDevice(device, rotated = state.docPreviewRotated) {
+    state.docPreviewDevice = device;
+    state.docPreviewRotated = device === 'desktop' ? false : rotated;
+    if (dom.docHtmlStage) {
+        dom.docHtmlStage.setAttribute('data-device', device);
+        dom.docHtmlStage.classList.toggle('is-rotated', state.docPreviewRotated);
+    }
+    if (dom.docDeviceGroup) {
+        dom.docDeviceGroup.querySelectorAll('[data-device]').forEach((btn) => {
+            btn.classList.toggle('active', btn.getAttribute('data-device') === device);
+        });
+    }
+    if (dom.docDeviceRotateBtn) {
+        dom.docDeviceRotateBtn.hidden = device === 'desktop';
+    }
+    if (dom.docDeviceLabel) {
+        if (device === 'mobile') {
+            dom.docDeviceLabel.textContent = state.docPreviewRotated ? '844 × 390 · Mobile' : '390 × 844 · Mobile';
+        }
+        else if (device === 'tablet') {
+            dom.docDeviceLabel.textContent = state.docPreviewRotated ? '1024 × 768 · Tablet' : '768 × 1024 · Tablet';
+        }
+        else {
+            dom.docDeviceLabel.textContent = '';
+        }
+    }
+}
+export function getCurrentDocumentPath() {
+    return currentDocPath || (dom.filePathInput.value || '').trim();
+}
 function hideAllDocViews(preserveHtmlFrame = false) {
     if (dom.docLoadingView)
         dom.docLoadingView.hidden = true;
@@ -292,7 +355,10 @@ function hideAllDocViews(preserveHtmlFrame = false) {
         dom.docCodeView.hidden = true;
     dom.fileContentInput.style.display = 'none';
     dom.canvasPreviewEl.style.display = 'none';
+    if (dom.docHtmlStage)
+        dom.docHtmlStage.hidden = true;
     if (!preserveHtmlFrame) {
+        setDocInspectActive(false);
         teardownCanvasHtmlFrame();
     }
     else {
@@ -348,8 +414,18 @@ function syncHeaderControls(rec) {
     if (dom.docAttachBtn)
         dom.docAttachBtn.hidden = !hasPath || Boolean(rec?.isDraftOnly);
     dom.saveFileBtn.hidden = !(mode === 'edit' || rec?.dirty || rec?.isDraftOnly);
+    const isHtmlPreview = Boolean(rec?.kind === 'html' && mode === 'preview');
+    if (dom.docPreviewBar) {
+        dom.docPreviewBar.hidden = !isHtmlPreview;
+    }
+    if (dom.docPreviewTools) {
+        dom.docPreviewTools.hidden = !isHtmlPreview;
+    }
+    if (!isHtmlPreview && state.docInspectActive) {
+        setDocInspectActive(false);
+    }
     if (dom.docHtmlInteractiveWrap) {
-        dom.docHtmlInteractiveWrap.hidden = !(rec?.kind === 'html' && mode === 'preview');
+        dom.docHtmlInteractiveWrap.hidden = !isHtmlPreview;
         if (dom.docHtmlInteractiveCheck && rec) {
             dom.docHtmlInteractiveCheck.checked = rec.htmlInteractive;
         }
@@ -365,6 +441,9 @@ const HTML_PREVIEW_ALLOW = 'autoplay; fullscreen; gamepad; clipboard-read; clipb
 const SVG_START_RE = /^(?:<\?xml[\s\S]*?\?>\s*)?(?:<!--[\s\S]*?-->\s*)*<svg\b/i;
 function renderHtmlPreviewIntoFrame(rec) {
     const seq = ++htmlPreviewSeq;
+    if (dom.docHtmlStage)
+        dom.docHtmlStage.hidden = false;
+    applyDocPreviewDevice(state.docPreviewDevice, state.docPreviewRotated);
     dom.canvasHtmlFrame.style.display = 'block';
     const trimmed = rec.content.trim();
     if (SVG_START_RE.test(trimmed)) {
@@ -385,7 +464,7 @@ function renderHtmlPreviewIntoFrame(rec) {
     // That avoids parent nonce CSP blocking inline scripts, allows localStorage + relative JS/CSS/assets,
     // and keeps Studio's origin, DOM, and Bearer token completely unreachable.
     if (!rec.dirty && !rec.isDraftOnly && rec.path && /\.html?$/i.test(rec.path)) {
-        const previewUrl = buildWorkspacePreviewUrl(rec.path, true);
+        const previewUrl = buildWorkspacePreviewUrl(rec.path, true, true);
         if (previewUrl) {
             dom.canvasHtmlFrame.removeAttribute('srcdoc');
             dom.canvasHtmlFrame.setAttribute('sandbox', HTML_PREVIEW_SANDBOX);
@@ -393,10 +472,15 @@ function renderHtmlPreviewIntoFrame(rec) {
             dom.canvasHtmlFrame.onload = () => {
                 if (seq !== htmlPreviewSeq)
                     return;
-                try {
-                    dom.canvasHtmlFrame.focus();
+                if (state.docInspectActive) {
+                    postInspectStateToFrame(true);
                 }
-                catch { /* ignore */ }
+                else {
+                    try {
+                        dom.canvasHtmlFrame.focus();
+                    }
+                    catch { /* ignore */ }
+                }
             };
             dom.canvasHtmlFrame.src = previewUrl;
             dom.fileStatusEl.textContent = `${rec.path} · Live local preview`;
@@ -1228,6 +1312,69 @@ export function bindDocumentPreviewEvents() {
         resizer.addEventListener('pointerup', endDrag);
         resizer.addEventListener('pointercancel', endDrag);
     }
+    dom.docInspectBtn?.addEventListener('click', () => {
+        setDocInspectActive(!state.docInspectActive);
+        announceStatus(state.docInspectActive ? 'Inspect active: click any element in the preview to comment.' : 'Inspect mode off.');
+    });
+    dom.docDeviceGroup?.addEventListener('click', (e) => {
+        const btn = e.target?.closest('[data-device]');
+        const dev = btn?.getAttribute('data-device');
+        if (dev === 'desktop' || dev === 'tablet' || dev === 'mobile') {
+            applyDocPreviewDevice(dev, false);
+        }
+    });
+    dom.docDeviceRotateBtn?.addEventListener('click', () => {
+        if (state.docPreviewDevice !== 'desktop') {
+            applyDocPreviewDevice(state.docPreviewDevice, !state.docPreviewRotated);
+        }
+    });
+    window.addEventListener('message', (ev) => {
+        const expectedOrigin = previewExpectedOrigin();
+        if (!expectedOrigin || ev.origin !== expectedOrigin)
+            return;
+        if (ev.source !== dom.canvasHtmlFrame.contentWindow)
+            return;
+        const data = ev.data;
+        if (!data || typeof data !== 'object')
+            return;
+        if (data.type === 'causyne:inspect-cancelled') {
+            setDocInspectActive(false);
+            return;
+        }
+        if (data.type === 'causyne:element-picked') {
+            setDocInspectActive(false);
+            const frameRect = dom.canvasHtmlFrame.getBoundingClientRect();
+            const rawRect = (data.rect && typeof data.rect === 'object') ? data.rect : {};
+            const rx = Number(rawRect.x) || 0;
+            const ry = Number(rawRect.y) || 0;
+            const rw = Math.max(24, Number(rawRect.width) || 120);
+            const rh = Math.max(20, Number(rawRect.height) || 32);
+            const stylesObj = {};
+            if (data.styles && typeof data.styles === 'object') {
+                for (const [k, v] of Object.entries(data.styles)) {
+                    if (typeof v === 'string' && v.trim())
+                        stylesObj[k] = v.trim().slice(0, 80);
+                }
+            }
+            openPreviewElementComment({
+                path: getCurrentDocumentPath(),
+                tag: typeof data.tag === 'string' ? data.tag.slice(0, 32) : 'div',
+                id: typeof data.id === 'string' ? data.id.slice(0, 64) : undefined,
+                classes: Array.isArray(data.classes) ? data.classes.filter((c) => typeof c === 'string').slice(0, 6) : undefined,
+                selector: typeof data.selector === 'string' ? data.selector.slice(0, 160) : 'element',
+                textSnippet: typeof data.textSnippet === 'string' ? data.textSnippet.slice(0, 220) : '',
+                outerHtmlSnippet: typeof data.outerHtmlSnippet === 'string' ? data.outerHtmlSnippet.slice(0, 500) : '',
+                styles: stylesObj
+            }, {
+                left: frameRect.left + rx,
+                top: frameRect.top + ry,
+                right: frameRect.left + rx + rw,
+                bottom: frameRect.top + ry + rh,
+                width: rw,
+                height: rh
+            });
+        }
+    });
     window.addEventListener('focus', () => {
         if (currentDocPath && dom.appEl.classList.contains('studio-open')) {
             void checkDocumentExternalChange(currentDocPath);

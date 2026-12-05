@@ -103,10 +103,16 @@ import {
   createAssistantTurn
 } from './turnView.js';
 import {
+  addInlineCommentRef,
   attachWorkspaceFile,
   bindComposerEvents,
   configureComposerCallbacks
 } from './composer.js';
+import {
+  bindInlineCommentEvents,
+  configureInlineCommentCallbacks
+} from './inlineComments.js';
+import { getCurrentDocumentPath } from './documentPreview.js';
 import {
   configureSessionsCallbacks,
   forkConversation,
@@ -202,6 +208,14 @@ function wireModuleCallbacks(): void {
     submitPrompt,
     stopActiveRun,
     runCliCommand
+  });
+  configureInlineCommentCallbacks({
+    getActiveDocumentPath: getCurrentDocumentPath,
+    addCommentToChat: addInlineCommentRef,
+    sendCommentNow: async (ref) => {
+      const prompt = (ref.comment || '').trim() || `Review and explain this selected snippet in ${ref.path || 'the open file'}.`;
+      await submitPrompt(prompt, ref.path ? [ref.path] : [], [ref]);
+    }
   });
   configureSessionsCallbacks({
     attachToActiveSessionStream
@@ -489,6 +503,7 @@ function bootstrap(): void {
   bindPermissionPresetEvents();
   bindSettingsModalEvents();
   bindComposerEvents();
+  bindInlineCommentEvents();
   bindShellAndNavigationEvents();
   startBackgroundPollers();
   startGuiWindowPresence();

@@ -589,4 +589,111 @@ describe('Causyne Studio Right Panel: Multi-Tab Dock, Workspace Files, Preview &
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  test('Inline comments, preview element inspector injection, full-file awareness, and emulator status endpoint', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'causyne-inline-emu-'));
+    try {
+      const sampleHtml = [
+        '<!doctype html><html><head><title>Bottle</title></head><body>',
+        '<h1>Pure Hydration</h1>',
+        '<button id="cta-order">Order Now</button>',
+        '</body></html>'
+      ].join('\n');
+      fs.writeFileSync(path.join(tmp, 'index.html'), sampleHtml, 'utf8');
+
+      const capturedPrompts: string[] = [];
+      const sky = await startSkybridgeServer({
+        workspaceRoot: tmp,
+        port: 0,
+        loopFactory: (conn, _taskId, effectivePrompt) => ({
+          async run() {
+            capturedPrompts.push(String(effectivePrompt || ''));
+            conn.send(JSON.stringify({ type: 'agent_chunk', delta: 'ok' }));
+            conn.send(JSON.stringify({ type: 'idle' }));
+          },
+          abort() {}
+        })
+      });
+
+      try {
+        // 1. Plain workspace preview HTML stays unmodified; ?_inspect=1 injects dormant origin-locked inspector
+        const plainRes = await fetch(`${sky.previewBaseUrl}/index.html`);
+        assert.equal(plainRes.status, 200);
+        const plainBody = await plainRes.text();
+        assert.equal(plainBody.includes('data-causyne-inspector="1"'), false);
+
+        const inspectRes = await fetch(`${sky.previewBaseUrl}/index.html?_inspect=1`);
+        assert.equal(inspectRes.status, 200);
+        const inspectBody = await inspectRes.text();
+        assert.equal(inspectBody.includes('data-causyne-inspector="1"'), true);
+        assert.equal(inspectBody.includes('causyne:element-picked'), true);
+
+        // 2. GET /api/emulator/status exposes web device emulator + host probes
+        const emuRes = await fetch(`${sky.origin}/api/emulator/status`, {
+          headers: { Authorization: `Bearer ${sky.token}` }
+        });
+        assert.equal(emuRes.status, 200);
+        const emuJson = await emuRes.json() as {
+          ok?: boolean;
+          webDeviceEmulator?: boolean;
+          android?: { available?: boolean; devices?: unknown[] };
+          ios?: { available?: boolean; simulators?: unknown[] };
+        };
+        assert.equal(emuJson.ok, true);
+        assert.equal(emuJson.webDeviceEmulator, true);
+        assert.equal(typeof emuJson.android?.available, 'boolean');
+        assert.equal(Array.isArray(emuJson.android?.devices), true);
+        assert.equal(typeof emuJson.ios?.available, 'boolean');
+        assert.equal(Array.isArray(emuJson.ios?.simulators), true);
+
+        // 3. POST /api/chat with inlineComments auto-attaches FULL surrounding file + structured selection & visual context
+        const chatRes = await fetch(`${sky.origin}/api/chat`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${sky.token}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            prompt: 'Apply my inline notes',
+            attachments: [],
+            inlineComments: [
+              {
+                kind: 'code',
+                path: 'index.html',
+                startLine: 2,
+                endLine: 2,
+                snippet: '<h1>Pure Hydration</h1>',
+                comment: 'Change heading to Mineral Water'
+              },
+              {
+                kind: 'element',
+                path: 'index.html',
+                selector: '#cta-order',
+                tag: 'button',
+                snippet: '<button id="cta-order">Order Now</button>',
+                styles: { backgroundColor: 'rgb(38, 107, 94)', fontSize: '15px' },
+                comment: 'Make button pill shaped'
+              }
+            ]
+          })
+        });
+        assert.equal(chatRes.status, 200);
+        await chatRes.text();
+        assert.equal(capturedPrompts.length, 1);
+        const sent = capturedPrompts[0] || '';
+        assert.equal(sent.includes('--- Attached workspace file: index.html ---'), true);
+        assert.equal(sent.includes('<!doctype html>'), true);
+        assert.equal(sent.includes('Highlighted code in index.html (Lines 2)'), true);
+        assert.equal(sent.includes('Change heading to Mineral Water'), true);
+        assert.equal(sent.includes('Visual Preview Element in index.html'), true);
+        assert.equal(sent.includes('#cta-order'), true);
+        assert.equal(sent.includes('backgroundColor=rgb(38, 107, 94)'), true);
+        assert.equal(sent.includes('Make button pill shaped'), true);
+      } finally {
+        await sky.close();
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

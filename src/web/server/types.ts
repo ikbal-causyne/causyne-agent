@@ -3,8 +3,19 @@ import type { createApprovalScope } from '../../approvalGrants.js';
 
 export interface SkybridgeDecisionAnswer {
   optionId?: string | null | undefined;
+  selectedOptionIds?: string[] | undefined;
   label: string;
   custom?: boolean | undefined;
+  skipped?: boolean | undefined;
+  answers?: Array<{
+    questionId: string;
+    question: string;
+    optionId: string | null;
+    selectedOptionIds: string[];
+    label: string;
+    custom: boolean;
+    skipped: boolean;
+  }> | undefined;
 }
 
 export interface SkybridgeLoopLike {

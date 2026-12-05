@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { applyProviderOverrides, loadConfig, resolveProviderApiKey, saveConfig } from '../../config.js';
@@ -105,6 +106,62 @@ export async function handleCoreRoutes(req, res, parsedUrl, ctx) {
     if (req.method === 'POST' && pathname === '/api/gui/shutdown') {
         sendJson(res, 200, { ok: true, stopping: true });
         setTimeout(() => ctx.requestShutdown('api_shutdown'), 25).unref?.();
+        return true;
+    }
+    if (req.method === 'GET' && pathname === '/api/emulator/status') {
+        const androidDevices = [];
+        const iosSimulators = [];
+        try {
+            const adbOut = execFileSync('adb', ['devices'], { encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] });
+            for (const line of adbOut.split(/\r?\n/).slice(1)) {
+                const trimmed = line.trim();
+                if (!trimmed)
+                    continue;
+                const [serial, devState] = trimmed.split(/\s+/);
+                if (serial && devState) {
+                    androidDevices.push({ serial, state: devState, emulator: serial.startsWith('emulator-') });
+                }
+            }
+        }
+        catch {
+            // adb not installed or no daemon running
+        }
+        if (process.platform === 'darwin') {
+            try {
+                const simOut = execFileSync('xcrun', ['simctl', 'list', 'devices', 'booted', '-j'], {
+                    encoding: 'utf8',
+                    timeout: 2000,
+                    stdio: ['ignore', 'pipe', 'ignore']
+                });
+                const parsed = JSON.parse(simOut);
+                if (parsed?.devices && typeof parsed.devices === 'object') {
+                    for (const [runtime, list] of Object.entries(parsed.devices)) {
+                        if (!Array.isArray(list))
+                            continue;
+                        for (const dev of list) {
+                            if (dev?.udid && dev?.name) {
+                                iosSimulators.push({
+                                    udid: dev.udid,
+                                    name: dev.name,
+                                    runtime: runtime.split('.').pop() || runtime,
+                                    state: dev.state || 'Booted'
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            catch {
+                // Xcode simctl not installed
+            }
+        }
+        sendJson(res, 200, {
+            ok: true,
+            platform: process.platform,
+            webDeviceEmulator: true,
+            android: { available: androidDevices.length > 0, devices: androidDevices },
+            ios: { available: iosSimulators.length > 0, simulators: iosSimulators }
+        });
         return true;
     }
     if (req.method === 'GET' && pathname === '/api/permissions') {

@@ -74,6 +74,121 @@ function decodePreviewPath(rawTail) {
  *  - Has full browser origin features (localStorage, relative JS/CSS/images/fetch)
  *  - Cannot read Studio's DOM, sessionStorage Bearer token, or authenticated /api/* endpoints.
  */
+function buildPreviewInspectorScript(allowedStudioOrigins) {
+    const originsJson = JSON.stringify(allowedStudioOrigins);
+    // Dormant until Studio sends { type: 'causyne:set-inspect', enabled: true } from an allowed Studio origin.
+    return `<script data-causyne-inspector="1">(function(){
+var ALLOWED=${originsJson};
+var active=false,parentOrigin=null,box=null,tagEl=null,lastEl=null;
+function ensureOverlay(){
+  if(box&&box.isConnected)return;
+  box=document.createElement('div');
+  box.setAttribute('data-causyne-inspector-ui','1');
+  box.style.cssText='position:fixed;pointer-events:none;z-index:2147483646;border:2px solid #9fe043;background:rgba(159,224,67,0.12);border-radius:4px;display:none;box-sizing:border-box;transition:all 60ms ease-out;';
+  tagEl=document.createElement('div');
+  tagEl.setAttribute('data-causyne-inspector-ui','1');
+  tagEl.style.cssText='position:fixed;pointer-events:none;z-index:2147483647;background:#141714;color:#9fe043;border:1px solid rgba(159,224,67,0.5);border-radius:6px;padding:2px 7px;font:600 11px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;display:none;white-space:nowrap;box-shadow:0 4px 12px rgba(0,0,0,0.35);';
+  (document.body||document.documentElement).appendChild(box);
+  (document.body||document.documentElement).appendChild(tagEl);
+}
+function hideOverlay(){if(box)box.style.display='none';if(tagEl)tagEl.style.display='none';lastEl=null;}
+function cssSelector(el){
+  if(!el||el.nodeType!==1)return '';
+  if(el.id)return '#'+el.id;
+  var parts=[];var cur=el;var depth=0;
+  while(cur&&cur.nodeType===1&&depth<4){
+    var seg=cur.tagName.toLowerCase();
+    if(cur.id){parts.unshift('#'+cur.id);break;}
+    var cls=typeof cur.className==='string'?cur.className.trim().split(/\\s+/).filter(Boolean).slice(0,2):[];
+    if(cls.length)seg+='.'+cls.join('.');
+    parts.unshift(seg);
+    cur=cur.parentElement;depth++;
+  }
+  return parts.join(' > ');
+}
+function isOwnUi(el){return !!(el&&el.closest&&el.closest('[data-causyne-inspector-ui]'));}
+function onMove(ev){
+  if(!active)return;
+  var el=document.elementFromPoint(ev.clientX,ev.clientY);
+  if(!el||isOwnUi(el)||el===document.documentElement||el===document.body){hideOverlay();return;}
+  if(el===lastEl)return;
+  lastEl=el;ensureOverlay();
+  var r=el.getBoundingClientRect();
+  box.style.display='block';
+  box.style.left=Math.round(r.left)+'px';box.style.top=Math.round(r.top)+'px';
+  box.style.width=Math.max(2,Math.round(r.width))+'px';box.style.height=Math.max(2,Math.round(r.height))+'px';
+  var label=cssSelector(el)+' · '+Math.round(r.width)+'x'+Math.round(r.height);
+  tagEl.textContent=label;tagEl.style.display='block';
+  tagEl.style.left=Math.max(4,Math.min(window.innerWidth-180,Math.round(r.left)))+'px';
+  tagEl.style.top=Math.max(4,Math.round(r.top>26?r.top-24:r.bottom+4))+'px';
+}
+function onClick(ev){
+  if(!active)return;
+  var el=document.elementFromPoint(ev.clientX,ev.clientY);
+  if(!el||isOwnUi(el))return;
+  ev.preventDefault();ev.stopPropagation();ev.stopImmediatePropagation();
+  var r=el.getBoundingClientRect();
+  var cs=window.getComputedStyle(el);
+  var rawHtml=String(el.outerHTML||'').replace(/\\s+/g,' ').trim();
+  var textSnip=String(el.innerText||el.textContent||'').replace(/\\s+/g,' ').trim();
+  var cls=typeof el.className==='string'?el.className.trim().split(/\\s+/).filter(Boolean).slice(0,6):[];
+  var targetOrigin=parentOrigin||ALLOWED[0];
+  if(window.parent&&targetOrigin){
+    window.parent.postMessage({
+      type:'causyne:element-picked',
+      tag:el.tagName.toLowerCase(),
+      id:el.id||'',
+      classes:cls,
+      selector:cssSelector(el),
+      textSnippet:textSnip.slice(0,220),
+      outerHtmlSnippet:rawHtml.slice(0,500),
+      styles:{
+        color:cs.color||'',
+        background:cs.backgroundColor||'',
+        fontSize:cs.fontSize||'',
+        fontFamily:(cs.fontFamily||'').split(',')[0]||'',
+        size:Math.round(r.width)+'x'+Math.round(r.height)+'px'
+      },
+      rect:{x:Math.round(r.left),y:Math.round(r.top),width:Math.round(r.width),height:Math.round(r.height)}
+    },targetOrigin);
+  }
+}
+function onKey(ev){
+  if(!active)return;
+  if(ev.key==='Escape'){
+    active=false;hideOverlay();document.documentElement.style.cursor='';
+    var targetOrigin=parentOrigin||ALLOWED[0];
+    if(window.parent&&targetOrigin)window.parent.postMessage({type:'causyne:inspect-cancelled'},targetOrigin);
+  }
+}
+window.addEventListener('message',function(ev){
+  if(ALLOWED.indexOf(ev.origin)===-1)return;
+  var d=ev.data;
+  if(!d||typeof d!=='object')return;
+  if(d.type==='causyne:set-inspect'){
+    parentOrigin=ev.origin;
+    active=Boolean(d.enabled);
+    document.documentElement.style.cursor=active?'crosshair':'';
+    if(!active)hideOverlay();
+  }
+});
+document.addEventListener('mousemove',onMove,true);
+document.addEventListener('click',onClick,true);
+document.addEventListener('keydown',onKey,true);
+})();</script>`;
+}
+function injectInspectorIntoHtml(html, inspectorScript) {
+    const lower = html.toLowerCase();
+    const bodyIdx = lower.lastIndexOf('</body>');
+    if (bodyIdx >= 0) {
+        return `${html.slice(0, bodyIdx)}${inspectorScript}${html.slice(bodyIdx)}`;
+    }
+    const htmlIdx = lower.lastIndexOf('</html>');
+    if (htmlIdx >= 0) {
+        return `${html.slice(0, htmlIdx)}${inspectorScript}${html.slice(htmlIdx)}`;
+    }
+    return `${html}\n${inspectorScript}`;
+}
 export async function startWorkspacePreviewServer(options) {
     const { workspaceRoot, getStudioPort, extraFrameAncestors = [] } = options;
     const previewToken = crypto.randomBytes(18).toString('base64url');
@@ -167,6 +282,17 @@ export async function startWorkspacePreviewServer(options) {
             }
             const ext = path.extname(absTarget).toLowerCase();
             const contentType = PREVIEW_MIME_TYPES[ext] || 'application/octet-stream';
+            const wantInspector = (ext === '.html' || ext === '.htm') && parsed.searchParams.get('_inspect') === '1';
+            if (wantInspector && req.method === 'GET' && stat.size <= 2 * 1024 * 1024) {
+                const rawHtml = fs.readFileSync(absTarget, 'utf8');
+                const injected = injectInspectorIntoHtml(rawHtml, buildPreviewInspectorScript(ancestors));
+                const bodyBuf = Buffer.from(injected, 'utf8');
+                res.statusCode = 200;
+                res.setHeader('Content-Type', contentType);
+                res.setHeader('Content-Length', String(bodyBuf.length));
+                res.end(bodyBuf);
+                return;
+            }
             res.statusCode = 200;
             res.setHeader('Content-Type', contentType);
             res.setHeader('Content-Length', String(stat.size));
