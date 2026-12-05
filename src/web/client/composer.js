@@ -8,9 +8,24 @@ let callbacks = {
 export function configureComposerCallbacks(cbs) {
     callbacks = cbs;
 }
+function formatInlineChipLabel(ref) {
+    const shortFile = ref.path ? (ref.path.split('/').pop() || ref.path) : 'Selection';
+    if (ref.kind === 'element') {
+        const sel = ref.selector || (ref.tag ? `<${ref.tag}>` : 'element');
+        const shortSel = sel.length > 24 ? `${sel.slice(0, 23)}…` : sel;
+        return ref.path ? `${shortFile} · ${shortSel}` : shortSel;
+    }
+    if (ref.startLine && ref.endLine && ref.endLine !== ref.startLine) {
+        return `${shortFile}:L${ref.startLine}-L${ref.endLine}`;
+    }
+    if (ref.startLine)
+        return `${shortFile}:L${ref.startLine}`;
+    return shortFile;
+}
 export function renderAttachmentChips() {
     dom.composerChipsEl.textContent = '';
-    dom.composerChipsEl.classList.toggle('has-items', state.attachments.length > 0);
+    const hasAny = state.attachments.length > 0 || state.inlineComments.length > 0;
+    dom.composerChipsEl.classList.toggle('has-items', hasAny);
     for (const rel of state.attachments) {
         const chip = document.createElement('span');
         chip.className = 'chip';
@@ -23,8 +38,47 @@ export function renderAttachmentChips() {
         rm.addEventListener('click', () => {
             state.attachments = state.attachments.filter((item) => item !== rel);
             renderAttachmentChips();
+            updateComposerMetrics();
         });
         chip.appendChild(label);
+        chip.appendChild(rm);
+        dom.composerChipsEl.appendChild(chip);
+    }
+    for (const ref of state.inlineComments) {
+        const chip = document.createElement('span');
+        chip.className = `chip chip-inline chip-inline-${ref.kind}`;
+        chip.dataset.commentId = ref.id;
+        const tooltipLines = [
+            ref.path ? `File: ${ref.path}` : '',
+            ref.startLine ? `Lines: ${ref.startLine}${ref.endLine && ref.endLine !== ref.startLine ? `-${ref.endLine}` : ''}` : '',
+            ref.selector ? `Element: ${ref.selector}` : '',
+            ref.comment ? `Comment: ${ref.comment}` : '',
+            `Snippet: ${ref.snippet.slice(0, 180)}`
+        ].filter(Boolean);
+        chip.title = tooltipLines.join('\n');
+        const kindBadge = document.createElement('span');
+        kindBadge.className = 'chip-inline-kind';
+        kindBadge.textContent = ref.kind === 'element' ? 'UI' : (ref.kind === 'diff' ? 'Diff' : (ref.kind === 'text' ? 'Note' : 'Code'));
+        chip.appendChild(kindBadge);
+        const locSpan = document.createElement('span');
+        locSpan.className = 'chip-inline-loc';
+        locSpan.textContent = formatInlineChipLabel(ref);
+        chip.appendChild(locSpan);
+        if (ref.comment) {
+            const noteSpan = document.createElement('span');
+            noteSpan.className = 'chip-inline-note';
+            noteSpan.textContent = ref.comment.length > 34 ? `"${ref.comment.slice(0, 33)}…"` : `"${ref.comment}"`;
+            chip.appendChild(noteSpan);
+        }
+        const rm = document.createElement('button');
+        rm.type = 'button';
+        rm.textContent = 'x';
+        rm.setAttribute('aria-label', `Remove ${formatInlineChipLabel(ref)}`);
+        rm.addEventListener('click', () => {
+            state.inlineComments = state.inlineComments.filter((item) => item.id !== ref.id);
+            renderAttachmentChips();
+            updateComposerMetrics();
+        });
         chip.appendChild(rm);
         dom.composerChipsEl.appendChild(chip);
     }
@@ -34,6 +88,21 @@ export function attachWorkspaceFile(relPath) {
         return;
     state.attachments.push(relPath);
     renderAttachmentChips();
+    updateComposerMetrics();
+    dom.promptInput.focus();
+}
+export function addInlineCommentRef(ref) {
+    if (!ref || !ref.snippet.trim())
+        return;
+    if (state.inlineComments.length >= 8) {
+        state.inlineComments = state.inlineComments.slice(-7);
+    }
+    state.inlineComments.push(ref);
+    if (ref.path && !state.attachments.includes(ref.path) && state.attachments.length < 6) {
+        state.attachments.push(ref.path);
+    }
+    renderAttachmentChips();
+    updateComposerMetrics();
     dom.promptInput.focus();
 }
 function applySlashChoice(cmdName) {
@@ -176,19 +245,24 @@ export function bindComposerEvents() {
             void callbacks.stopActiveRun();
             return;
         }
-        const text = (dom.promptInput.value || '').trim();
-        if (!text)
+        const typedText = (dom.promptInput.value || '').trim();
+        const comments = state.inlineComments.slice();
+        if (!typedText && comments.length === 0)
             return;
+        const text = typedText || (comments.length === 1 && comments[0]?.comment
+            ? comments[0].comment
+            : `Apply the ${comments.length} attached inline review comment${comments.length === 1 ? '' : 's'} with full awareness of the referenced file${comments.length === 1 ? '' : 's'}.`);
         const toAttach = state.attachments.slice();
         dom.promptInput.value = '';
         state.attachments = [];
+        state.inlineComments = [];
         renderAttachmentChips();
         updateComposerMetrics();
-        if (text.startsWith('/') && /^\/[a-z?][a-z0-9_-]*/i.test(text)) {
+        if (text.startsWith('/') && /^\/[a-z?][a-z0-9_-]*/i.test(text) && comments.length === 0) {
             void callbacks.runCliCommand(text, 'chat');
             return;
         }
-        void callbacks.submitPrompt(text, toAttach);
+        void callbacks.submitPrompt(text, toAttach, comments);
     });
     dom.sendBtn.addEventListener('click', (e) => {
         if (state.activeController) {

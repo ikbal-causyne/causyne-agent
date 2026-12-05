@@ -28,6 +28,8 @@ export const SKYBRIDGE_CLIENT_MODULE_FILES = [
     'uiSurface/store.js',
     'uiSurface/renderer.js',
     'uiSurface/catalog.js',
+    'decisionCard.js',
+    'inlineComments.js',
     'turnView.js',
     'studioLayout.js',
     'studioShell.js',

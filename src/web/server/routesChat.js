@@ -38,17 +38,48 @@ export async function handleChatRoutes(req, res, parsedUrl, ctx) {
         const sessionId = typeof body.sessionId === 'string' && SAFE_SESSION_ID_RE.test(body.sessionId.trim())
             ? body.sessionId.trim()
             : '';
-        const label = typeof body.label === 'string' ? body.label.trim().slice(0, 400) : '';
+        const label = typeof body.label === 'string' ? body.label.trim().slice(0, 600) : '';
         const optionId = typeof body.optionId === 'string' ? body.optionId.trim().slice(0, 120) : null;
+        const selectedOptionIds = Array.isArray(body.selectedOptionIds)
+            ? body.selectedOptionIds
+                .filter((v) => typeof v === 'string' && v.trim().length > 0)
+                .map((v) => v.trim().slice(0, 120))
+                .slice(0, 12)
+            : undefined;
         const custom = body.custom === true;
+        const skipped = body.skipped === true;
+        const answers = Array.isArray(body.answers)
+            ? body.answers
+                .filter((a) => Boolean(a && typeof a === 'object'))
+                .slice(0, 4)
+                .map((a) => ({
+                questionId: typeof a.questionId === 'string' ? a.questionId.trim().slice(0, 64) : '',
+                question: typeof a.question === 'string' ? a.question.trim().slice(0, 500) : '',
+                optionId: typeof a.optionId === 'string' ? a.optionId.trim().slice(0, 120) : null,
+                selectedOptionIds: Array.isArray(a.selectedOptionIds)
+                    ? a.selectedOptionIds.filter((s) => typeof s === 'string').slice(0, 6)
+                    : [],
+                label: typeof a.label === 'string' ? a.label.trim().slice(0, 400) : '',
+                custom: a.custom === true,
+                skipped: a.skipped === true
+            }))
+            : undefined;
         const targetRun = ctx.findActiveRun(sessionId || null);
         if (!requestId || !targetRun?.loop.resolveDecision) {
             sendJson(res, 400, { error: 'No active pending decision matches that requestId.' });
             return true;
         }
         targetRun.status = 'running';
-        targetRun.loop.resolveDecision(requestId, label ? { optionId, label, custom } : null);
-        sendJson(res, 200, { ok: true, requestId, label });
+        targetRun.loop.resolveDecision(requestId, !skipped && label
+            ? {
+                optionId,
+                ...(selectedOptionIds ? { selectedOptionIds } : {}),
+                label,
+                custom,
+                ...(answers ? { answers } : {})
+            }
+            : null);
+        sendJson(res, 200, { ok: true, requestId, label, skipped: skipped || !label });
         return true;
     }
     if (req.method === 'POST' && pathname === '/api/stop') {
@@ -116,8 +147,77 @@ export async function handleChatRoutes(req, res, parsedUrl, ctx) {
             });
             return true;
         }
-        const { effectivePrompt: baseEffectivePrompt, attachedPaths } = buildWorkspacePromptWithAttachments(workspaceRoot, prompt, body.attachments);
+        const sanitizedComments = [];
+        const mergedRawAttachments = Array.isArray(body.attachments) ? [...body.attachments] : [];
+        if (Array.isArray(body.inlineComments)) {
+            for (const rawItem of body.inlineComments.slice(0, 8)) {
+                if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem))
+                    continue;
+                const item = rawItem;
+                const rawKind = String(item.kind || 'code');
+                const kind = rawKind === 'element' || rawKind === 'diff' || rawKind === 'text' ? rawKind : 'code';
+                const rawPath = typeof item.path === 'string' ? item.path.trim().slice(0, 320) : '';
+                const normPath = rawPath ? (normalizeWorkspaceRelCandidate(workspaceRoot, rawPath) || '') : '';
+                const snippet = typeof item.snippet === 'string' ? item.snippet.trim().slice(0, 1200) : '';
+                if (!snippet && !normPath)
+                    continue;
+                const comment = typeof item.comment === 'string' ? item.comment.trim().slice(0, 600) : '';
+                const startLine = typeof item.startLine === 'number' && Number.isInteger(item.startLine) && item.startLine > 0 ? item.startLine : undefined;
+                const endLine = typeof item.endLine === 'number' && Number.isInteger(item.endLine) && item.endLine > 0 ? item.endLine : undefined;
+                const selector = typeof item.selector === 'string' ? item.selector.trim().slice(0, 180) : '';
+                const tag = typeof item.tag === 'string' ? item.tag.trim().slice(0, 32) : '';
+                const styles = {};
+                if (item.styles && typeof item.styles === 'object' && !Array.isArray(item.styles)) {
+                    for (const [sk, sv] of Object.entries(item.styles).slice(0, 8)) {
+                        if (typeof sv === 'string' && sv.trim())
+                            styles[sk.slice(0, 32)] = sv.trim().slice(0, 80);
+                    }
+                }
+                if (normPath && !mergedRawAttachments.includes(normPath)) {
+                    mergedRawAttachments.push(normPath);
+                }
+                sanitizedComments.push({
+                    kind,
+                    path: normPath,
+                    ...(startLine ? { startLine } : {}),
+                    ...(endLine ? { endLine } : {}),
+                    snippet,
+                    ...(comment ? { comment } : {}),
+                    ...(selector ? { selector } : {}),
+                    ...(tag ? { tag } : {}),
+                    ...(Object.keys(styles).length > 0 ? { styles } : {})
+                });
+            }
+        }
+        const { effectivePrompt: baseEffectivePrompt, attachedPaths } = buildWorkspacePromptWithAttachments(workspaceRoot, prompt, mergedRawAttachments);
         let effectivePrompt = baseEffectivePrompt;
+        if (sanitizedComments.length > 0) {
+            const blocks = sanitizedComments.map((c, idx) => {
+                const lines = [];
+                const loc = c.path
+                    ? `${c.path}${c.startLine ? ` (Lines ${c.startLine}${c.endLine && c.endLine !== c.startLine ? `-${c.endLine}` : ''})` : ''}`
+                    : 'Open Studio selection';
+                if (c.kind === 'element') {
+                    lines.push(`${idx + 1}. Visual Preview Element in ${loc}`);
+                    if (c.selector || c.tag)
+                        lines.push(`   Target element: <${c.tag || 'element'}> selector="${c.selector || ''}"`);
+                    if (c.styles && Object.keys(c.styles).length > 0) {
+                        lines.push(`   Computed styles: ${Object.entries(c.styles).map(([k, v]) => `${k}=${v}`).join(', ')}`);
+                    }
+                    if (c.snippet)
+                        lines.push(`   HTML snippet: ${c.snippet}`);
+                }
+                else {
+                    lines.push(`${idx + 1}. Highlighted ${c.kind} in ${loc}`);
+                    if (c.snippet)
+                        lines.push(`   Exact selected snippet:\n   \`\`\`\n   ${c.snippet}\n   \`\`\``);
+                }
+                if (c.comment)
+                    lines.push(`   User comment / requested change: ${c.comment}`);
+                return lines.join('\n');
+            });
+            effectivePrompt += `\n\n[Interactive Studio Selection & Inline Comments (Full attached file contents are provided above so you have complete context of the entire file. Apply the requested edits directly to the real workspace file or answer specifically about this exact selection within the full file.):\n${blocks.join('\n\n')}\n]`;
+        }
         if (body.browserContext && typeof body.browserContext === 'object' && !Array.isArray(body.browserContext)) {
             const bc = body.browserContext;
             const engine = bc.engine === 'frame' ? 'embed' : (bc.engine === 'agent' ? 'live' : '');

@@ -21,7 +21,7 @@ import { loadDiff, syncDiffControlsUi } from './diffPanel.js';
 import { appendUserTurn, createAssistantTurn } from './turnView.js';
 import { loadSessionTranscript, loadSessions } from './sessions.js';
 import { presetToLegacyMode, syncPermissionPresetLock } from './permissionPresetsUi.js';
-import type { AssistantTurnHandle, StreamEventPayload } from './types.js';
+import type { AssistantTurnHandle, InlineCommentRef, StreamEventPayload } from './types.js';
 
 export async function stopActiveRun(): Promise<void> {
   const sid = state.sessionId || undefined;
@@ -153,6 +153,9 @@ export async function consumeNdjsonStream(
         assistant.addApproval(ev);
       } else if (ev.type === 'decision_request' && ev.request) {
         assistant.addDecision(ev.request);
+      } else if (ev.type === 'decision_result') {
+        const resolvedReqId = String(ev.request?.id || ev.answer?.requestId || '');
+        assistant.resolveDecisionCard?.(resolvedReqId, ev.answer ?? null);
       } else if (ev.type === 'usage_update') {
         const total = Number(ev.totalTokens || ev.sessionTokens || ev.promptTokens || 0);
         if (total > 0) syncUsagePill(total);
@@ -264,11 +267,35 @@ export async function attachToActiveSessionStream(
   }
 }
 
-export async function submitPrompt(promptText: string, attachList: string[]): Promise<void> {
+export async function submitPrompt(
+  promptText: string,
+  attachList: string[],
+  inlineComments: InlineCommentRef[] = []
+): Promise<void> {
   const prompt = (promptText || '').trim();
   if (!prompt || state.activeController) return;
   const runSeq = state.sessionSwitchSeq;
-  appendUserTurn(prompt, attachList, true);
+  const mergedAttach = [...attachList];
+  for (const ref of inlineComments) {
+    if (ref.path && !mergedAttach.includes(ref.path) && mergedAttach.length < 6) {
+      mergedAttach.push(ref.path);
+    }
+  }
+  const inlinePaths = new Set(inlineComments.map((ref) => ref.path).filter((p): p is string => Boolean(p)));
+  const displayTags = [
+    ...mergedAttach.filter((p) => !inlinePaths.has(p)),
+    ...inlineComments.map((ref) => {
+      const shortFile = ref.path ? (ref.path.split('/').pop() || ref.path) : 'Selection';
+      if (ref.kind === 'element') {
+        return `UI ${ref.selector || ref.tag || 'element'} (${shortFile})`;
+      }
+      if (ref.startLine) {
+        return `${shortFile}:L${ref.startLine}${ref.endLine && ref.endLine !== ref.startLine ? `-L${ref.endLine}` : ''}`;
+      }
+      return `${shortFile} (selection)`;
+    })
+  ];
+  appendUserTurn(prompt, displayTags, true);
   const assistant = createAssistantTurn(prompt);
   const controller = new AbortController();
   state.activeController = controller;
@@ -288,7 +315,8 @@ export async function submitPrompt(promptText: string, attachList: string[]): Pr
         permissionPreset: state.permissionPreset,
         mode: presetToLegacyMode(state.permissionPreset),
         sessionId: state.sessionId || undefined,
-        attachments: attachList,
+        attachments: mergedAttach,
+        ...(inlineComments.length > 0 ? { inlineComments } : {}),
         browserContext: getClientBrowserContext()
       }),
       signal: controller.signal
