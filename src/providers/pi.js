@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { AcpProvider } from './acp.js';
 import { LLMProvider } from './base.js';
+import { resolveWindowsSpawnTarget } from '../utils/winSpawn.js';
 export function isPiProvider(provider) {
     return typeof provider === 'string' && provider.toLowerCase() === 'pi';
 }
@@ -35,8 +36,18 @@ export class PiProvider extends LLMProvider {
                 reject(err);
                 return;
             }
-            const child = spawn(this.command, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'],
-                env: process.env, shell: false });
+            const childEnv = { ...process.env };
+            delete childEnv.CAUSYNE_VAULT_KEY;
+            delete childEnv.CAUSYNE_DEV_SECRET;
+            delete childEnv.CAUSYNE_DEV_TOKEN;
+            const spawnTarget = resolveWindowsSpawnTarget(this.command, args, { env: childEnv });
+            const child = spawn(spawnTarget.command, spawnTarget.args, {
+                cwd,
+                stdio: ['pipe', 'pipe', 'pipe'],
+                env: childEnv,
+                shell: false,
+                windowsHide: true
+            });
             let buffer = '';
             let stderr = '';
             let streamed = '';
@@ -47,7 +58,16 @@ export class PiProvider extends LLMProvider {
             let finished = false;
             let usage = { promptTokens: 0, completionTokens: 0, cachedPromptTokens: 0 };
             const nativeActions = new Map();
+            const rawInactivityMs = options.inactivityTimeoutMs;
+            const inactivityMs = typeof rawInactivityMs === 'number' && Number.isFinite(rawInactivityMs) && rawInactivityMs >= 50
+                ? Math.min(3_600_000, Math.round(rawInactivityMs))
+                : 300_000;
+            let inactivityTimer = null;
             const cleanup = () => {
+                if (inactivityTimer) {
+                    clearTimeout(inactivityTimer);
+                    inactivityTimer = null;
+                }
                 options.signal?.removeEventListener('abort', abort);
                 child.stdin.end();
                 if (!child.killed)
@@ -60,6 +80,24 @@ export class PiProvider extends LLMProvider {
                 cleanup();
                 reject(error);
             };
+            const resetInactivity = () => {
+                if (finished)
+                    return;
+                if (inactivityTimer)
+                    clearTimeout(inactivityTimer);
+                inactivityTimer = setTimeout(() => {
+                    if (finished)
+                        return;
+                    const hasRunningTool = [...nativeActions.values()].some((a) => a.status === 'running');
+                    if (hasRunningTool && child.exitCode === null) {
+                        resetInactivity();
+                        return;
+                    }
+                    fail(new Error(`Pi RPC stalled: no activity for ${Math.round(inactivityMs / 1000)}s.`));
+                }, inactivityMs);
+                inactivityTimer.unref?.();
+            };
+            resetInactivity();
             const complete = () => {
                 if (finished || !acknowledged || !settled)
                     return;
@@ -165,6 +203,7 @@ export class PiProvider extends LLMProvider {
             };
             child.stdout.setEncoding('utf8');
             child.stdout.on('data', (chunk) => {
+                resetInactivity();
                 buffer += chunk;
                 let index;
                 while ((index = buffer.indexOf('\n')) >= 0) {
@@ -182,7 +221,7 @@ export class PiProvider extends LLMProvider {
                 }
             });
             child.stderr.setEncoding('utf8');
-            child.stderr.on('data', (chunk) => { stderr = (stderr + chunk).slice(-2000); });
+            child.stderr.on('data', (chunk) => { resetInactivity(); stderr = (stderr + chunk).slice(-2000); });
             child.on('error', error => fail(new Error(`Pi CLI unavailable: ${error.message}`)));
             child.on('close', code => {
                 if (!finished)

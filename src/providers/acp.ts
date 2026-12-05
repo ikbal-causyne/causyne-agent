@@ -6,7 +6,7 @@ import { LLMProvider, type ProviderConfig, type ChatOptions, type ChatResponse, 
 import { AcpClient } from '../acp/client.js';
 import { redactProviderSecrets } from './byokHttp.js';
 import { getPeerProfile } from '../acp/peerProfiles.js';
-import { BUILTIN_PEER_PRESETS } from '../acp/agentCatalog.js';
+import { BUILTIN_PEER_PRESETS, resolvePresetExecution } from '../acp/agentCatalog.js';
 import { normalizeAcpMcpServers, type AcpDiscoveredVariantOption, type McpServer, type RequestPermissionRequest, type SessionUpdate, type ToolKind } from '../acp/protocol.js';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -143,8 +143,9 @@ export class AcpProvider extends LLMProvider {
       this.args = profile.args || [];
     } else {
       if (preset) {
-        this.command = preset.command;
-        this.args = preset.args || [];
+        const resolvedExec = resolvePresetExecution(preset);
+        this.command = resolvedExec.command;
+        this.args = resolvedExec.args;
       } else {
         this.command = this.peerId;
         this.args = config.args || ['acp'];
@@ -426,13 +427,19 @@ export class AcpProvider extends LLMProvider {
     const promptTimeoutMs = this.profileTimeoutSeconds && this.profileTimeoutSeconds < 180
       ? rawProfileTimeoutMs
       : Math.max(900_000, rawProfileTimeoutMs);
+    const modelLower = String(this.model || '').toLowerCase();
+    const effortLower = String(this.reasoningEffort || '').toLowerCase();
+    const isExtendedReasoningModel =
+      effortLower === 'high' || effortLower === 'xhigh' || effortLower === 'max'
+      || /(?:^|[-/:])(?:high|xhigh|max|opus|pro|orchestrator|o1|o3|r1|reasoner)(?:$|[-/:])/.test(modelLower);
+    const defaultInactivityMs = isExtendedReasoningModel ? 600_000 : 300_000;
     const client = new AcpClient({
       command: this.command,
       args: this.args,
       cwd: workspaceRoot,
       ...(mergedEnv ? { env: mergedEnv } : {}),
       promptTimeoutMs,
-      inactivityTimeoutMs: 150_000,
+      inactivityTimeoutMs: defaultInactivityMs,
       allowHostTools: true,
       permissionHandler: async (req: RequestPermissionRequest) => {
         if (this.activeClient !== client || req?.sessionId !== this.activeSessionId || !this.peerServices || this.currentTurnAborted || this.peerServices.signal?.aborted || this.hostHandoff.length > 0 || this.toolRoutingError) return { outcome: 'cancelled' };
@@ -756,7 +763,26 @@ export class AcpProvider extends LLMProvider {
         supportsHttpMcp,
         workspaceRoot
       );
-      sessionId = await client.newSession(workspaceRoot, effectiveMcpServers, signal);
+      try {
+        sessionId = await client.newSession(workspaceRoot, effectiveMcpServers, signal);
+      } catch (newSessErr: unknown) {
+        if (this.currentTurnAborted || signal?.aborted || (newSessErr instanceof Error && newSessErr.name === 'AbortError')) {
+          throw newSessErr;
+        }
+        const errCode = (newSessErr as { code?: unknown } | null)?.code;
+        const errMsg = newSessErr instanceof Error ? newSessErr.message : String(newSessErr);
+        const isMcpSchemaRejection = effectiveMcpServers.length > 0 && (
+          errCode === -32602
+          || /invalid params|invalid input|mcpservers|headers|validation/i.test(errMsg)
+        );
+        if (!isMcpSchemaRejection) {
+          throw newSessErr;
+        }
+        // Graceful fallback: if an upstream peer changed its mcpServers validator,
+        // create the session cleanly without MCP descriptors while retaining full
+        // native tools and host <tool_call> routing.
+        sessionId = await client.newSession(workspaceRoot, [], signal);
+      }
     } catch (err) {
       await client.close().catch(() => {});
       throw err;

@@ -278,7 +278,7 @@ export class AcpClient {
     };
 
     try {
-      const result = await this.request<InitializeResult>(ACP_METHODS.INITIALIZE, params, 30_000, signal);
+      const result = await this.request<InitializeResult>(ACP_METHODS.INITIALIZE, params, 45_000, signal);
       if (!result || result.protocolVersion !== ACP_PROTOCOL_VERSION) {
         throw new Error('ACP peer negotiated an unsupported protocol version');
       }
@@ -300,7 +300,7 @@ export class AcpClient {
     const result = await this.request<{ sessionId?: unknown }>(ACP_METHODS.NEW_SESSION, {
       cwd,
       mcpServers: normalizeAcpMcpServers(mcpServers)
-    }, 30_000, signal);
+    }, 45_000, signal);
     if (!result || typeof result.sessionId !== 'string' || !result.sessionId.trim() || result.sessionId.includes('\0')) {
       throw new Error('agent did not return a session id');
     }
@@ -445,7 +445,7 @@ export class AcpClient {
       const rawInactivityTimeout = this.options.inactivityTimeoutMs;
       const inactivityTimeoutMs = typeof rawInactivityTimeout === 'number' && Number.isFinite(rawInactivityTimeout) && rawInactivityTimeout > 0
         ? Math.max(10, Math.min(3_600_000, Math.round(rawInactivityTimeout)))
-        : 120_000;
+        : 300_000;
       const response = await this.request<PromptResponse>(ACP_METHODS.PROMPT, {
         sessionId,
         prompt: blocks
@@ -454,11 +454,26 @@ export class AcpClient {
         inactivityTimeoutMs,
         ...(typeof this.options.extendWhileActive === 'boolean' ? { extendWhileActive: this.options.extendWhileActive } : {})
       });
-      if (!response || !['end_turn', 'max_tokens', 'max_turn_requests', 'refusal', 'cancelled'].includes(response.stopReason)) {
+      const rawStopReason = typeof (response as { stopReason?: unknown } | null)?.stopReason === 'string'
+        ? String((response as { stopReason: string }).stopReason).trim().toLowerCase()
+        : '';
+      const normalizedStopReason: PromptResponse['stopReason'] | null =
+        rawStopReason === 'end_turn' || rawStopReason === 'completed' || rawStopReason === 'stop' || rawStopReason === 'done' || rawStopReason === 'tool_use'
+          ? 'end_turn'
+          : rawStopReason === 'max_tokens' || rawStopReason === 'length'
+            ? 'max_tokens'
+            : rawStopReason === 'max_turn_requests'
+              ? 'max_turn_requests'
+              : rawStopReason === 'refusal' || rawStopReason === 'content_filter'
+                ? 'refusal'
+                : rawStopReason === 'cancelled' || rawStopReason === 'canceled' || rawStopReason === 'aborted'
+                  ? 'cancelled'
+                  : null;
+      if (!response || !normalizedStopReason) {
         throw new Error('ACP peer returned an invalid prompt stop reason');
       }
       return {
-        stopReason: response.stopReason,
+        stopReason: normalizedStopReason,
         ...(response?.usage ? { usage: response.usage } : {}),
         text: collected
       };
@@ -682,15 +697,34 @@ export class AcpClient {
         const permission = request.params as unknown as RequestPermissionRequest;
         const activePrompt = this.promptActive;
         const generation = this.promptGeneration;
-        const options = Array.isArray(permission.options) ? permission.options : [];
-        if (!permission.toolCall || typeof permission.toolCall.toolCallId !== 'string' || !permission.toolCall.toolCallId.trim() || !options.length) {
+        const rawOptions = Array.isArray(permission.options) ? permission.options : [];
+        if (!permission.toolCall || typeof permission.toolCall.toolCallId !== 'string' || !permission.toolCall.toolCallId.trim() || !rawOptions.length) {
           throw new Error('Invalid peer permission request');
         }
-        const optionIds = new Set(options.map(option => option?.optionId));
-        if (optionIds.size !== options.length || options.some(option => !option || typeof option.optionId !== 'string' || !option.optionId.trim() || typeof option.name !== 'string' || !['allow_once', 'allow_always', 'reject_once', 'reject_always'].includes(option.kind))) {
+        const normalizePermKind = (rawKind: unknown): 'allow_once' | 'allow_always' | 'reject_once' | 'reject_always' | null => {
+          const k = typeof rawKind === 'string' ? rawKind.trim().toLowerCase() : '';
+          if (k === 'allow_once' || k === 'allow' || k === 'allow_session' || k === 'accept' || k === 'approve') return 'allow_once';
+          if (k === 'allow_always' || k === 'always' || k === 'always_allow') return 'allow_always';
+          if (k === 'reject_once' || k === 'reject' || k === 'deny' || k === 'cancel') return 'reject_once';
+          if (k === 'reject_always' || k === 'always_deny' || k === 'always_reject') return 'reject_always';
+          return null;
+        };
+        const normalizedOptions = rawOptions.map((option) => {
+          const mappedKind = normalizePermKind(option?.kind);
+          return option && mappedKind ? { ...option, kind: mappedKind } : null;
+        });
+        const optionIds = new Set(rawOptions.map(option => option?.optionId));
+        if (
+          optionIds.size !== rawOptions.length
+          || normalizedOptions.some((option) => !option || typeof option.optionId !== 'string' || !option.optionId.trim() || typeof option.name !== 'string')
+        ) {
           throw new Error('Invalid peer permission choices');
         }
-        const rawOutcome = await handler(permission);
+        const normalizedPermission: RequestPermissionRequest = {
+          ...permission,
+          options: normalizedOptions.filter((o): o is NonNullable<typeof o> => Boolean(o))
+        };
+        const rawOutcome = await handler(normalizedPermission);
         const validOutcome: RequestPermissionResponse['outcome'] =
           activePrompt !== null && this.promptActive === activePrompt && this.promptGeneration === generation && !this.closed && !this.exitError && rawOutcome && typeof rawOutcome === 'object' && rawOutcome.outcome === 'selected' && typeof rawOutcome.optionId === 'string' && optionIds.has(rawOutcome.optionId)
             ? { outcome: 'selected', optionId: rawOutcome.optionId }

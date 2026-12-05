@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { AcpProvider } from './acp.js';
 import { LLMProvider, type ProviderConfig, type ChatOptions, type ChatResponse, type ChatResponseAction } from './base.js';
+import { resolveWindowsSpawnTarget } from '../utils/winSpawn.js';
 
 export function isPiProvider(provider?: string | null): boolean {
   return typeof provider === 'string' && provider.toLowerCase() === 'pi';
@@ -40,8 +41,18 @@ export class PiProvider extends LLMProvider {
         reject(err);
         return;
       }
-      const child = spawn(this.command, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'],
-        env: process.env, shell: false });
+      const childEnv: NodeJS.ProcessEnv = { ...process.env };
+      delete childEnv.CAUSYNE_VAULT_KEY;
+      delete childEnv.CAUSYNE_DEV_SECRET;
+      delete childEnv.CAUSYNE_DEV_TOKEN;
+      const spawnTarget = resolveWindowsSpawnTarget(this.command, args, { env: childEnv });
+      const child = spawn(spawnTarget.command, spawnTarget.args, {
+        cwd,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env: childEnv,
+        shell: false,
+        windowsHide: true
+      });
       let buffer = '';
       let stderr = '';
       let streamed = '';
@@ -52,8 +63,17 @@ export class PiProvider extends LLMProvider {
       let finished = false;
       let usage: ChatResponse['usage'] = { promptTokens: 0, completionTokens: 0, cachedPromptTokens: 0 };
       const nativeActions = new Map<string, ChatResponseAction>();
+      const rawInactivityMs = (options as unknown as { inactivityTimeoutMs?: unknown }).inactivityTimeoutMs;
+      const inactivityMs = typeof rawInactivityMs === 'number' && Number.isFinite(rawInactivityMs) && rawInactivityMs >= 50
+        ? Math.min(3_600_000, Math.round(rawInactivityMs))
+        : 300_000;
+      let inactivityTimer: ReturnType<typeof setTimeout> | null = null;
 
       const cleanup = (): void => {
+        if (inactivityTimer) {
+          clearTimeout(inactivityTimer);
+          inactivityTimer = null;
+        }
         options.signal?.removeEventListener('abort', abort);
         child.stdin.end();
         if (!child.killed) child.kill();
@@ -64,6 +84,21 @@ export class PiProvider extends LLMProvider {
         cleanup();
         reject(error);
       };
+      const resetInactivity = (): void => {
+        if (finished) return;
+        if (inactivityTimer) clearTimeout(inactivityTimer);
+        inactivityTimer = setTimeout(() => {
+          if (finished) return;
+          const hasRunningTool = [...nativeActions.values()].some((a) => a.status === 'running');
+          if (hasRunningTool && child.exitCode === null) {
+            resetInactivity();
+            return;
+          }
+          fail(new Error(`Pi RPC stalled: no activity for ${Math.round(inactivityMs / 1000)}s.`));
+        }, inactivityMs);
+        inactivityTimer.unref?.();
+      };
+      resetInactivity();
       const complete = (): void => {
         if (finished || !acknowledged || !settled) return;
         if (stopReason === 'error' || stopReason === 'aborted') {
@@ -158,6 +193,7 @@ export class PiProvider extends LLMProvider {
       };
       child.stdout.setEncoding('utf8');
       child.stdout.on('data', (chunk: string) => {
+        resetInactivity();
         buffer += chunk;
         let index: number;
         while ((index = buffer.indexOf('\n')) >= 0) {
@@ -169,7 +205,7 @@ export class PiProvider extends LLMProvider {
         }
       });
       child.stderr.setEncoding('utf8');
-      child.stderr.on('data', (chunk: string) => { stderr = (stderr + chunk).slice(-2000); });
+      child.stderr.on('data', (chunk: string) => { resetInactivity(); stderr = (stderr + chunk).slice(-2000); });
       child.on('error', error => fail(new Error(`Pi CLI unavailable: ${error.message}`)));
       child.on('close', code => {
         if (!finished) fail(new Error(`Pi RPC exited before completion (${code ?? 'unknown'})${stderr ? `: ${stderr.slice(-400)}` : ''}`));
