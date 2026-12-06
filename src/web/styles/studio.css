@@ -993,6 +993,19 @@
   background: rgba(229, 115, 115, 0.12);
   color: var(--err);
 }
+:root[data-theme="light"] .diff-revert-btn:hover {
+  border-color: rgba(180, 35, 24, 0.35);
+  background: rgba(180, 35, 24, 0.08);
+  color: #b42318;
+}
+:root[data-theme="light"] .diff-cp-badge.is-restore {
+  background: rgba(27, 120, 67, 0.12);
+  color: #166534;
+}
+:root[data-theme="light"] .diff-cp-badge.is-remove {
+  background: rgba(180, 35, 24, 0.1);
+  color: #b42318;
+}
 .diff-revert-btn:focus-visible {
   outline: 2px solid var(--lime);
   outline-offset: 1px;

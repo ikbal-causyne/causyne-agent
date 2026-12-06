@@ -504,6 +504,9 @@
   outline: 2px solid var(--lime);
   outline-offset: 2px;
 }
+:root[data-theme="light"] .rewind-popover {
+  box-shadow: 0 12px 32px rgba(20, 23, 20, 0.14);
+}
 
 /* Scroll-to-Bottom Button (anchored cleanly above composer, never overlaps prose) */
 .scroll-bottom-btn {
