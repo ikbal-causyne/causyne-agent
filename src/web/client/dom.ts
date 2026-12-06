@@ -257,6 +257,9 @@ export const dom = {
   diffScopeSessionBtn: maybeById<HTMLButtonElement>('diff-scope-session'),
   diffScopeWorkspaceBtn: maybeById<HTMLButtonElement>('diff-scope-workspace'),
   diffStagedToggle: byId<HTMLButtonElement>('diff-staged-toggle'),
+  diffUndoBtn: maybeById<HTMLButtonElement>('diff-undo-btn'),
+  diffRedoBtn: maybeById<HTMLButtonElement>('diff-redo-btn'),
+  diffCheckpointBar: maybeById<HTMLDivElement>('diff-checkpoint-bar'),
   refreshDiffBtn: byId<HTMLButtonElement>('refresh-diff-btn'),
   diffSummaryEl: byId<HTMLSpanElement>('diff-summary'),
   diffListEl: byId<HTMLDivElement>('diff-list'),
@@ -343,6 +346,8 @@ export type ActionIconName =
   | 'thumbsDown'
   | 'thumbsDownFilled'
   | 'fork'
+  | 'undo'
+  | 'redo'
   | 'retry'
   | 'canvas'
   | 'edit';
@@ -390,6 +395,12 @@ export function createActionSvg(name: ActionIconName): SVGSVGElement {
     svg.appendChild(svgEl('circle', { cx: '6', cy: '18', r: '2.5' }));
     svg.appendChild(svgEl('path', { d: 'M6 8.5v7' }));
     svg.appendChild(svgEl('path', { d: 'M18 8.5v1a4 4 0 0 1-4 4H6' }));
+  } else if (name === 'undo') {
+    svg.appendChild(svgEl('polyline', { points: '9 14 4 9 9 4' }));
+    svg.appendChild(svgEl('path', { d: 'M20 20v-7a4 4 0 0 0-4-4H4' }));
+  } else if (name === 'redo') {
+    svg.appendChild(svgEl('polyline', { points: '15 14 20 9 15 4' }));
+    svg.appendChild(svgEl('path', { d: 'M4 20v-7a4 4 0 0 1 4-4h12' }));
   } else if (name === 'retry') {
     svg.appendChild(svgEl('path', { d: 'M3 12a9 9 0 1 0 3-6.7L3 8' }));
     svg.appendChild(svgEl('polyline', { points: '3 3 3 8 8 8' }));

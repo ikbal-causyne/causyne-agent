@@ -255,6 +255,9 @@ export const dom = {
     diffScopeSessionBtn: maybeById('diff-scope-session'),
     diffScopeWorkspaceBtn: maybeById('diff-scope-workspace'),
     diffStagedToggle: byId('diff-staged-toggle'),
+    diffUndoBtn: maybeById('diff-undo-btn'),
+    diffRedoBtn: maybeById('diff-redo-btn'),
+    diffCheckpointBar: maybeById('diff-checkpoint-bar'),
     refreshDiffBtn: byId('refresh-diff-btn'),
     diffSummaryEl: byId('diff-summary'),
     diffListEl: byId('diff-list'),
@@ -376,6 +379,14 @@ export function createActionSvg(name) {
         svg.appendChild(svgEl('circle', { cx: '6', cy: '18', r: '2.5' }));
         svg.appendChild(svgEl('path', { d: 'M6 8.5v7' }));
         svg.appendChild(svgEl('path', { d: 'M18 8.5v1a4 4 0 0 1-4 4H6' }));
+    }
+    else if (name === 'undo') {
+        svg.appendChild(svgEl('polyline', { points: '9 14 4 9 9 4' }));
+        svg.appendChild(svgEl('path', { d: 'M20 20v-7a4 4 0 0 0-4-4H4' }));
+    }
+    else if (name === 'redo') {
+        svg.appendChild(svgEl('polyline', { points: '15 14 20 9 15 4' }));
+        svg.appendChild(svgEl('path', { d: 'M4 20v-7a4 4 0 0 1 4-4h12' }));
     }
     else if (name === 'retry') {
         svg.appendChild(svgEl('path', { d: 'M3 12a9 9 0 1 0 3-6.7L3 8' }));

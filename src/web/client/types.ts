@@ -169,6 +169,7 @@ export interface RestoredMessage {
   blocks?: RestoredBlock[];
   displayIndex?: number;
   sourceMessageIndex?: number;
+  userSourceMessageIndex?: number;
   feedback?: 'up' | 'down';
 }
 
@@ -226,6 +227,7 @@ export interface StreamEventPayload {
   elapsedMs?: number;
   displayIndex?: number;
   sourceMessageIndex?: number;
+  userSourceMessageIndex?: number;
   plan?: PlanItemPayload[];
   explanation?: string;
   message?: string;
@@ -265,7 +267,59 @@ export interface TurnMessageMeta {
   sessionId?: string | null;
   displayIndex?: number | null;
   sourceMessageIndex?: number | null;
+  userSourceMessageIndex?: number | null;
   feedback?: FeedbackRating;
+}
+
+export interface UserTurnHandle {
+  setMeta(meta: { sessionId?: string | null; sourceMessageIndex?: number | null }): void;
+}
+
+export interface RewindRequestOptions {
+  beforeMessageIndex?: number;
+  upToMessageIndex?: number;
+  scope?: 'conversation' | 'both';
+}
+
+export interface RewindPreviewPayload {
+  ok?: boolean;
+  sessionId: string;
+  keepCount: number;
+  removedCount: number;
+  removedTurns: number;
+  rewoundPrompt: string | null;
+  checkpointTaskIds: string[];
+  filePreview: Array<{ path: string; action: string }>;
+}
+
+export interface CheckpointSummaryItem {
+  taskId: string;
+  ts: number;
+  prompt: string | null;
+  fileCount: number;
+  files: string[];
+  hasHistory: boolean;
+  sessionId: string | null;
+}
+
+export interface CheckpointRedoItem {
+  targetTaskId: string;
+  undoTaskId: string;
+  ts: number;
+  prompt: string | null;
+  fileCount: number;
+  files: string[];
+  hasHistory: boolean;
+  sessionId: string | null;
+}
+
+export interface CheckpointStatePayload {
+  ok?: boolean;
+  canUndo: boolean;
+  canRedo: boolean;
+  running?: boolean;
+  undoable: CheckpointSummaryItem[];
+  redoable: CheckpointRedoItem[];
 }
 
 export interface AssistantTurnHandle {
