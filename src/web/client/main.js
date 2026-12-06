@@ -6,7 +6,7 @@ import { isFileTabId } from './studioLayout.js';
 import { bindStudioStartEvents, configureStudioStartCallbacks } from './studioStart.js';
 import { bindTerminalPanelEvents, closeAllTerminalSessions, deactivateTerminalPanel, fitActiveTerminal, focusActiveTerminal, loadTerminalSessions, openNewTerminalSession } from './terminalPanel.js';
 import { bindFilesAndCanvasEvents, configureFilesAndCanvasCallbacks, loadFiles, onDocumentTabActivated, onDocumentTabClosed, openFile, openInCanvas, refreshOpenDocument, saveFile, togglePreviewFileNavigator } from './filesAndCanvas.js';
-import { bindDiffPanelEvents, configureDiffPanelCallbacks, loadCheckpoints, loadDiff } from './diffPanel.js';
+import { bindDiffPanelEvents, closeCheckpointPreviewBar, configureDiffPanelCallbacks, isCheckpointPreviewBarOpen, loadCheckpoints, loadDiff } from './diffPanel.js';
 import { bindBrowserPanelEvents, closeBrowserWorkspace, openBrowserArtifact, openBrowserUrl, openWorkspaceHtmlPreview, refreshLiveBrowserState, startLiveBrowserStream, stopLiveBrowserStream, syncBrowserViewportToStage } from './browserPanel.js';
 import { bindCliPanelEvents, configureCliPanelCallbacks, loadCliCommands, loadCliOverview, renderCliQuickGrid, runCliCommand } from './cliPanel.js';
 import { bindGameLauncherEvents, loadGameStatus } from './gameLauncherUi.js';
@@ -15,7 +15,7 @@ import { applyPermissionPresetUi, bindPermissionPresetEvents, closePermissionCon
 import { bindSettingsModalEvents, configureSettingsModalCallbacks, loadDoctorReport, openSettingsModal } from './settingsModal.js';
 import { appendUserTurn, configureTurnViewCallbacks, createAssistantTurn } from './turnView.js';
 import { addInlineCommentRef, attachWorkspaceFile, bindComposerEvents, configureComposerCallbacks } from './composer.js';
-import { bindInlineCommentEvents, configureInlineCommentCallbacks } from './inlineComments.js';
+import { bindInlineCommentEvents, configureInlineCommentCallbacks, hideInlineCommentPopover, isInlineCommentPopoverOpen } from './inlineComments.js';
 import { getCurrentDocumentPath } from './documentPreview.js';
 import { configureSessionsCallbacks, forkConversation, loadSessions, loadSessionTranscript, previewRewindConversation, renderSessionList, rewindConversation, saveCurrentSessionWorkspace, startFreshChat, submitMessageFeedback } from './sessions.js';
 import { attachToActiveSessionStream, stopActiveRun, submitPrompt } from './chatStream.js';
@@ -82,7 +82,17 @@ function wireModuleCallbacks() {
     configureCliPanelCallbacks({
         startFreshChat,
         appendUserTurn,
-        loadHealth
+        loadHealth,
+        onWorkspaceStateChanged: () => {
+            void loadCheckpoints();
+            void loadSessions();
+            if (dom.appEl.classList.contains('studio-open')) {
+                if (isStudioTabVisible('diff'))
+                    void loadDiff();
+                if (isStudioTabVisible('files'))
+                    void loadFiles(state.currentDir, dom.fileFilterEl.value || '');
+            }
+        }
     });
     configureModelPickerCallbacks({
         createErrorTurn: (message) => {
@@ -294,6 +304,14 @@ function bindShellAndNavigationEvents() {
             if (dom.filesSearchSettingsPop && !dom.filesSearchSettingsPop.hidden) {
                 dom.filesSearchSettingsPop.hidden = true;
                 dom.filesSearchSettingsBtn?.setAttribute('aria-expanded', 'false');
+                return;
+            }
+            if (isInlineCommentPopoverOpen()) {
+                hideInlineCommentPopover();
+                return;
+            }
+            if (isCheckpointPreviewBarOpen()) {
+                closeCheckpointPreviewBar();
                 return;
             }
             if (dom.modelPopover.classList.contains('open')

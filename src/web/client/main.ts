@@ -57,7 +57,9 @@ import {
 } from './filesAndCanvas.js';
 import {
   bindDiffPanelEvents,
+  closeCheckpointPreviewBar,
   configureDiffPanelCallbacks,
+  isCheckpointPreviewBarOpen,
   loadCheckpoints,
   loadDiff
 } from './diffPanel.js';
@@ -112,7 +114,9 @@ import {
 } from './composer.js';
 import {
   bindInlineCommentEvents,
-  configureInlineCommentCallbacks
+  configureInlineCommentCallbacks,
+  hideInlineCommentPopover,
+  isInlineCommentPopoverOpen
 } from './inlineComments.js';
 import { getCurrentDocumentPath } from './documentPreview.js';
 import {
@@ -192,7 +196,15 @@ function wireModuleCallbacks(): void {
   configureCliPanelCallbacks({
     startFreshChat,
     appendUserTurn,
-    loadHealth
+    loadHealth,
+    onWorkspaceStateChanged: () => {
+      void loadCheckpoints();
+      void loadSessions();
+      if (dom.appEl.classList.contains('studio-open')) {
+        if (isStudioTabVisible('diff')) void loadDiff();
+        if (isStudioTabVisible('files')) void loadFiles(state.currentDir, dom.fileFilterEl.value || '');
+      }
+    }
   });
   configureModelPickerCallbacks({
     createErrorTurn: (message) => {
@@ -387,6 +399,14 @@ function bindShellAndNavigationEvents(): void {
       if (dom.filesSearchSettingsPop && !dom.filesSearchSettingsPop.hidden) {
         dom.filesSearchSettingsPop.hidden = true;
         dom.filesSearchSettingsBtn?.setAttribute('aria-expanded', 'false');
+        return;
+      }
+      if (isInlineCommentPopoverOpen()) {
+        hideInlineCommentPopover();
+        return;
+      }
+      if (isCheckpointPreviewBarOpen()) {
+        closeCheckpointPreviewBar();
         return;
       }
       if (
