@@ -80,6 +80,9 @@ function applyCheckpointState(next) {
         }
     }
 }
+export function isCheckpointPreviewBarOpen() {
+    return Boolean(dom.diffCheckpointBar && !dom.diffCheckpointBar.hidden);
+}
 export function closeCheckpointPreviewBar() {
     openBarMode = null;
     openRevertPath = '';
@@ -281,6 +284,8 @@ async function openSingleFileRevertPreview(relPath) {
     actions.appendChild(confirmBtn);
     actions.appendChild(cancelBtn);
     bar.appendChild(actions);
+    bar.scrollIntoView?.({ block: 'nearest' });
+    confirmBtn.focus();
 }
 async function openCheckpointPreview(mode, forceRefresh = false) {
     const bar = dom.diffCheckpointBar;

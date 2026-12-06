@@ -135,6 +135,10 @@ function applyCheckpointState(next: CheckpointStatePayload | null | undefined): 
   }
 }
 
+export function isCheckpointPreviewBarOpen(): boolean {
+  return Boolean(dom.diffCheckpointBar && !dom.diffCheckpointBar.hidden);
+}
+
 export function closeCheckpointPreviewBar(): void {
   openBarMode = null;
   openRevertPath = '';
@@ -335,6 +339,8 @@ async function openSingleFileRevertPreview(relPath: string): Promise<void> {
   actions.appendChild(confirmBtn);
   actions.appendChild(cancelBtn);
   bar.appendChild(actions);
+  bar.scrollIntoView?.({ block: 'nearest' });
+  confirmBtn.focus();
 }
 
 async function openCheckpointPreview(mode: 'undo' | 'redo', forceRefresh = false): Promise<void> {
