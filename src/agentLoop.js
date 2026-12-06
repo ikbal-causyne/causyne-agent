@@ -1814,6 +1814,7 @@ export class AgentLoop {
         await beginCheckpointTask({
             taskId: this.taskId,
             prompt: this.userPrompt,
+            sessionId: this.memoryManager?.sessionId ?? null,
             // The working directory FIRST, always.
             //
             // This passed sandbox.workspacePaths, which is the broad default SCOPE —
