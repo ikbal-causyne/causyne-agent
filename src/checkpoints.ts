@@ -129,7 +129,10 @@ const MUTATING_TOOL_PATHS: Record<string, readonly string[]> = {
   fs_edit: ['path'],
   MultiEdit: ['file_path'],
   fs_delete: ['path'],
-  fs_move: ['source', 'destination']
+  fs_move: ['source', 'destination'],
+  document_forge: ['outputPath'],
+  ui_forge: ['outputPath'],
+  archive: ['destination']
 };
 
 export function isCheckpointingEnabled(): boolean {
@@ -593,15 +596,29 @@ function gitRootFor(root: string): string | null {
   }
 }
 
+function subRelWithinTree(treeRoot: string, workspaceRoot?: string): string | undefined {
+  if (!workspaceRoot) return undefined;
+  const realTree = canonicalFsPath(treeRoot);
+  const realWs = canonicalFsPath(workspaceRoot);
+  if (realWs === realTree) return undefined;
+  if (isWithinPhysicalPath(realWs, realTree)) {
+    const rel = path.relative(realTree, realWs).replace(/\\/g, '/');
+    if (rel && rel !== '.' && !rel.startsWith('..')) return rel;
+  }
+  return undefined;
+}
+
 function gitTreeChanges(
   tree: CheckpointJournalEntry,
-  _undoTaskId: string,
+  undoTaskId: string,
   dryRun: boolean,
-  applyFull: boolean
+  applyFull: boolean,
+  workspaceRoot?: string
 ): { driftFiles: string[]; results: Array<{ path: string; action: string; ok: boolean }> } | null {
   if (!tree.root || !tree.gitTree) return null;
   try {
-    const changes = gitBackend.previewRestore(tree.root, tree.gitTree);
+    const subRel = subRelWithinTree(tree.root, workspaceRoot);
+    const changes = gitBackend.listRestoreChanges(tree.root, tree.gitTree, subRel);
     const driftFiles = changes.map((c) => c.path);
 
     if (!applyFull || dryRun) {
@@ -609,18 +626,57 @@ function gitTreeChanges(
         driftFiles,
         results: changes.map((c) => ({
           path: path.join(tree.root!, c.path),
-          action: c.status === 'deleted' ? 'removed' : 'restored',
+          action: dryRun
+            ? (c.action === 'remove' ? 'would remove' : 'would restore')
+            : (c.action === 'remove' ? 'removed' : 'restored'),
           ok: true
         }))
       };
     }
 
-    gitBackend.restoreTree(tree.root, tree.gitTree);
+    // Record the pre-undo tree and affected files under undoTaskId so Redo can
+    // reverse full tree restores (shell commands, ACP peer edits, generated files).
+    try {
+      const preUndoTree = gitBackend.captureTree(tree.root);
+      if (preUndoTree) {
+        appendJournal({
+          id: newId(),
+          ts: Date.now(),
+          type: 'tree',
+          taskId: undoTaskId,
+          root: tree.root,
+          skipped: null,
+          backend: 'git',
+          gitTree: preUndoTree,
+          manifestHash: null,
+          fileCount: 0,
+          totalBytes: 0
+        });
+      }
+      for (const change of changes) {
+        const absPath = path.join(tree.root, change.path);
+        const current = snapshotFile(absPath);
+        appendJournal({
+          id: newId(),
+          ts: Date.now(),
+          type: 'file',
+          taskId: undoTaskId,
+          step: null,
+          tool: 'undo-tree',
+          path: absPath,
+          before: current
+        });
+      }
+    } catch {
+      // Best-effort redo snapshot; never block the requested restore.
+    }
+
+    gitBackend.restoreTree(tree.root, tree.gitTree, subRel);
     return {
       driftFiles,
       results: changes.map((c) => ({
         path: path.join(tree.root!, c.path),
-        action: c.status === 'deleted' ? 'removed' : 'restored',
+        action: c.action === 'remove' ? 'removed' : 'restored',
         ok: true
       }))
     };
@@ -856,13 +912,21 @@ export function diffTree(
 function restoreFromTree(
   treeEntry: CheckpointJournalEntry,
   undoTaskId: string,
-  dryRun: boolean
+  dryRun: boolean,
+  workspaceRoot?: string
 ): Array<{ path: string; action: string }> {
   const diff = diffTree(treeEntry);
   if (!diff) return [];
 
+  const wsBoundary = workspaceRoot ? canonicalFsPath(workspaceRoot) : null;
+  const withinScope = (absPath: string): boolean => {
+    if (!wsBoundary) return true;
+    return isWithinPhysicalPath(canonicalFsPath(absPath), wsBoundary);
+  };
+
   const results: Array<{ path: string; action: string }> = [];
   const apply = (absolutePath: string, before: SnapshotRecord | null | undefined, label: string): void => {
+    if (!withinScope(absolutePath)) return;
     if (dryRun) {
       results.push({ path: absolutePath, action: `would ${label}` });
       return;
@@ -929,7 +993,7 @@ export function undoTask(taskId: string, options: UndoOptions = {}): any {
   if (!group) return { ok: false, error: `no checkpoint group for task "${taskId}"` };
 
   const results: Array<{ path: string; action: string; ok?: boolean }> = [];
-  const undoTaskId = `undo_${Date.now().toString(36)}`;
+  const undoTaskId = `undo_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
 
   const earliest = new Map<string, CheckpointJournalEntry>();
   for (const entry of [...group.fileEntries].sort((a, b) => a.ts - b.ts)) {
@@ -1014,32 +1078,64 @@ export function undoTask(taskId: string, options: UndoOptions = {}): any {
 
   const drift: Array<{ root: string; files: string[] }> = [];
   const treeResults: Array<{ path: string; action: string; ok?: boolean }> = [];
+  const handledCanonicalPaths = new Set<string>(
+    [...earliest.keys()].map((p) => canonicalFsPath(p))
+  );
+  const wsScope = typeof options.workspaceRoot === 'string' && options.workspaceRoot.trim()
+    ? options.workspaceRoot.trim()
+    : undefined;
+
   for (const tree of (wantsFiles ? group.trees : [])) {
     if (tree.skipped || !tree.root) continue;
 
     if (tree.backend === 'git' && tree.gitTree) {
-      const gitChanges = gitTreeChanges(tree, undoTaskId, dryRun, options.full === true);
+      const gitChanges = gitTreeChanges(tree, undoTaskId, dryRun, options.full === true, wsScope);
       if (gitChanges) {
-        if (options.full) treeResults.push(...gitChanges.results);
-        else if (gitChanges.driftFiles.length > 0) {
-          drift.push({ root: tree.root, files: gitChanges.driftFiles });
+        if (options.full) {
+          for (const item of gitChanges.results) {
+            const canon = canonicalFsPath(item.path);
+            if (!handledCanonicalPaths.has(canon)) {
+              handledCanonicalPaths.add(canon);
+              treeResults.push(item);
+            }
+          }
+        } else if (gitChanges.driftFiles.length > 0) {
+          const unseenDrift = gitChanges.driftFiles.filter((rel) => {
+            const abs = path.join(tree.root!, rel);
+            return !handledCanonicalPaths.has(canonicalFsPath(abs));
+          });
+          if (unseenDrift.length > 0) {
+            drift.push({ root: tree.root, files: unseenDrift });
+          }
         }
         continue;
       }
     }
 
     if (options.full) {
-      treeResults.push(...restoreFromTree(tree, undoTaskId, dryRun));
+      for (const item of restoreFromTree(tree, undoTaskId, dryRun, wsScope)) {
+        const canon = canonicalFsPath(item.path);
+        if (!handledCanonicalPaths.has(canon)) {
+          handledCanonicalPaths.add(canon);
+          treeResults.push(item);
+        }
+      }
       continue;
     }
     const diff = diffTree(tree);
     if (!diff) continue;
+    const wsBoundary = wsScope ? canonicalFsPath(wsScope) : null;
     const untracked = [...diff.modified, ...diff.created, ...diff.deleted]
-      .filter(p => !earliest.has(p));
+      .filter((p) => {
+        const canon = canonicalFsPath(p);
+        if (handledCanonicalPaths.has(canon)) return false;
+        if (wsBoundary && !isWithinPhysicalPath(canon, wsBoundary)) return false;
+        return true;
+      });
     if (untracked.length > 0) drift.push({ root: tree.root, files: untracked });
   }
 
-  if (!dryRun) {
+  if (!dryRun && !taskId.startsWith('undo_') && !taskId.startsWith('redo_')) {
     try {
       appendJournal({
         id: newId(),
@@ -1067,13 +1163,20 @@ export function undoTask(taskId: string, options: UndoOptions = {}): any {
   };
 }
 
-function collectUndoneTaskIds(): { undone: Set<string>; redoStack: Array<{ targetTaskId: string; undoTaskId: string }> } {
+function collectUndoneTaskIds(): { undone: Set<string>; redoStack: Array<{ targetTaskId: string; undoTaskId: string; ts: number }> } {
   const undone = new Set<string>();
-  const redoStack: Array<{ targetTaskId: string; undoTaskId: string }> = [];
+  const redoStack: Array<{ targetTaskId: string; undoTaskId: string; ts: number }> = [];
   for (const entry of readJournal()) {
     if (entry.type === 'undo_marker' && entry.targetTaskId && entry.undoTaskId) {
+      if (entry.targetTaskId.startsWith('undo_') || entry.targetTaskId.startsWith('redo_')) {
+        continue;
+      }
       undone.add(entry.targetTaskId);
-      redoStack.push({ targetTaskId: entry.targetTaskId, undoTaskId: entry.undoTaskId });
+      redoStack.push({
+        targetTaskId: entry.targetTaskId,
+        undoTaskId: entry.undoTaskId,
+        ts: typeof entry.ts === 'number' && Number.isFinite(entry.ts) ? entry.ts : 0
+      });
     } else if (entry.type === 'redo_marker' && entry.targetTaskId) {
       undone.delete(entry.targetTaskId);
       const idx = redoStack.findLastIndex((item) => item.targetTaskId === entry.targetTaskId);
@@ -1083,13 +1186,334 @@ function collectUndoneTaskIds(): { undone: Set<string>; redoStack: Array<{ targe
   return { undone, redoStack };
 }
 
+function isStaleTempGroup(group: CheckpointGroup): boolean {
+  const allPaths = [
+    ...group.trees.map((t) => t.root).filter((p): p is string => Boolean(p)),
+    ...group.fileEntries.map((e) => e.path).filter((p): p is string => Boolean(p))
+  ];
+  if (allPaths.length > 0 && allPaths.every((p) => (p.startsWith('/var/folders/') || p.startsWith('/tmp/')) && !fs.existsSync(p))) {
+    return true;
+  }
+  return false;
+}
+
+function canonicalFsPath(target: string): string {
+  return physicalPath(target) || path.resolve(target);
+}
+
+function groupMatchesWorkspace(group: CheckpointGroup | null | undefined, workspaceRoot: string): boolean {
+  if (!group) return false;
+  const ws = canonicalFsPath(workspaceRoot);
+  const matchesTree = group.trees.some((t) => {
+    if (!t.root) return false;
+    const tr = canonicalFsPath(t.root);
+    return isWithinPhysicalPath(ws, tr) || isWithinPhysicalPath(tr, ws);
+  });
+  if (matchesTree) return true;
+  return group.fileEntries.some((e) => {
+    if (!e.path) return false;
+    const fp = canonicalFsPath(e.path);
+    return isWithinPhysicalPath(fp, ws);
+  });
+}
+
+function groupSessionId(group: CheckpointGroup): string | null {
+  const start = group.entries.find((e) => e.type === 'task_start' && e.history?.file);
+  const file = start?.history?.file;
+  if (!file) return null;
+  const match = path.basename(file).match(/^(s_[a-zA-Z0-9_-]+)\.jsonl$/);
+  return match?.[1] ?? null;
+}
+
+function relativeWorkspaceFiles(group: CheckpointGroup, workspaceRoot: string, maxFiles = 25): string[] {
+  const ws = canonicalFsPath(workspaceRoot);
+  const unique = new Set<string>();
+  for (const entry of group.fileEntries) {
+    if (!entry.path) continue;
+    const resolved = canonicalFsPath(entry.path);
+    if (isWithinPhysicalPath(resolved, ws)) {
+      const rel = path.relative(ws, resolved).replace(/\\/g, '/');
+      if (rel && !rel.startsWith('..')) unique.add(rel);
+    }
+    if (unique.size >= maxFiles) break;
+  }
+  return [...unique];
+}
+
+export interface WorkspaceCheckpointSummary {
+  taskId: string;
+  ts: number;
+  prompt: string | null;
+  fileCount: number;
+  files: string[];
+  hasTreeSnapshot: boolean;
+  hasHistory: boolean;
+  sessionId: string | null;
+}
+
+export interface WorkspaceRedoSummary {
+  targetTaskId: string;
+  undoTaskId: string;
+  ts: number;
+  prompt: string | null;
+  fileCount: number;
+  files: string[];
+  hasTreeSnapshot: boolean;
+  hasHistory: boolean;
+  sessionId: string | null;
+}
+
+export interface WorkspaceCheckpointState {
+  canUndo: boolean;
+  canRedo: boolean;
+  undoable: WorkspaceCheckpointSummary[];
+  redoable: WorkspaceRedoSummary[];
+}
+
+export interface SingleFileRevertResult {
+  ok: boolean;
+  path: string;
+  action: 'would restore' | 'would remove' | 'restored' | 'removed';
+  source: 'git' | 'checkpoint';
+  revertTaskId?: string | null;
+  error?: string;
+}
+
+/**
+ * Revert one workspace file back to its clean baseline (Git HEAD when inside a
+ * Git repository, or the latest workspace checkpoint snapshot otherwise).
+ * Snapshots the file's current bytes into the checkpoint store before mutating
+ * so the revert itself remains recoverable via Undo/Redo.
+ */
+export function revertWorkspaceFile(
+  workspaceRoot: string,
+  relativePath: string,
+  options?: { dryRun?: boolean }
+): SingleFileRevertResult {
+  const dryRun = options?.dryRun !== false;
+  const ws = canonicalFsPath(workspaceRoot);
+  const cleanRel = String(relativePath || '').replace(/\\/g, '/').replace(/^\.\/+/, '').trim();
+  if (!cleanRel || cleanRel.includes('\0') || cleanRel.startsWith('/') || cleanRel.split('/').some((seg) => seg === '..')) {
+    return { ok: false, path: cleanRel, action: 'would restore', source: 'git', error: 'Invalid relative file path.' };
+  }
+  const absTarget = path.resolve(ws, cleanRel);
+  const realTarget = canonicalFsPath(absTarget);
+  if (!isWithinPhysicalPath(realTarget, ws) || realTarget === ws) {
+    return { ok: false, path: cleanRel, action: 'would restore', source: 'git', error: 'Path escapes the workspace boundary.' };
+  }
+
+  const worktree = gitBackend.isGitAvailable() ? gitBackend.resolveWorktree(ws) : null;
+  if (worktree) {
+    const realWorktree = canonicalFsPath(worktree);
+    if (isWithinPhysicalPath(realTarget, realWorktree)) {
+      const relInRepo = path.relative(realWorktree, realTarget).replace(/\\/g, '/');
+      const preview = gitBackend.revertFileToHead(realWorktree, relInRepo, true);
+      if (!preview.ok) {
+        return {
+          ok: false,
+          path: cleanRel,
+          action: preview.action,
+          source: 'git',
+          ...(preview.error ? { error: preview.error } : {})
+        };
+      }
+      if (dryRun) {
+        return { ok: true, path: cleanRel, action: preview.action, source: 'git', revertTaskId: null };
+      }
+      const revertTaskId = `revert_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+      try {
+        ensureStore();
+        const current = snapshotFile(absTarget);
+        appendJournal({
+          id: newId(),
+          ts: Date.now(),
+          type: 'task_start',
+          taskId: revertTaskId,
+          prompt: `Revert ${cleanRel}`,
+          history: null
+        });
+        appendJournal({
+          id: newId(),
+          ts: Date.now(),
+          type: 'file',
+          taskId: revertTaskId,
+          step: null,
+          tool: 'diff-revert',
+          path: absTarget,
+          before: current
+        });
+      } catch {
+        // best-effort backup before revert
+      }
+      const applied = gitBackend.revertFileToHead(realWorktree, relInRepo, false);
+      return {
+        ok: applied.ok,
+        path: cleanRel,
+        action: applied.action,
+        source: 'git',
+        revertTaskId: applied.ok ? revertTaskId : null,
+        ...(applied.error ? { error: applied.error } : {})
+      };
+    }
+  }
+
+  // Non-Git fallback: restore from the earliest checkpoint entry for this file in the latest group.
+  const groups = listGroups(200);
+  for (const group of groups) {
+    if (group.taskId.startsWith('undo_') || group.taskId.startsWith('redo_')) continue;
+    const match = [...group.fileEntries]
+      .sort((a, b) => a.ts - b.ts)
+      .find((entry) => entry.path && canonicalFsPath(entry.path) === realTarget);
+    if (!match) continue;
+    const action: 'would remove' | 'would restore' = match.before === null ? 'would remove' : 'would restore';
+    if (dryRun) {
+      return { ok: true, path: cleanRel, action, source: 'checkpoint', revertTaskId: null };
+    }
+    const revertTaskId = `revert_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+    try {
+      ensureStore();
+      const current = snapshotFile(absTarget);
+      appendJournal({
+        id: newId(),
+        ts: Date.now(),
+        type: 'task_start',
+        taskId: revertTaskId,
+        prompt: `Revert ${cleanRel}`,
+        history: null
+      });
+      appendJournal({
+        id: newId(),
+        ts: Date.now(),
+        type: 'file',
+        taskId: revertTaskId,
+        step: null,
+        tool: 'diff-revert',
+        path: absTarget,
+        before: current
+      });
+      const restoredAction = restoreFileState(absTarget, match.before);
+      return {
+        ok: true,
+        path: cleanRel,
+        action: restoredAction === 'removed' ? 'removed' : 'restored',
+        source: 'checkpoint',
+        revertTaskId
+      };
+    } catch (e: unknown) {
+      return {
+        ok: false,
+        path: cleanRel,
+        action: 'restored',
+        source: 'checkpoint',
+        error: e instanceof Error ? e.message : String(e)
+      };
+    }
+  }
+
+  return {
+    ok: false,
+    path: cleanRel,
+    action: 'would restore',
+    source: 'checkpoint',
+    error: 'No Git baseline or checkpoint snapshot exists for this file.'
+  };
+}
+
+export function isCheckpointInWorkspace(taskId: string, workspaceRoot: string): boolean {
+  if (!taskId || !workspaceRoot) return false;
+  const groups = listGroups(500);
+  const group = groups.find((g) => g.taskId === taskId);
+  return groupMatchesWorkspace(group, workspaceRoot);
+}
+
+export function listWorkspaceCheckpoints(workspaceRoot: string, limit = 25): WorkspaceCheckpointState {
+  const safeLimit = typeof limit === 'number' && Number.isFinite(limit)
+    ? Math.max(1, Math.min(100, Math.floor(limit)))
+    : 25;
+  const ws = path.resolve(workspaceRoot);
+  const groups = listGroups(500);
+  const byId = new Map<string, CheckpointGroup>();
+  for (const g of groups) byId.set(g.taskId, g);
+  const { undone, redoStack } = collectUndoneTaskIds();
+
+  const undoable: WorkspaceCheckpointSummary[] = [];
+  for (const group of groups) {
+    if (group.taskId.startsWith('undo_') || group.taskId.startsWith('redo_')) continue;
+    if (undone.has(group.taskId) || !isUndoable(group)) continue;
+    if (isStaleTempGroup(group)) continue;
+    if (!groupMatchesWorkspace(group, ws)) continue;
+    const files = relativeWorkspaceFiles(group, ws);
+    const uniqueFileCount = new Set(group.fileEntries.map((e) => e.path).filter(Boolean)).size;
+    undoable.push({
+      taskId: group.taskId,
+      ts: group.ts,
+      prompt: group.prompt,
+      fileCount: uniqueFileCount || files.length,
+      files,
+      hasTreeSnapshot: group.trees.some((t) => !t.skipped),
+      hasHistory: group.hasHistory,
+      sessionId: groupSessionId(group)
+    });
+    if (undoable.length >= safeLimit) break;
+  }
+
+  const redoable: WorkspaceRedoSummary[] = [];
+  for (let i = redoStack.length - 1; i >= 0; i -= 1) {
+    const item = redoStack[i];
+    if (!item) continue;
+    const undoGroup = byId.get(item.undoTaskId);
+    const targetGroup = byId.get(item.targetTaskId);
+    if (!undoGroup) continue;
+    if (!groupMatchesWorkspace(undoGroup, ws) && !groupMatchesWorkspace(targetGroup, ws)) continue;
+    const files = relativeWorkspaceFiles(undoGroup, ws);
+    const uniqueFileCount = new Set(undoGroup.fileEntries.map((e) => e.path).filter(Boolean)).size;
+    redoable.push({
+      targetTaskId: item.targetTaskId,
+      undoTaskId: item.undoTaskId,
+      ts: item.ts || undoGroup.ts,
+      prompt: targetGroup?.prompt ?? undoGroup.prompt,
+      fileCount: uniqueFileCount || files.length,
+      files,
+      hasTreeSnapshot: undoGroup.trees.some((t) => !t.skipped) || Boolean(targetGroup?.trees.some((t) => !t.skipped)),
+      hasHistory: Boolean(undoGroup.hasHistory || targetGroup?.hasHistory),
+      sessionId: targetGroup ? groupSessionId(targetGroup) : groupSessionId(undoGroup)
+    });
+    if (redoable.length >= safeLimit) break;
+  }
+
+  return {
+    canUndo: undoable.length > 0,
+    canRedo: redoable.length > 0,
+    undoable,
+    redoable
+  };
+}
+
 export function redoLast(options?: UndoOptions | null): any {
   const safeOptions: UndoOptions = options && typeof options === 'object' ? options : {};
   const dryRun = safeOptions.dryRun !== false;
+  const hasExplicitWorkspace = typeof safeOptions.workspaceRoot === 'string' && safeOptions.workspaceRoot.trim().length > 0;
   const { redoStack } = collectUndoneTaskIds();
-  const top = redoStack.at(-1);
+  let top = redoStack.at(-1);
+  if (hasExplicitWorkspace) {
+    const ws = path.resolve(safeOptions.workspaceRoot!);
+    const groups = listGroups(500);
+    const byId = new Map<string, CheckpointGroup>();
+    for (const g of groups) byId.set(g.taskId, g);
+    top = undefined;
+    for (let i = redoStack.length - 1; i >= 0; i -= 1) {
+      const candidate = redoStack[i];
+      if (!candidate) continue;
+      const undoGroup = byId.get(candidate.undoTaskId);
+      const targetGroup = byId.get(candidate.targetTaskId);
+      if (undoGroup && (groupMatchesWorkspace(undoGroup, ws) || groupMatchesWorkspace(targetGroup, ws))) {
+        top = candidate;
+        break;
+      }
+    }
+  }
   if (!top) {
-    return { ok: false, error: 'nothing to redo — no undone checkpoint is pending' };
+    return { ok: false, error: 'nothing to redo: no undone checkpoint is pending' };
   }
   const applied = undoTask(top.undoTaskId, { ...safeOptions, dryRun });
   if (applied.ok && !dryRun) {
@@ -1098,7 +1522,7 @@ export function redoLast(options?: UndoOptions | null): any {
         id: newId(),
         ts: Date.now(),
         type: 'redo_marker',
-        taskId: `redo_${Date.now().toString(36)}`,
+        taskId: `redo_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
         targetTaskId: top.targetTaskId,
         undoTaskId: top.undoTaskId
       });
@@ -1118,29 +1542,16 @@ export function undoLast(options?: UndoOptions | null): any {
     && !undone.has(group.taskId)
     && isUndoable(group));
 
-  const validCandidates = allCandidates.filter((group) => {
-    const allPaths = [
-      ...group.trees.map((t) => t.root).filter((p): p is string => Boolean(p)),
-      ...group.fileEntries.map((e) => e.path).filter((p): p is string => Boolean(p))
-    ];
-    if (allPaths.length > 0 && allPaths.every((p) => (p.startsWith('/var/folders/') || p.startsWith('/tmp/')) && !fs.existsSync(p))) {
-      return false;
-    }
-    return true;
-  });
+  const validCandidates = allCandidates.filter((group) => !isStaleTempGroup(group));
 
-  const workspaceCandidates = validCandidates.filter((group) => {
-    const matchesTree = group.trees.some((t) => t.root && (t.root === ws || ws.startsWith(t.root + path.sep) || t.root.startsWith(ws + path.sep)));
-    const matchesFile = group.fileEntries.some((e) => e.path && (e.path.startsWith(ws + path.sep) || e.path === ws));
-    return matchesTree || matchesFile;
-  });
+  const workspaceCandidates = validCandidates.filter((group) => groupMatchesWorkspace(group, ws));
 
   const candidates = hasExplicitWorkspace
     ? workspaceCandidates
     : (workspaceCandidates.length > 0 ? workspaceCandidates : validCandidates);
 
   if (candidates.length === 0) {
-    return { ok: false, error: 'nothing has been checkpointed yet — no task has run in this workspace' };
+    return { ok: false, error: 'nothing has been checkpointed yet: no task has run in this workspace' };
   }
   return undoTask(candidates[0]!.taskId, safeOptions);
 }
