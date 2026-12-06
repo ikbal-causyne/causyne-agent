@@ -136,22 +136,33 @@ export async function runCliCommand(rawInput, target) {
         appendCliTurnCard(trimmed, data.title || trimmed, outText, Boolean(data.ok));
     }
     void callbacks.loadHealth();
+    if (/^\/(?:undo|redo|fork|rewind|checkpoints|worktree)\b/i.test(trimmed)) {
+        callbacks.onWorkspaceStateChanged?.();
+    }
 }
 export async function runZeroSpendProbe() {
+    if (dom.cliProbeBtn.disabled)
+        return;
+    dom.cliProbeBtn.disabled = true;
     dom.cliStatusEl.textContent = 'Testing connections...';
     dom.cliConsoleEl.textContent = 'Checking local Ollama and configured providers...';
-    const res = await fetch(apiUrl('/api/doctor/probe'), { method: 'POST', headers: authHeaders() }).catch(() => null);
-    if (!res || !res.ok) {
-        dom.cliConsoleEl.textContent = 'Connection test failed.';
-        return;
+    try {
+        const res = await fetch(apiUrl('/api/doctor/probe'), { method: 'POST', headers: authHeaders() }).catch(() => null);
+        if (!res || !res.ok) {
+            dom.cliConsoleEl.textContent = 'Connection test failed.';
+            return;
+        }
+        const data = await res.json().catch(() => null);
+        if (!data) {
+            dom.cliConsoleEl.textContent = 'Connection test returned an invalid response.';
+            return;
+        }
+        dom.cliConsoleEl.textContent = data.report || 'Completed.';
+        dom.cliStatusEl.textContent = `${data.summary?.passedCount || 0} connected`;
     }
-    const data = await res.json().catch(() => null);
-    if (!data) {
-        dom.cliConsoleEl.textContent = 'Connection test returned an invalid response.';
-        return;
+    finally {
+        dom.cliProbeBtn.disabled = false;
     }
-    dom.cliConsoleEl.textContent = data.report || 'Completed.';
-    dom.cliStatusEl.textContent = `${data.summary?.passedCount || 0} connected`;
 }
 export function bindCliPanelEvents() {
     dom.cliRunBtn.addEventListener('click', () => {

@@ -14,6 +14,7 @@ export interface CliPanelCallbacks {
   startFreshChat(): Promise<void>;
   appendUserTurn(prompt: string, attachments: string[], animate?: boolean): void;
   loadHealth(): Promise<void>;
+  onWorkspaceStateChanged?: () => void;
 }
 
 let callbacks: CliPanelCallbacks = {
@@ -143,17 +144,26 @@ export async function runCliCommand(rawInput: string, target: 'studio' | 'chat')
     appendCliTurnCard(trimmed, data.title || trimmed, outText, Boolean(data.ok));
   }
   void callbacks.loadHealth();
+  if (/^\/(?:undo|redo|fork|rewind|checkpoints|worktree)\b/i.test(trimmed)) {
+    callbacks.onWorkspaceStateChanged?.();
+  }
 }
 
 export async function runZeroSpendProbe(): Promise<void> {
+  if (dom.cliProbeBtn.disabled) return;
+  dom.cliProbeBtn.disabled = true;
   dom.cliStatusEl.textContent = 'Testing connections...';
   dom.cliConsoleEl.textContent = 'Checking local Ollama and configured providers...';
-  const res = await fetch(apiUrl('/api/doctor/probe'), { method: 'POST', headers: authHeaders() }).catch(() => null);
-  if (!res || !res.ok) { dom.cliConsoleEl.textContent = 'Connection test failed.'; return; }
-  const data = await res.json().catch(() => null) as { report?: string; summary?: { passedCount?: number } } | null;
-  if (!data) { dom.cliConsoleEl.textContent = 'Connection test returned an invalid response.'; return; }
-  dom.cliConsoleEl.textContent = data.report || 'Completed.';
-  dom.cliStatusEl.textContent = `${data.summary?.passedCount || 0} connected`;
+  try {
+    const res = await fetch(apiUrl('/api/doctor/probe'), { method: 'POST', headers: authHeaders() }).catch(() => null);
+    if (!res || !res.ok) { dom.cliConsoleEl.textContent = 'Connection test failed.'; return; }
+    const data = await res.json().catch(() => null) as { report?: string; summary?: { passedCount?: number } } | null;
+    if (!data) { dom.cliConsoleEl.textContent = 'Connection test returned an invalid response.'; return; }
+    dom.cliConsoleEl.textContent = data.report || 'Completed.';
+    dom.cliStatusEl.textContent = `${data.summary?.passedCount || 0} connected`;
+  } finally {
+    dom.cliProbeBtn.disabled = false;
+  }
 }
 
 export function bindCliPanelEvents(): void {
