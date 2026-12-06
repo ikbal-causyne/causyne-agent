@@ -154,6 +154,7 @@ export function renderSessionList(): void {
     renBtn.className = 'mini-icon-btn';
     renBtn.textContent = 'R';
     renBtn.title = 'Rename';
+    renBtn.setAttribute('aria-label', 'Rename conversation');
     renBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       startInlineSessionRename(item, titleBtn, s);
@@ -163,15 +164,27 @@ export function renderSessionList(): void {
     delBtn.className = 'mini-icon-btn';
     delBtn.textContent = 'x';
     delBtn.title = 'Delete';
+    delBtn.setAttribute('aria-label', 'Delete conversation');
     delBtn.addEventListener('click', async (e) => {
       e.stopPropagation();
-      await fetch(apiUrl(`/api/sessions/${encodeURIComponent(s.id)}`), {
-        method: 'DELETE',
-        headers: authHeaders()
-      }).catch(() => {});
-      state.sessionWorkspaces.delete(s.id);
-      if (state.sessionId === s.id) void startFreshChat();
-      void loadSessions();
+      if (delBtn.disabled) return;
+      delBtn.disabled = true;
+      try {
+        const res = await fetch(apiUrl(`/api/sessions/${encodeURIComponent(s.id)}`), {
+          method: 'DELETE',
+          headers: authHeaders()
+        }).catch(() => null);
+        if (!res || !res.ok) {
+          announceAlert('Could not delete conversation.');
+          return;
+        }
+        state.sessionWorkspaces.delete(s.id);
+        if (state.sessionId === s.id) void startFreshChat();
+        announceStatus('Conversation deleted.');
+        void loadSessions();
+      } finally {
+        delBtn.disabled = false;
+      }
     });
     actions.appendChild(forkBtn);
     actions.appendChild(renBtn);
