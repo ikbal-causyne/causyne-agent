@@ -413,16 +413,20 @@ export async function handleChatRoutes(
           }
         }
         const refreshed = boundSession ? getSession(boundSession.id) : null;
-        const displayList = refreshed ? extractSessionDisplayMessages(refreshed.messages) : [];
+        const displayList = refreshed ? extractSessionDisplayMessages(refreshed.messages, workspaceRoot) : [];
         const lastAssistant = [...displayList].reverse().find((m) => m.role === 'assistant');
-        const indexFields = lastAssistant
-          ? {
-              ...(typeof lastAssistant.displayIndex === 'number' ? { displayIndex: lastAssistant.displayIndex } : {}),
-              ...(typeof lastAssistant.sourceMessageIndex === 'number'
-                ? { sourceMessageIndex: lastAssistant.sourceMessageIndex }
-                : {})
-            }
-          : {};
+        const lastUser = [...displayList].reverse().find((m) => m.role === 'user');
+        const indexFields = {
+          ...(lastAssistant && typeof lastAssistant.displayIndex === 'number'
+            ? { displayIndex: lastAssistant.displayIndex }
+            : {}),
+          ...(lastAssistant && typeof lastAssistant.sourceMessageIndex === 'number'
+            ? { sourceMessageIndex: lastAssistant.sourceMessageIndex }
+            : {}),
+          ...(lastUser && typeof lastUser.sourceMessageIndex === 'number'
+            ? { userSourceMessageIndex: lastUser.sourceMessageIndex }
+            : {})
+        };
         if (run.userStopped) {
           run.status = 'stopped';
           ctx.pushRunFrame(run, JSON.stringify({
