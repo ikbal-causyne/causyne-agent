@@ -396,14 +396,75 @@ function classify(added, removed) {
     return 'modified';
 }
 /**
- * Restore the worktree to `fromTree`.
+ * Workspace-relative restore plan: which files restoring `fromTree` would
+ * rewrite or remove, WITHOUT touching the worktree. Renames are split into a
+ * remove plus a restore so every affected path can be snapshotted first.
+ * `subRel` limits the plan to one sub-directory of the worktree.
  */
-export function restoreTree(worktree, fromTree) {
+export function listRestoreChanges(worktree, fromTree, subRel) {
+    if (!isValidGitSha(fromTree))
+        return [];
+    const current = captureTree(worktree);
+    if (!current)
+        return [];
+    const gitDir = initShadow(worktree);
+    let raw = '';
+    try {
+        raw = runGit(['--git-dir', gitDir, 'diff', '--no-renames', '--name-status', '-z', current, fromTree]);
+    }
+    catch {
+        return [];
+    }
+    const prefix = normalizeSubRel(subRel);
+    const out = [];
+    const parts = raw.split('\0');
+    let i = 0;
+    while (i < parts.length) {
+        const status = parts[i] ?? '';
+        if (!status) {
+            i++;
+            continue;
+        }
+        const code = status[0];
+        if (code === 'R' || code === 'C') {
+            i += 3;
+            continue;
+        }
+        const rel = parts[i + 1] ?? '';
+        i += 2;
+        if (!rel || rel.includes('\r') || rel.includes('\n'))
+            continue;
+        if (prefix && rel !== prefix && !rel.startsWith(`${prefix}/`))
+            continue;
+        out.push({ path: rel, action: code === 'D' ? 'remove' : 'restore' });
+    }
+    return out;
+}
+function normalizeSubRel(subRel) {
+    if (typeof subRel !== 'string')
+        return '';
+    const clean = subRel.replace(/\\/g, '/').replace(/^\.\/+/, '').replace(/\/+$/, '');
+    if (!clean || clean === '.' || clean.includes('\0'))
+        return '';
+    if (clean.split('/').some((seg) => seg === '..')) {
+        throw new Error('Refusing restore: sub-path escapes the worktree');
+    }
+    return clean;
+}
+/**
+ * Restore the worktree to `fromTree`. When `subRel` is given, only that
+ * sub-directory is restored, so a workspace nested inside a larger repository
+ * never rewrites files outside the workspace the user selected.
+ */
+export function restoreTree(worktree, fromTree, subRel) {
     if (!isValidGitSha(fromTree)) {
         throw new Error('Refusing restore: invalid git tree SHA');
     }
+    const prefix = normalizeSubRel(subRel);
     const gitDir = initShadow(worktree);
     const current = captureTree(worktree);
+    const root = path.resolve(worktree);
+    const limitRoot = prefix ? path.resolve(worktree, prefix) : root;
     const toRemove = [];
     if (current) {
         let raw = '';
@@ -414,7 +475,6 @@ export function restoreTree(worktree, fromTree) {
             raw = '';
         }
         const parts = raw.split('\0');
-        const root = path.resolve(worktree);
         let i = 0;
         while (i < parts.length) {
             const status = parts[i] ?? '';
@@ -429,7 +489,7 @@ export function restoreTree(worktree, fromTree) {
                 i += 3;
                 if (code === 'R' && oldRel) {
                     const absolute = path.resolve(worktree, oldRel);
-                    if (absolute !== root && absolute.startsWith(root + path.sep)) {
+                    if (absolute !== limitRoot && absolute.startsWith(limitRoot + path.sep)) {
                         toRemove.push(absolute);
                     }
                 }
@@ -440,12 +500,20 @@ export function restoreTree(worktree, fromTree) {
             if (code !== 'D' || !rel)
                 continue;
             const absolute = path.resolve(worktree, rel);
-            if (absolute !== root && !absolute.startsWith(root + path.sep))
+            if (absolute === limitRoot || !absolute.startsWith(limitRoot + path.sep))
                 continue;
             toRemove.push(absolute);
         }
     }
-    runGit(['--git-dir', gitDir, '--work-tree', worktree, 'checkout', fromTree, '--', '.'], { cwd: worktree });
+    try {
+        runGit(['--git-dir', gitDir, '--work-tree', worktree, 'checkout', fromTree, '--', prefix || '.'], { cwd: worktree });
+    }
+    catch (err) {
+        // A sub-directory that did not exist at checkpoint time has nothing to
+        // check out; the removals below still return it to that empty state.
+        if (!prefix)
+            throw err;
+    }
     for (const absolute of toRemove) {
         try {
             if (!isPhysicalPathAllowed(absolute, [worktree], false))
@@ -462,6 +530,95 @@ export function restoreTree(worktree, fromTree) {
             // ignore cleanup error
         }
     }
+}
+/**
+ * Revert a single workspace file back to HEAD (or remove it if newly created
+ * and untracked in HEAD). Strictly uses execFileSync array arguments and
+ * verifies workspace physical path containment.
+ */
+export function revertFileToHead(worktree, relPath, dryRun = true) {
+    const cleanRel = normalizeSubRel(relPath);
+    if (!cleanRel || cleanRel === '.git' || cleanRel.startsWith('.git/')) {
+        return { ok: false, action: 'would restore', tracked: false, error: 'Refusing to revert an invalid or .git path.' };
+    }
+    const absolute = path.resolve(worktree, cleanRel);
+    if (!isPhysicalPathAllowed(absolute, [worktree], false)) {
+        return { ok: false, action: 'would restore', tracked: false, error: 'Target path escapes the workspace boundary.' };
+    }
+    let hasHead = false;
+    let trackedInHead = false;
+    try {
+        runGit(['rev-parse', '--verify', 'HEAD'], { cwd: worktree });
+        hasHead = true;
+    }
+    catch {
+        hasHead = false;
+    }
+    if (hasHead) {
+        try {
+            const listed = runGit(['ls-tree', '--name-only', 'HEAD', '--', cleanRel], { cwd: worktree });
+            trackedInHead = listed.trim().length > 0;
+        }
+        catch {
+            trackedInHead = false;
+        }
+    }
+    if (trackedInHead) {
+        if (dryRun) {
+            return { ok: true, action: 'would restore', tracked: true };
+        }
+        try {
+            runGit(['reset', 'HEAD', '--', cleanRel], { cwd: worktree });
+        }
+        catch {
+            // Not staged or index clean; checkout below still restores worktree bytes.
+        }
+        runGit(['checkout', 'HEAD', '--', cleanRel], { cwd: worktree });
+        return { ok: true, action: 'restored', tracked: true };
+    }
+    if (dryRun) {
+        return { ok: true, action: 'would remove', tracked: false };
+    }
+    if (hasHead) {
+        try {
+            runGit(['reset', 'HEAD', '--', cleanRel], { cwd: worktree });
+        }
+        catch {
+            // ignore unstaged file
+        }
+    }
+    else {
+        try {
+            runGit(['rm', '--cached', '-f', '--', cleanRel], { cwd: worktree });
+        }
+        catch {
+            // ignore if not in index
+        }
+    }
+    try {
+        const stat = fs.lstatSync(absolute);
+        if (stat.isSymbolicLink()) {
+            fs.unlinkSync(absolute);
+        }
+        else if (stat.isFile()) {
+            fs.rmSync(absolute, { force: true });
+        }
+        else {
+            return { ok: false, action: 'removed', tracked: false, error: 'Refusing to remove a non-file directory entry.' };
+        }
+    }
+    catch (err) {
+        const code = typeof err === 'object' && err !== null && 'code' in err ? String(err.code) : '';
+        if (code !== 'ENOENT') {
+            return {
+                ok: false,
+                action: 'removed',
+                tracked: false,
+                error: err instanceof Error ? err.message : String(err)
+            };
+        }
+    }
+    return { ok: true, action: 'removed', tracked: false };
 }
 /** Retention: the shadow repo prunes itself rather than growing forever. */
 export function pruneShadow(worktree) {
