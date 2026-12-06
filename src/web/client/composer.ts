@@ -1,4 +1,4 @@
-import { dom } from './dom.js';
+import { announceStatus, dom } from './dom.js';
 import { apiUrl, authHeaders, state, updateComposerMetrics } from './state.js';
 import type { InlineCommentRef, WorkspaceEntry } from './types.js';
 
@@ -39,6 +39,7 @@ export function renderAttachmentChips(): void {
   for (const rel of state.attachments) {
     const chip = document.createElement('span');
     chip.className = 'chip';
+    chip.title = rel;
     const label = document.createElement('span');
     label.textContent = `@${rel}`;
     const rm = document.createElement('button');
@@ -99,7 +100,11 @@ export function renderAttachmentChips(): void {
 }
 
 export function attachWorkspaceFile(relPath: string): void {
-  if (!relPath || state.attachments.includes(relPath) || state.attachments.length >= 6) return;
+  if (!relPath || state.attachments.includes(relPath)) return;
+  if (state.attachments.length >= 6) {
+    announceStatus('Maximum of 6 file attachments reached.');
+    return;
+  }
   state.attachments.push(relPath);
   renderAttachmentChips();
   updateComposerMetrics();
