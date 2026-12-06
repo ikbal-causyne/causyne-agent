@@ -1,5 +1,6 @@
-import { dom } from './dom.js';
+import { announceAlert, announceStatus, createActionSvg, dom } from './dom.js';
 import { apiUrl, authHeaders, state } from './state.js';
+import type { CheckpointStatePayload } from './types.js';
 
 interface DiffFilePayload {
   path: string;
@@ -20,18 +21,457 @@ interface DiffResponsePayload {
   files?: DiffFilePayload[];
 }
 
+interface CheckpointActionPayload {
+  ok?: boolean;
+  error?: string;
+  dryRun?: boolean;
+  full?: boolean;
+  taskId?: string | null;
+  redoneTaskId?: string | null;
+  historyAvailable?: boolean;
+  historyRestored?: boolean;
+  toolFileCount?: number;
+  results?: Array<{ path: string; action: string }>;
+  drift?: Array<{ root: string; files: string[] }>;
+  checkpoints?: CheckpointStatePayload;
+}
+
+interface DiffRevertPayload {
+  ok?: boolean;
+  error?: string;
+  dryRun?: boolean;
+  path?: string;
+  action?: string;
+  source?: 'git' | 'checkpoint';
+  checkpoints?: CheckpointStatePayload;
+}
+
 export interface DiffPanelCallbacks {
   openFile(relPath: string): Promise<void>;
   saveCurrentSessionWorkspace(): void;
+  refreshFiles(): Promise<void>;
+  refreshRestoredFiles(paths: string[]): void;
+  reloadActiveSession(): Promise<void>;
 }
 
 let callbacks: DiffPanelCallbacks = {
   openFile: async () => {},
-  saveCurrentSessionWorkspace: () => {}
+  saveCurrentSessionWorkspace: () => {},
+  refreshFiles: async () => {},
+  refreshRestoredFiles: () => {},
+  reloadActiveSession: async () => {}
 };
+
+let checkpointState: CheckpointStatePayload = {
+  canUndo: false,
+  canRedo: false,
+  running: false,
+  undoable: [],
+  redoable: []
+};
+let openBarMode: 'undo' | 'redo' | 'revert' | null = null;
+let openRevertPath = '';
+let includeTreeDrift = true;
+let checkpointBusy = false;
 
 export function configureDiffPanelCallbacks(cbs: DiffPanelCallbacks): void {
   callbacks = cbs;
+}
+
+function setCheckpointButtonContent(btn: HTMLButtonElement | null, icon: 'undo' | 'redo', label: string): void {
+  if (!btn) return;
+  btn.textContent = '';
+  btn.appendChild(createActionSvg(icon));
+  const span = document.createElement('span');
+  span.textContent = label;
+  btn.appendChild(span);
+}
+
+function summarizePrompt(prompt: string | null | undefined): string {
+  const clean = String(prompt || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return 'Recent workspace edit';
+  return clean.length > 64 ? `${clean.slice(0, 61)}...` : clean;
+}
+
+function applyCheckpointState(next: CheckpointStatePayload | null | undefined): void {
+  if (!next) return;
+  checkpointState = {
+    canUndo: Boolean(next.canUndo),
+    canRedo: Boolean(next.canRedo),
+    running: Boolean(next.running),
+    undoable: Array.isArray(next.undoable) ? next.undoable : [],
+    redoable: Array.isArray(next.redoable) ? next.redoable : []
+  };
+  const runningNow = Boolean(checkpointState.running || state.activeController);
+  if (dom.diffUndoBtn) {
+    const latestUndo = checkpointState.undoable[0];
+    dom.diffUndoBtn.disabled = checkpointBusy || runningNow || !checkpointState.canUndo;
+    if (latestUndo) {
+      const fLabel = latestUndo.fileCount > 0
+        ? (latestUndo.fileCount === 1 ? '1 file' : `${latestUndo.fileCount} files`)
+        : 'workspace snapshot';
+      const tip = `Undo last checkpoint: "${summarizePrompt(latestUndo.prompt)}" (${fLabel})`;
+      dom.diffUndoBtn.title = tip;
+      dom.diffUndoBtn.setAttribute('aria-label', tip);
+    } else {
+      dom.diffUndoBtn.title = 'No undoable workspace checkpoint';
+      dom.diffUndoBtn.setAttribute('aria-label', 'Undo workspace changes');
+    }
+  }
+  if (dom.diffRedoBtn) {
+    const latestRedo = checkpointState.redoable[0];
+    dom.diffRedoBtn.disabled = checkpointBusy || runningNow || !checkpointState.canRedo;
+    if (latestRedo) {
+      const fLabel = latestRedo.fileCount > 0
+        ? (latestRedo.fileCount === 1 ? '1 file' : `${latestRedo.fileCount} files`)
+        : 'workspace snapshot';
+      const tip = `Redo checkpoint: "${summarizePrompt(latestRedo.prompt)}" (${fLabel})`;
+      dom.diffRedoBtn.title = tip;
+      dom.diffRedoBtn.setAttribute('aria-label', tip);
+    } else {
+      dom.diffRedoBtn.title = 'No undone checkpoint to redo';
+      dom.diffRedoBtn.setAttribute('aria-label', 'Redo workspace changes');
+    }
+  }
+}
+
+export function closeCheckpointPreviewBar(): void {
+  openBarMode = null;
+  openRevertPath = '';
+  if (dom.diffCheckpointBar) {
+    dom.diffCheckpointBar.hidden = true;
+    dom.diffCheckpointBar.textContent = '';
+  }
+}
+
+export async function loadCheckpoints(): Promise<void> {
+  const res = await fetch(apiUrl('/api/checkpoints?limit=25'), { headers: authHeaders() }).catch(() => null);
+  if (!res || !res.ok) return;
+  const data = await res.json().catch(() => null) as CheckpointStatePayload | null;
+  if (!data) return;
+  applyCheckpointState(data);
+}
+
+async function executeCheckpointAction(mode: 'undo' | 'redo', scope: 'code' | 'both', full: boolean): Promise<void> {
+  if (checkpointBusy) return;
+  checkpointBusy = true;
+  applyCheckpointState(checkpointState);
+  const endpoint = mode === 'undo' ? '/api/checkpoints/undo' : '/api/checkpoints/redo';
+  try {
+    const res = await fetch(apiUrl(endpoint), {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ dryRun: false, scope, full })
+    }).catch(() => null);
+    const data = res ? await res.json().catch(() => null) as CheckpointActionPayload | null : null;
+    if (data?.checkpoints) applyCheckpointState(data.checkpoints);
+    if (!res || !res.ok || !data?.ok) {
+      const errMsg = data?.error || (mode === 'undo' ? 'Could not undo checkpoint.' : 'Could not redo checkpoint.');
+      renderCheckpointBarError(mode, errMsg);
+      announceAlert(errMsg);
+      return;
+    }
+    closeCheckpointPreviewBar();
+    const results = Array.isArray(data.results) ? data.results : [];
+    const restoredPaths = results.map((r) => r.path).filter(Boolean);
+    const verb = mode === 'undo' ? 'Restored' : 'Reapplied';
+    const fileLabel = restoredPaths.length === 1 ? '1 file' : `${restoredPaths.length} files`;
+    const summaryMsg = data.historyRestored
+      ? `${verb} ${fileLabel} and conversation state.`
+      : `${verb} ${fileLabel}.`;
+    announceStatus(summaryMsg);
+    if (restoredPaths.length > 0) callbacks.refreshRestoredFiles(restoredPaths);
+    await Promise.all([
+      loadDiff(),
+      callbacks.refreshFiles(),
+      data.historyRestored ? callbacks.reloadActiveSession() : Promise.resolve()
+    ]);
+  } finally {
+    checkpointBusy = false;
+    applyCheckpointState(checkpointState);
+  }
+}
+
+async function executeSingleFileRevert(relPath: string): Promise<void> {
+  if (checkpointBusy) return;
+  checkpointBusy = true;
+  applyCheckpointState(checkpointState);
+  try {
+    const res = await fetch(apiUrl('/api/diff/revert'), {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ path: relPath, dryRun: false })
+    }).catch(() => null);
+    const data = res ? await res.json().catch(() => null) as DiffRevertPayload | null : null;
+    if (data?.checkpoints) applyCheckpointState(data.checkpoints);
+    if (!res || !res.ok || !data?.ok) {
+      const errMsg = data?.error || `Could not revert ${relPath}.`;
+      renderCheckpointBarError('revert', errMsg);
+      announceAlert(errMsg);
+      return;
+    }
+    closeCheckpointPreviewBar();
+    announceStatus(data.action === 'removed' ? `Removed ${relPath}.` : `Reverted ${relPath}.`);
+    callbacks.refreshRestoredFiles([relPath]);
+    await Promise.all([
+      loadDiff(),
+      callbacks.refreshFiles()
+    ]);
+  } finally {
+    checkpointBusy = false;
+    applyCheckpointState(checkpointState);
+  }
+}
+
+function renderCheckpointBarError(mode: 'undo' | 'redo' | 'revert', message: string): void {
+  const bar = dom.diffCheckpointBar;
+  if (!bar) return;
+  openBarMode = mode;
+  bar.hidden = false;
+  bar.textContent = '';
+
+  const head = document.createElement('div');
+  head.className = 'diff-cp-head';
+  const title = document.createElement('span');
+  title.className = 'diff-cp-title';
+  title.textContent = mode === 'undo'
+    ? 'Undo unavailable'
+    : (mode === 'redo' ? 'Redo unavailable' : 'Revert unavailable');
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'diff-cp-close';
+  closeBtn.textContent = 'Close';
+  closeBtn.addEventListener('click', closeCheckpointPreviewBar);
+  head.appendChild(title);
+  head.appendChild(closeBtn);
+  bar.appendChild(head);
+
+  const errEl = document.createElement('div');
+  errEl.className = 'diff-cp-error';
+  errEl.textContent = message;
+  bar.appendChild(errEl);
+}
+
+async function openSingleFileRevertPreview(relPath: string): Promise<void> {
+  const bar = dom.diffCheckpointBar;
+  if (!bar) return;
+  if (openBarMode === 'revert' && openRevertPath === relPath && !bar.hidden) {
+    closeCheckpointPreviewBar();
+    return;
+  }
+  openBarMode = 'revert';
+  openRevertPath = relPath;
+  bar.hidden = false;
+  bar.textContent = '';
+  const loading = document.createElement('div');
+  loading.className = 'diff-cp-sub';
+  loading.textContent = `Checking revert plan for ${relPath}...`;
+  bar.appendChild(loading);
+
+  const res = await fetch(apiUrl('/api/diff/revert'), {
+    method: 'POST',
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ path: relPath, dryRun: true })
+  }).catch(() => null);
+  const data = res ? await res.json().catch(() => null) as DiffRevertPayload | null : null;
+  if (openBarMode !== 'revert' || openRevertPath !== relPath) return;
+  if (data?.checkpoints) applyCheckpointState(data.checkpoints);
+  if (!res || !res.ok || !data?.ok) {
+    renderCheckpointBarError('revert', data?.error || `Could not inspect ${relPath}.`);
+    return;
+  }
+
+  bar.textContent = '';
+  const isRemove = String(data.action || '').includes('remove');
+
+  const head = document.createElement('div');
+  head.className = 'diff-cp-head';
+  const titleWrap = document.createElement('div');
+  titleWrap.className = 'diff-cp-title-wrap';
+  const title = document.createElement('div');
+  title.className = 'diff-cp-title';
+  title.textContent = isRemove ? 'Remove untracked file' : 'Revert file changes';
+  const sub = document.createElement('div');
+  sub.className = 'diff-cp-sub';
+  sub.textContent = data.source === 'git'
+    ? 'Restores baseline from Git HEAD (current bytes saved to Undo).'
+    : 'Restores from checkpoint snapshot (current bytes saved to Undo).';
+  titleWrap.appendChild(title);
+  titleWrap.appendChild(sub);
+  head.appendChild(titleWrap);
+  bar.appendChild(head);
+
+  const list = document.createElement('div');
+  list.className = 'diff-cp-files';
+  const row = document.createElement('div');
+  row.className = 'diff-cp-file-row';
+  const badge = document.createElement('span');
+  badge.className = `diff-cp-badge${isRemove ? ' is-remove' : ' is-restore'}`;
+  badge.textContent = isRemove ? 'remove' : 'restore';
+  const pathEl = document.createElement('span');
+  pathEl.className = 'diff-cp-file-path';
+  pathEl.textContent = data.path || relPath;
+  pathEl.title = data.path || relPath;
+  row.appendChild(badge);
+  row.appendChild(pathEl);
+  list.appendChild(row);
+  bar.appendChild(list);
+
+  const actions = document.createElement('div');
+  actions.className = 'diff-cp-bar-actions';
+  const confirmBtn = document.createElement('button');
+  confirmBtn.type = 'button';
+  confirmBtn.className = isRemove ? 'btn-danger diff-cp-confirm' : 'btn-lime diff-cp-confirm';
+  confirmBtn.dataset.checkpointAction = 'revert-file';
+  confirmBtn.textContent = isRemove ? 'Remove file' : 'Revert file';
+  confirmBtn.addEventListener('click', () => {
+    void executeSingleFileRevert(relPath);
+  });
+  const cancelBtn = document.createElement('button');
+  cancelBtn.type = 'button';
+  cancelBtn.className = 'btn-ghost diff-cp-cancel';
+  cancelBtn.textContent = 'Cancel';
+  cancelBtn.addEventListener('click', closeCheckpointPreviewBar);
+  actions.appendChild(confirmBtn);
+  actions.appendChild(cancelBtn);
+  bar.appendChild(actions);
+}
+
+async function openCheckpointPreview(mode: 'undo' | 'redo', forceRefresh = false): Promise<void> {
+  const bar = dom.diffCheckpointBar;
+  if (!bar) return;
+  if (!forceRefresh && openBarMode === mode && !bar.hidden) {
+    closeCheckpointPreviewBar();
+    return;
+  }
+  if (!forceRefresh) includeTreeDrift = true;
+  openBarMode = mode;
+  openRevertPath = '';
+  bar.hidden = false;
+  bar.textContent = '';
+  const loading = document.createElement('div');
+  loading.className = 'diff-cp-sub';
+  loading.textContent = mode === 'undo' ? 'Checking files to restore...' : 'Checking files to reapply...';
+  bar.appendChild(loading);
+
+  const endpoint = mode === 'undo' ? '/api/checkpoints/undo' : '/api/checkpoints/redo';
+  const res = await fetch(apiUrl(endpoint), {
+    method: 'POST',
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ dryRun: true, scope: 'code', full: includeTreeDrift })
+  }).catch(() => null);
+  const data = res ? await res.json().catch(() => null) as CheckpointActionPayload | null : null;
+  if (openBarMode !== mode) return;
+  if (data?.checkpoints) applyCheckpointState(data.checkpoints);
+  if (!res || !res.ok || !data?.ok) {
+    renderCheckpointBarError(mode, data?.error || `Nothing to ${mode} in this workspace.`);
+    return;
+  }
+
+  bar.textContent = '';
+  const latestItem = mode === 'undo' ? checkpointState.undoable[0] : checkpointState.redoable[0];
+  const driftCount = Array.isArray(data.drift)
+    ? data.drift.reduce((sum, entry) => sum + (Array.isArray(entry.files) ? entry.files.length : 0), 0)
+    : 0;
+
+  const head = document.createElement('div');
+  head.className = 'diff-cp-head';
+  const titleWrap = document.createElement('div');
+  titleWrap.className = 'diff-cp-title-wrap';
+  const title = document.createElement('div');
+  title.className = 'diff-cp-title';
+  title.textContent = mode === 'undo' ? 'Undo last checkpoint' : 'Redo undone checkpoint';
+  const sub = document.createElement('div');
+  sub.className = 'diff-cp-sub';
+  sub.textContent = summarizePrompt(latestItem?.prompt);
+  titleWrap.appendChild(title);
+  titleWrap.appendChild(sub);
+  head.appendChild(titleWrap);
+  bar.appendChild(head);
+
+  const results = Array.isArray(data.results) ? data.results : [];
+  if (results.length > 0) {
+    const list = document.createElement('div');
+    list.className = 'diff-cp-files';
+    for (const item of results.slice(0, 8)) {
+      const row = document.createElement('div');
+      row.className = 'diff-cp-file-row';
+      const badge = document.createElement('span');
+      const isRemove = item.action.includes('remove');
+      badge.className = `diff-cp-badge${isRemove ? ' is-remove' : ' is-restore'}`;
+      badge.textContent = isRemove ? 'remove' : 'restore';
+      const pathEl = document.createElement('span');
+      pathEl.className = 'diff-cp-file-path';
+      pathEl.textContent = item.path;
+      pathEl.title = item.path;
+      row.appendChild(badge);
+      row.appendChild(pathEl);
+      list.appendChild(row);
+    }
+    if (results.length > 8) {
+      const more = document.createElement('div');
+      more.className = 'diff-cp-sub';
+      more.textContent = `+${results.length - 8} more files`;
+      list.appendChild(more);
+    }
+    bar.appendChild(list);
+  } else {
+    const note = document.createElement('div');
+    note.className = 'diff-cp-sub';
+    note.textContent = 'No changed files to restore in this checkpoint.';
+    bar.appendChild(note);
+  }
+
+  if (mode === 'undo' && driftCount > 0) {
+    const toggleLabel = document.createElement('label');
+    toggleLabel.className = 'diff-cp-toggle';
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.checked = includeTreeDrift;
+    checkbox.addEventListener('change', () => {
+      includeTreeDrift = checkbox.checked;
+      void openCheckpointPreview(mode, true);
+    });
+    const text = document.createElement('span');
+    text.textContent = `Include shell & external file changes (${driftCount})`;
+    toggleLabel.appendChild(checkbox);
+    toggleLabel.appendChild(text);
+    bar.appendChild(toggleLabel);
+  }
+
+  const actions = document.createElement('div');
+  actions.className = 'diff-cp-bar-actions';
+
+  const confirmCodeBtn = document.createElement('button');
+  confirmCodeBtn.type = 'button';
+  confirmCodeBtn.className = 'btn-lime diff-cp-confirm';
+  confirmCodeBtn.dataset.checkpointAction = `${mode}-code`;
+  confirmCodeBtn.textContent = mode === 'undo' ? 'Restore files' : 'Reapply files';
+  confirmCodeBtn.addEventListener('click', () => {
+    void executeCheckpointAction(mode, 'code', includeTreeDrift);
+  });
+  actions.appendChild(confirmCodeBtn);
+
+  if (data.historyAvailable) {
+    const confirmBothBtn = document.createElement('button');
+    confirmBothBtn.type = 'button';
+    confirmBothBtn.className = 'btn-ghost diff-cp-confirm';
+    confirmBothBtn.dataset.checkpointAction = `${mode}-both`;
+    confirmBothBtn.textContent = mode === 'undo' ? 'Files + chat' : 'Reapply + chat';
+    confirmBothBtn.addEventListener('click', () => {
+      void executeCheckpointAction(mode, 'both', includeTreeDrift);
+    });
+    actions.appendChild(confirmBothBtn);
+  }
+
+  const cancelBtn = document.createElement('button');
+  cancelBtn.type = 'button';
+  cancelBtn.className = 'btn-ghost diff-cp-cancel';
+  cancelBtn.textContent = 'Cancel';
+  cancelBtn.addEventListener('click', closeCheckpointPreviewBar);
+  actions.appendChild(cancelBtn);
+
+  bar.appendChild(actions);
 }
 
 export function syncDiffControlsUi(): void {
@@ -47,12 +487,14 @@ export function syncDiffControlsUi(): void {
     dom.diffStagedToggle.style.display = isSessionScope ? 'none' : 'inline-block';
     dom.diffStagedToggle.textContent = state.diffStaged ? 'Staged' : 'Working';
   }
+  applyCheckpointState(checkpointState);
 }
 
 export async function loadDiff(): Promise<void> {
   const seq = state.sessionSwitchSeq;
   const scope: 'session' | 'workspace' = state.diffScope === 'session' && state.sessionId ? 'session' : 'workspace';
   syncDiffControlsUi();
+  void loadCheckpoints();
   const params = new URLSearchParams();
   params.set('scope', scope);
   if (state.sessionId) params.set('sessionId', state.sessionId);
@@ -134,6 +576,18 @@ export async function loadDiff(): Promise<void> {
       right.appendChild(add);
       right.appendChild(del);
     }
+    const revertBtn = document.createElement('button');
+    revertBtn.type = 'button';
+    revertBtn.className = 'diff-revert-btn';
+    revertBtn.dataset.diffRevertPath = f.path;
+    revertBtn.textContent = 'Revert';
+    revertBtn.title = `Revert changes in ${f.path}`;
+    revertBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      void openSingleFileRevertPreview(f.path);
+    });
+    right.appendChild(revertBtn);
     if (f.existsOnDisk !== false) {
       const openBtn = document.createElement('button');
       openBtn.type = 'button';
@@ -177,6 +631,8 @@ export async function loadDiff(): Promise<void> {
 }
 
 export function bindDiffPanelEvents(): void {
+  setCheckpointButtonContent(dom.diffUndoBtn, 'undo', 'Undo');
+  setCheckpointButtonContent(dom.diffRedoBtn, 'redo', 'Redo');
   if (dom.diffScopeSessionBtn) {
     dom.diffScopeSessionBtn.addEventListener('click', () => {
       if (!state.sessionId) return;
@@ -199,5 +655,14 @@ export function bindDiffPanelEvents(): void {
     syncDiffControlsUi();
     void loadDiff();
   });
-  dom.refreshDiffBtn.addEventListener('click', () => { void loadDiff(); });
+  dom.diffUndoBtn?.addEventListener('click', () => {
+    void openCheckpointPreview('undo');
+  });
+  dom.diffRedoBtn?.addEventListener('click', () => {
+    void openCheckpointPreview('redo');
+  });
+  dom.refreshDiffBtn.addEventListener('click', () => {
+    closeCheckpointPreviewBar();
+    void loadDiff();
+  });
 }
