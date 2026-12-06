@@ -517,6 +517,59 @@ export function forkSession(sourceId: unknown, options: ForkSessionOptions = {})
   return readSession(newSession.id);
 }
 
+export interface RewindSessionResult {
+  session: SessionRecord;
+  removedCount: number;
+  removedMessages: SessionMessage[];
+  rewoundPrompt: string | null;
+}
+
+function extractMessagePromptText(message: SessionMessage | undefined): string | null {
+  if (!message) return null;
+  if (typeof message.content === 'string') {
+    const trimmed = message.content.trim();
+    return trimmed || null;
+  }
+  if (Array.isArray(message.content)) {
+    const parts: string[] = [];
+    for (const block of message.content) {
+      if (block && typeof block === 'object' && typeof (block as { text?: unknown }).text === 'string') {
+        parts.push(String((block as { text: string }).text));
+      }
+    }
+    const joined = parts.join('\n').trim();
+    return joined || null;
+  }
+  return null;
+}
+
+/**
+ * Rewind a session transcript to keep only the first `keepMessageCount` messages.
+ * Appends a replacement/window event to the append-only JSONL journal so prior
+ * history remains auditable on disk.
+ */
+export function rewindSession(id: unknown, keepMessageCount: number): RewindSessionResult | null {
+  const existing = readSession(id);
+  if (!existing) return null;
+  if (!Number.isInteger(keepMessageCount) || keepMessageCount < 0 || keepMessageCount > existing.messages.length) {
+    return null;
+  }
+  const removedMessages = existing.messages.slice(keepMessageCount);
+  const firstRemovedUser = removedMessages.find((m) => m.role === 'user');
+  const rewoundPrompt = extractMessagePromptText(firstRemovedUser);
+  const nextMessages = existing.messages.slice(0, keepMessageCount);
+  const saved = saveSessionMessages(existing.id, nextMessages);
+  if (!saved) return null;
+  const updated = readSession(existing.id);
+  if (!updated) return null;
+  return {
+    session: updated,
+    removedCount: removedMessages.length,
+    removedMessages,
+    rewoundPrompt
+  };
+}
+
 function messageEqual(left: SessionMessage, right: SessionMessage): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
 }

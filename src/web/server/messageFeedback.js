@@ -133,3 +133,26 @@ export function deleteSessionFeedback(sessionId) {
     delete store.sessions[sessionId];
     writeStore(store);
 }
+export function pruneSessionFeedbackAfter(sessionId, maxMessageIndex) {
+    if (!SAFE_SESSION_ID_RE.test(sessionId))
+        return {};
+    const store = readStore();
+    const current = store.sessions[sessionId];
+    if (!current)
+        return {};
+    const kept = {};
+    for (const [key, val] of Object.entries(current)) {
+        const idx = Number.parseInt(key, 10);
+        if (Number.isInteger(idx) && idx >= 0 && idx <= maxMessageIndex && (val === 'up' || val === 'down')) {
+            kept[key] = val;
+        }
+    }
+    if (Object.keys(kept).length === 0) {
+        delete store.sessions[sessionId];
+    }
+    else {
+        store.sessions[sessionId] = kept;
+    }
+    writeStore(store);
+    return toNumericRecord(store.sessions[sessionId]);
+}

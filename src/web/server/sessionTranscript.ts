@@ -635,7 +635,10 @@ export function parseSessionIdRoute(pathname: string): string | null {
   return SAFE_SESSION_ID_RE.test(decoded) ? decoded : null;
 }
 
-export function parseSessionSubRoute(pathname: string, action: 'stream' | 'fork' | 'feedback'): string | null {
+export function parseSessionSubRoute(
+  pathname: string,
+  action: 'stream' | 'fork' | 'feedback' | 'rewind'
+): string | null {
   const prefix = '/api/sessions/';
   const suffix = `/${action}`;
   if (!pathname.startsWith(prefix) || !pathname.endsWith(suffix)) return null;
