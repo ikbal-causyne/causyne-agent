@@ -55,7 +55,23 @@ function loadSearchPrefs() {
         return defaults;
     }
 }
+let loadedPrefsKey = prefsStorageKey();
 let searchPrefs = loadSearchPrefs();
+function ensureWorkspaceSearchPrefsLoaded() {
+    const nextKey = prefsStorageKey();
+    if (nextKey === loadedPrefsKey)
+        return;
+    loadedPrefsKey = nextKey;
+    searchPrefs = loadSearchPrefs();
+    if (dom.filesHiddenToggleBtn) {
+        dom.filesHiddenToggleBtn.classList.toggle('active', searchPrefs.showHidden);
+        dom.filesHiddenToggleBtn.setAttribute('aria-pressed', searchPrefs.showHidden ? 'true' : 'false');
+        dom.filesHiddenToggleBtn.title = searchPrefs.showHidden ? 'Hide dotfiles' : 'Show hidden dotfiles';
+    }
+    if (dom.filesGitignoreCheck) {
+        dom.filesGitignoreCheck.checked = searchPrefs.respectGitignore;
+    }
+}
 function persistSearchPrefs() {
     try {
         window.localStorage.setItem(prefsStorageKey(), JSON.stringify(searchPrefs));
@@ -552,6 +568,7 @@ export async function revealActiveFileInTree(relPath) {
     activeEl?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
 export async function refreshWorkspaceFileTree(dir = '', query = '') {
+    ensureWorkspaceSearchPrefsLoaded();
     if (query.trim()) {
         if (dom.fileFilterEl && dom.fileFilterEl.value !== query)
             dom.fileFilterEl.value = query;
