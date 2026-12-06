@@ -1,10 +1,15 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 
+import {
+  beginTask as beginCheckpointTask,
+  captureBeforeMutation
+} from '../src/checkpoints.js';
 import {
   createSession,
   getSession,
@@ -360,5 +365,392 @@ describe('Chat UX Redesign, Incremental Markdown & Session Fork/Feedback APIs', 
       cleanUserText('İstanbul <user_<USER_REQUEST>request>修复代码</USER_REQUEST>'),
       'İstanbul 修复代码'
     );
+  });
+
+  test('GET /api/checkpoints and POST /api/checkpoints/undo|redo isolate workspaces and support clean Undo -> Redo -> Undo cycles', async () => {
+    const tmpWs = fs.mkdtempSync(path.join(os.tmpdir(), 'causyne-cp-ws-'));
+    const otherWs = fs.mkdtempSync(path.join(os.tmpdir(), 'causyne-cp-other-'));
+    const targetFile = path.join(tmpWs, 'app.txt');
+    const foreignFile = path.join(otherWs, 'foreign.txt');
+    fs.writeFileSync(targetFile, 'original-v1\n', 'utf8');
+    fs.writeFileSync(foreignFile, 'foreign-v1\n', 'utf8');
+
+    const handle = await startSkybridgeServer({
+      workspaceRoot: tmpWs,
+      port: 0,
+      loopFactory: () => ({ async run() {} })
+    });
+
+    try {
+      const authHeaders = { Authorization: `Bearer ${handle.token}` };
+      const sess = createSession(tmpWs, 'Checkpoint Undo Session', false);
+
+      // Record a foreign workspace checkpoint to verify strict workspace isolation
+      const foreignTaskId = `task_foreign_${Date.now().toString(36)}`;
+      await beginCheckpointTask({ taskId: foreignTaskId, prompt: 'Edit foreign file', workspaceRoots: [otherWs] });
+      captureBeforeMutation('fs_write', { path: foreignFile }, { taskId: foreignTaskId });
+      fs.writeFileSync(foreignFile, 'foreign-v2\n', 'utf8');
+
+      // Record a workspace checkpoint in tmpWs
+      const localTaskId = `task_local_${Date.now().toString(36)}`;
+      await beginCheckpointTask({
+        taskId: localTaskId,
+        prompt: 'Update app greeting',
+        sessionId: sess.id,
+        workspaceRoots: [tmpWs]
+      });
+      captureBeforeMutation('fs_write', { path: targetFile }, { taskId: localTaskId });
+      fs.writeFileSync(targetFile, 'updated-v2\n', 'utf8');
+
+      const cpListRes = await rawHttpRequest({
+        port: handle.port,
+        path: '/api/checkpoints',
+        headers: authHeaders
+      });
+      assert.equal(cpListRes.status, 200);
+      const cpList = JSON.parse(cpListRes.body) as any;
+      assert.equal(cpList.ok, true);
+      assert.equal(cpList.canUndo, true);
+      assert.equal(cpList.canRedo, false);
+      assert.ok(cpList.undoable.some((item: any) => item.taskId === localTaskId));
+      assert.ok(!cpList.undoable.some((item: any) => item.taskId === foreignTaskId));
+
+      // Cross-workspace taskId undo must be rejected with 404
+      const foreignUndo = await rawHttpRequest({
+        port: handle.port,
+        method: 'POST',
+        path: '/api/checkpoints/undo',
+        headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ taskId: foreignTaskId, dryRun: false, scope: 'code' })
+      });
+      assert.equal(foreignUndo.status, 404);
+      assert.equal(fs.readFileSync(foreignFile, 'utf8'), 'foreign-v2\n');
+
+      // Dry-run undo previews app.txt without modifying disk
+      const dryUndo = await rawHttpRequest({
+        port: handle.port,
+        method: 'POST',
+        path: '/api/checkpoints/undo',
+        headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dryRun: true, scope: 'code' })
+      });
+      assert.equal(dryUndo.status, 200);
+      const dryUndoData = JSON.parse(dryUndo.body) as any;
+      assert.equal(dryUndoData.dryRun, true);
+      assert.ok(dryUndoData.results.some((r: any) => r.path === 'app.txt' && r.action === 'would restore'));
+      assert.equal(fs.readFileSync(targetFile, 'utf8'), 'updated-v2\n');
+
+      // Execute Undo restores original-v1 on disk and enables Redo
+      const execUndo = await rawHttpRequest({
+        port: handle.port,
+        method: 'POST',
+        path: '/api/checkpoints/undo',
+        headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dryRun: false, scope: 'code' })
+      });
+      assert.equal(execUndo.status, 200);
+      const execUndoData = JSON.parse(execUndo.body) as any;
+      assert.equal(execUndoData.ok, true);
+      assert.equal(fs.readFileSync(targetFile, 'utf8'), 'original-v1\n');
+      assert.equal(execUndoData.checkpoints.canRedo, true);
+
+      // Execute Redo reapplies updated-v2 and empties redo stack cleanly (no stale undo_ marker pollution)
+      const execRedo = await rawHttpRequest({
+        port: handle.port,
+        method: 'POST',
+        path: '/api/checkpoints/redo',
+        headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dryRun: false, scope: 'code' })
+      });
+      assert.equal(execRedo.status, 200);
+      const execRedoData = JSON.parse(execRedo.body) as any;
+      assert.equal(execRedoData.ok, true);
+      assert.equal(fs.readFileSync(targetFile, 'utf8'), 'updated-v2\n');
+      assert.equal(execRedoData.checkpoints.canUndo, true);
+      assert.equal(execRedoData.checkpoints.canRedo, false);
+
+      // Second Undo still works after Undo -> Redo cycle
+      const secondUndo = await rawHttpRequest({
+        port: handle.port,
+        method: 'POST',
+        path: '/api/checkpoints/undo',
+        headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dryRun: false, scope: 'code' })
+      });
+      assert.equal(secondUndo.status, 200);
+      assert.equal(fs.readFileSync(targetFile, 'utf8'), 'original-v1\n');
+    } finally {
+      await handle.close();
+      fs.rmSync(tmpWs, { recursive: true, force: true });
+      fs.rmSync(otherWs, { recursive: true, force: true });
+    }
+  });
+
+  test('POST /api/sessions/:id/rewind truncates history, prunes stale feedback, optionally restores files, and blocks active runs', async () => {
+    const tmpWs = fs.mkdtempSync(path.join(os.tmpdir(), 'causyne-rewind-ws-'));
+    const editedFile = path.join(tmpWs, 'feature.ts');
+    fs.writeFileSync(editedFile, 'export const v = 1;\n', 'utf8');
+
+    let releaseActiveRun: (() => void) | null = null;
+    const handle = await startSkybridgeServer({
+      workspaceRoot: tmpWs,
+      port: 0,
+      loopFactory: (sink) => ({
+        async run() {
+          sink.send(JSON.stringify({ type: 'status', message: 'Holding active run' }));
+          await new Promise<void>((resolve) => {
+            releaseActiveRun = resolve;
+          });
+        }
+      })
+    });
+
+    try {
+      const authHeaders = { Authorization: `Bearer ${handle.token}` };
+      const sess = createSession(tmpWs, 'Rewind Test Session', false);
+      saveSessionMessages(sess.id, [
+        { role: 'user', content: 'First prompt kept' },
+        { role: 'assistant', content: 'First answer kept' },
+        { role: 'user', content: 'Edit feature constant to version 2' },
+        { role: 'assistant', content: 'Updated feature.ts to version 2.' }
+      ]);
+
+      // Rate both assistant replies so we can verify feedback beyond rewind index is pruned
+      await rawHttpRequest({
+        port: handle.port,
+        method: 'POST',
+        path: `/api/sessions/${encodeURIComponent(sess.id)}/feedback`,
+        headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ messageIndex: 1, rating: 'up' })
+      });
+      await rawHttpRequest({
+        port: handle.port,
+        method: 'POST',
+        path: `/api/sessions/${encodeURIComponent(sess.id)}/feedback`,
+        headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ messageIndex: 3, rating: 'down' })
+      });
+      assert.deepEqual(getSessionFeedback(sess.id), { 1: 'up', 3: 'down' });
+
+      // Record checkpoint linked to Turn 2
+      const turn2TaskId = `task_rewind_${Date.now().toString(36)}`;
+      await beginCheckpointTask({
+        taskId: turn2TaskId,
+        prompt: 'Edit feature constant to version 2',
+        sessionId: sess.id,
+        workspaceRoots: [tmpWs]
+      });
+      captureBeforeMutation('fs_write', { path: editedFile }, { taskId: turn2TaskId });
+      fs.writeFileSync(editedFile, 'export const v = 2;\n', 'utf8');
+
+      // Dry-run preview before Turn 2 shows affected file and rewoundPrompt without mutating
+      const previewRes = await rawHttpRequest({
+        port: handle.port,
+        method: 'POST',
+        path: `/api/sessions/${encodeURIComponent(sess.id)}/rewind`,
+        headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ beforeMessageIndex: 2, dryRun: true, scope: 'both' })
+      });
+      assert.equal(previewRes.status, 200);
+      const preview = JSON.parse(previewRes.body) as any;
+      assert.equal(preview.ok, true);
+      assert.equal(preview.removedCount, 2);
+      assert.equal(preview.rewoundPrompt, 'Edit feature constant to version 2');
+      assert.ok(preview.filePreview.some((f: any) => f.path === 'feature.ts'));
+      assert.equal(fs.readFileSync(editedFile, 'utf8'), 'export const v = 2;\n');
+
+      // Execute rewind with scope: 'both' restores feature.ts, truncates session, and prunes index 3 feedback
+      const rewindRes = await rawHttpRequest({
+        port: handle.port,
+        method: 'POST',
+        path: `/api/sessions/${encodeURIComponent(sess.id)}/rewind`,
+        headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ beforeMessageIndex: 2, dryRun: false, scope: 'both' })
+      });
+      assert.equal(rewindRes.status, 200);
+      const rewound = JSON.parse(rewindRes.body) as any;
+      assert.equal(rewound.ok, true);
+      assert.equal(rewound.keepCount, 2);
+      assert.equal(rewound.removedCount, 2);
+      assert.equal(rewound.rewoundPrompt, 'Edit feature constant to version 2');
+      assert.equal(rewound.session.messages.length, 2);
+      assert.equal(fs.readFileSync(editedFile, 'utf8'), 'export const v = 1;\n');
+      assert.deepEqual(getSessionFeedback(sess.id), { 1: 'up' });
+
+      // While a run is active on this session, rewind must reject with 409 Conflict
+      const activeReq = http.request({
+        host: '127.0.0.1',
+        port: handle.port,
+        method: 'POST',
+        path: '/api/chat',
+        headers: { ...authHeaders, 'Content-Type': 'application/json' }
+      });
+      activeReq.write(JSON.stringify({ sessionId: sess.id, prompt: 'Hold open run' }));
+      activeReq.end();
+      await new Promise((r) => setTimeout(r, 80));
+
+      const conflictRes = await rawHttpRequest({
+        port: handle.port,
+        method: 'POST',
+        path: `/api/sessions/${encodeURIComponent(sess.id)}/rewind`,
+        headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ beforeMessageIndex: 0, dryRun: false, scope: 'conversation' })
+      });
+      assert.equal(conflictRes.status, 409);
+
+      if (releaseActiveRun) (releaseActiveRun as () => void)();
+      activeReq.destroy();
+
+      // Verify GUI Undo, Redo, Rewind, and Fork controls exist cleanly without innerHTML
+      const diffPanelTs = fs.readFileSync(path.join(process.cwd(), 'src/web/client/diffPanel.ts'), 'utf8');
+      const sessionsTs = fs.readFileSync(path.join(process.cwd(), 'src/web/client/sessions.ts'), 'utf8');
+      const studioTplTs = fs.readFileSync(path.join(process.cwd(), 'src/web/ui/studioTemplate.ts'), 'utf8');
+      assert.match(studioTplTs, /id="diff-undo-btn"/);
+      assert.match(studioTplTs, /id="diff-redo-btn"/);
+      assert.match(studioTplTs, /id="diff-checkpoint-bar"/);
+      assert.match(diffPanelTs, /\/api\/checkpoints\/undo/);
+      assert.match(diffPanelTs, /\/api\/checkpoints\/redo/);
+      assert.match(diffPanelTs, /\/api\/diff\/revert/);
+      assert.match(sessionsTs, /data-session-action|dataset\.sessionAction\s*=\s*'fork'/);
+      assert.ok(!diffPanelTs.includes('innerHTML'));
+      assert.ok(!sessionsTs.includes('innerHTML'));
+    } finally {
+      if (releaseActiveRun) (releaseActiveRun as () => void)();
+      await handle.close();
+      fs.rmSync(tmpWs, { recursive: true, force: true });
+    }
+  });
+
+  test('Full-tree Undo/Redo reverts shell/ACP unannounced drift and POST /api/diff/revert discards single files safely with Undo recovery', async () => {
+    const tmpWs = fs.mkdtempSync(path.join(os.tmpdir(), 'causyne-fullundo-ws-'));
+    execFileSync('git', ['init', '-q'], { cwd: tmpWs });
+    execFileSync('git', ['config', 'user.email', 'test@causyne.local'], { cwd: tmpWs });
+    execFileSync('git', ['config', 'user.name', 'Causyne Test'], { cwd: tmpWs });
+    const trackedFile = path.join(tmpWs, 'tracked.ts');
+    const createdFile = path.join(tmpWs, 'generated.ts');
+    fs.writeFileSync(trackedFile, 'export const state = "head";\n', 'utf8');
+    execFileSync('git', ['add', 'tracked.ts'], { cwd: tmpWs });
+    execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: tmpWs });
+
+    const handle = await startSkybridgeServer({
+      workspaceRoot: tmpWs,
+      port: 0,
+      loopFactory: () => ({ async run() {} })
+    });
+
+    try {
+      const authHeaders = { Authorization: `Bearer ${handle.token}` };
+      const sess = createSession(tmpWs, 'Shell and ACP Drift Session', false);
+
+      // Start checkpoint WITHOUT any captureBeforeMutation calls (simulates shell_exec / terminal_pty / ACP peer direct writes)
+      const driftTaskId = `task_drift_${Date.now().toString(36)}`;
+      await beginCheckpointTask({
+        taskId: driftTaskId,
+        prompt: 'Run generator script and edit tracked.ts',
+        sessionId: sess.id,
+        workspaceRoots: [tmpWs]
+      });
+      fs.writeFileSync(trackedFile, 'export const state = "shell-edited";\n', 'utf8');
+      fs.writeFileSync(createdFile, 'export const generated = true;\n', 'utf8');
+
+      // Dry-run Undo defaults to full=true and surfaces BOTH shell-edited and newly created files
+      const dryRes = await rawHttpRequest({
+        port: handle.port,
+        method: 'POST',
+        path: '/api/checkpoints/undo',
+        headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dryRun: true, scope: 'code' })
+      });
+      assert.equal(dryRes.status, 200);
+      const dryData = JSON.parse(dryRes.body) as any;
+      assert.equal(dryData.ok, true);
+      assert.ok(dryData.results.some((r: any) => r.path === 'tracked.ts' && r.action === 'would restore'));
+      assert.ok(dryData.results.some((r: any) => r.path === 'generated.ts' && r.action === 'would remove'));
+
+      // Execute full Undo: restores tracked.ts AND removes generated.ts
+      const undoRes = await rawHttpRequest({
+        port: handle.port,
+        method: 'POST',
+        path: '/api/checkpoints/undo',
+        headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dryRun: false, scope: 'code' })
+      });
+      assert.equal(undoRes.status, 200);
+      assert.equal(fs.readFileSync(trackedFile, 'utf8'), 'export const state = "head";\n');
+      assert.equal(fs.existsSync(createdFile), false);
+
+      // Execute full Redo: reapplies shell-edited tracked.ts AND recreates generated.ts!
+      const redoRes = await rawHttpRequest({
+        port: handle.port,
+        method: 'POST',
+        path: '/api/checkpoints/redo',
+        headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dryRun: false, scope: 'code' })
+      });
+      assert.equal(redoRes.status, 200);
+      assert.equal(fs.readFileSync(trackedFile, 'utf8'), 'export const state = "shell-edited";\n');
+      assert.equal(fs.existsSync(createdFile), true);
+      assert.equal(fs.readFileSync(createdFile, 'utf8'), 'export const generated = true;\n');
+
+      // Single-file diff revert rejects traversal and .git paths
+      const badTraversal = await rawHttpRequest({
+        port: handle.port,
+        method: 'POST',
+        path: '/api/diff/revert',
+        headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: '../escape.txt', dryRun: false })
+      });
+      assert.equal(badTraversal.status, 400);
+
+      const badGit = await rawHttpRequest({
+        port: handle.port,
+        method: 'POST',
+        path: '/api/diff/revert',
+        headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: '.git/config', dryRun: false })
+      });
+      assert.equal(badGit.status, 400);
+
+      // Single-file diff revert restores tracked.ts to HEAD while leaving generated.ts untouched
+      const revertTracked = await rawHttpRequest({
+        port: handle.port,
+        method: 'POST',
+        path: '/api/diff/revert',
+        headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: 'tracked.ts', dryRun: false })
+      });
+      assert.equal(revertTracked.status, 200);
+      const revPayload = JSON.parse(revertTracked.body) as any;
+      assert.equal(revPayload.ok, true);
+      assert.equal(revPayload.action, 'restored');
+      assert.equal(fs.readFileSync(trackedFile, 'utf8'), 'export const state = "head";\n');
+      assert.equal(fs.existsSync(createdFile), true);
+
+      // Because revert snapshots pre-revert bytes into checkpoints, Undo can recover tracked.ts!
+      const recoverRevert = await rawHttpRequest({
+        port: handle.port,
+        method: 'POST',
+        path: '/api/checkpoints/undo',
+        headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dryRun: false, scope: 'code', full: false })
+      });
+      assert.equal(recoverRevert.status, 200);
+      assert.equal(fs.readFileSync(trackedFile, 'utf8'), 'export const state = "shell-edited";\n');
+
+      // Single-file diff revert on untracked created file removes it cleanly
+      const revertUntracked = await rawHttpRequest({
+        port: handle.port,
+        method: 'POST',
+        path: '/api/diff/revert',
+        headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: 'generated.ts', dryRun: false })
+      });
+      assert.equal(revertUntracked.status, 200);
+      assert.equal(JSON.parse(revertUntracked.body).action, 'removed');
+      assert.equal(fs.existsSync(createdFile), false);
+    } finally {
+      await handle.close();
+      fs.rmSync(tmpWs, { recursive: true, force: true });
+    }
   });
 });

@@ -800,7 +800,161 @@
   flex-shrink: 0;
 }
 
-/* Diff Viewer */
+/* Diff Viewer & Workspace Checkpoint Controls */
+.studio-pane[data-pane="diff"] .studio-bar {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  row-gap: 6px;
+}
+.studio-pane[data-pane="diff"] #diff-summary {
+  min-width: 56px;
+}
+.diff-cp-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  margin-left: auto;
+}
+.diff-cp-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.25;
+}
+.diff-cp-btn svg {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+}
+.diff-cp-btn:focus-visible,
+.diff-cp-confirm:focus-visible,
+.diff-cp-cancel:focus-visible,
+.diff-cp-close:focus-visible {
+  outline: 2px solid var(--lime);
+  outline-offset: 2px;
+}
+.diff-checkpoint-bar {
+  border-bottom: 1px solid var(--border);
+  background: var(--popover-bg);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.diff-cp-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.diff-cp-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.diff-cp-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.diff-cp-sub {
+  font-size: 12px;
+  color: var(--text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.diff-cp-close {
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-2);
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.diff-cp-close:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+.diff-cp-files {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  max-height: 140px;
+  overflow-y: auto;
+}
+.diff-cp-file-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  font: 11.8px/1.4 var(--font-mono);
+}
+.diff-cp-badge {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+.diff-cp-badge.is-restore {
+  background: var(--diff-add-bg);
+  color: var(--ok);
+}
+.diff-cp-badge.is-remove {
+  background: var(--diff-del-bg);
+  color: var(--err);
+}
+.diff-cp-file-path {
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1;
+}
+.diff-cp-error {
+  font-size: 12px;
+  color: var(--err);
+  line-height: 1.4;
+}
+.diff-cp-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-2);
+  cursor: pointer;
+  user-select: none;
+}
+.diff-cp-toggle input[type="checkbox"] {
+  accent-color: var(--lime);
+  margin: 0;
+}
+.diff-cp-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.diff-cp-confirm,
+.diff-cp-cancel {
+  padding: 4px 10px;
+  font-size: 12px;
+}
 .diff-file { border: 1px solid var(--border); border-radius: 8px; margin-bottom: 10px; overflow: hidden; background: var(--surface); }
 .diff-file-head {
   list-style: none;
@@ -825,6 +979,24 @@
   font: 500 11px var(--font-sans);
 }
 .diff-open-btn:hover { background: var(--surface-2); color: var(--text); }
+.diff-revert-btn {
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-2);
+  border-radius: 5px;
+  padding: 1px 7px;
+  font: 500 11px var(--font-sans);
+  cursor: pointer;
+}
+.diff-revert-btn:hover {
+  border-color: rgba(229, 115, 115, 0.45);
+  background: rgba(229, 115, 115, 0.12);
+  color: var(--err);
+}
+.diff-revert-btn:focus-visible {
+  outline: 2px solid var(--lime);
+  outline-offset: 1px;
+}
 .diff-note { padding: 8px 10px; font-size: 12px; color: var(--text-dim); }
 .diff-empty-box { padding: 18px 12px; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; font-size: 12.5px; color: var(--text-dim); }
 .diff-add { color: var(--ok); }
