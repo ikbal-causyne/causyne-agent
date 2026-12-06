@@ -4,7 +4,7 @@ import { isStudioTabVisible, openStudio } from './studioShell.js';
 import { getClientBrowserContext, refreshLiveBrowserState, refreshWorkspaceBrowserPreview, setBrowserEngine, startLiveBrowserStream } from './browserPanel.js';
 import { loadTerminalSessions } from './terminalPanel.js';
 import { loadFiles, refreshOpenDocument } from './filesAndCanvas.js';
-import { loadDiff, syncDiffControlsUi } from './diffPanel.js';
+import { loadDiff, loadCheckpoints, syncDiffControlsUi } from './diffPanel.js';
 import { appendUserTurn, createAssistantTurn } from './turnView.js';
 import { loadSessionTranscript, loadSessions } from './sessions.js';
 import { presetToLegacyMode, syncPermissionPresetLock } from './permissionPresetsUi.js';
@@ -40,8 +40,9 @@ export async function stopActiveRun() {
     updateComposerMetrics();
     announceStatus('Response stopped.');
     void loadSessions();
+    void loadCheckpoints();
 }
-export async function consumeNdjsonStream(res, assistant, runSeq, promptForRetry) {
+export async function consumeNdjsonStream(res, assistant, runSeq, promptForRetry, userTurn) {
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buf = '';
@@ -84,6 +85,7 @@ export async function consumeNdjsonStream(res, assistant, runSeq, promptForRetry
                 }
                 state.sessionId = ev.sessionId;
                 assistant.setMessageMeta({ sessionId: ev.sessionId });
+                userTurn?.setMeta({ sessionId: ev.sessionId });
                 syncDiffControlsUi();
                 void loadSessions();
             }
@@ -208,7 +210,12 @@ export async function consumeNdjsonStream(res, assistant, runSeq, promptForRetry
                 assistant.setMessageMeta({
                     ...(ev.sessionId ? { sessionId: ev.sessionId } : {}),
                     ...(typeof ev.displayIndex === 'number' ? { displayIndex: ev.displayIndex } : {}),
-                    ...(typeof ev.sourceMessageIndex === 'number' ? { sourceMessageIndex: ev.sourceMessageIndex } : {})
+                    ...(typeof ev.sourceMessageIndex === 'number' ? { sourceMessageIndex: ev.sourceMessageIndex } : {}),
+                    ...(typeof ev.userSourceMessageIndex === 'number' ? { userSourceMessageIndex: ev.userSourceMessageIndex } : {})
+                });
+                userTurn?.setMeta({
+                    ...(ev.sessionId ? { sessionId: ev.sessionId } : {}),
+                    ...(typeof ev.userSourceMessageIndex === 'number' ? { sourceMessageIndex: ev.userSourceMessageIndex } : {})
                 });
                 assistant.addInterrupted('You stopped Causyne\u2019s response.', promptForRetry);
             }
@@ -217,7 +224,12 @@ export async function consumeNdjsonStream(res, assistant, runSeq, promptForRetry
                 assistant.setMessageMeta({
                     ...(ev.sessionId ? { sessionId: ev.sessionId } : {}),
                     ...(typeof ev.displayIndex === 'number' ? { displayIndex: ev.displayIndex } : {}),
-                    ...(typeof ev.sourceMessageIndex === 'number' ? { sourceMessageIndex: ev.sourceMessageIndex } : {})
+                    ...(typeof ev.sourceMessageIndex === 'number' ? { sourceMessageIndex: ev.sourceMessageIndex } : {}),
+                    ...(typeof ev.userSourceMessageIndex === 'number' ? { userSourceMessageIndex: ev.userSourceMessageIndex } : {})
+                });
+                userTurn?.setMeta({
+                    ...(ev.sessionId ? { sessionId: ev.sessionId } : {}),
+                    ...(typeof ev.userSourceMessageIndex === 'number' ? { sourceMessageIndex: ev.userSourceMessageIndex } : {})
                 });
             }
             else if (ev.type === 'error') {
@@ -283,6 +295,7 @@ export async function attachToActiveSessionStream(sessionId, promptForRetry, run
             updateComposerMetrics();
         }
         void loadSessions();
+        void loadCheckpoints();
         if (shouldReloadFinished && runSeq === state.sessionSwitchSeq) {
             void loadSessionTranscript(sessionId);
         }
@@ -313,7 +326,7 @@ export async function submitPrompt(promptText, attachList, inlineComments = []) 
             return `${shortFile} (selection)`;
         })
     ];
-    appendUserTurn(prompt, displayTags, true);
+    const userTurn = appendUserTurn(prompt, displayTags, true);
     const assistant = createAssistantTurn(prompt);
     const controller = new AbortController();
     state.activeController = controller;
@@ -345,7 +358,7 @@ export async function submitPrompt(promptText, attachList, inlineComments = []) 
             assistant.addError(errData.error || 'Request failed.', prompt);
             return;
         }
-        const streamResult = await consumeNdjsonStream(res, assistant, runSeq, prompt);
+        const streamResult = await consumeNdjsonStream(res, assistant, runSeq, prompt, userTurn);
         if (runSeq === state.sessionSwitchSeq) {
             if (!streamResult.receivedTerminal) {
                 assistant.addInterrupted('Causyne\u2019s response was interrupted.', prompt);
@@ -377,5 +390,6 @@ export async function submitPrompt(promptText, attachList, inlineComments = []) 
             updateComposerMetrics();
         }
         void loadSessions();
+        void loadCheckpoints();
     }
 }

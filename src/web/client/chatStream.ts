@@ -17,11 +17,11 @@ import {
 } from './browserPanel.js';
 import { loadTerminalSessions } from './terminalPanel.js';
 import { loadFiles, refreshOpenDocument } from './filesAndCanvas.js';
-import { loadDiff, syncDiffControlsUi } from './diffPanel.js';
+import { loadDiff, loadCheckpoints, syncDiffControlsUi } from './diffPanel.js';
 import { appendUserTurn, createAssistantTurn } from './turnView.js';
 import { loadSessionTranscript, loadSessions } from './sessions.js';
 import { presetToLegacyMode, syncPermissionPresetLock } from './permissionPresetsUi.js';
-import type { AssistantTurnHandle, InlineCommentRef, StreamEventPayload } from './types.js';
+import type { AssistantTurnHandle, InlineCommentRef, StreamEventPayload, UserTurnHandle } from './types.js';
 
 export async function stopActiveRun(): Promise<void> {
   const sid = state.sessionId || undefined;
@@ -53,13 +53,15 @@ export async function stopActiveRun(): Promise<void> {
   updateComposerMetrics();
   announceStatus('Response stopped.');
   void loadSessions();
+  void loadCheckpoints();
 }
 
 export async function consumeNdjsonStream(
   res: Response,
   assistant: AssistantTurnHandle,
   runSeq: number,
-  promptForRetry: string
+  promptForRetry: string,
+  userTurn?: UserTurnHandle | null
 ): Promise<{ receivedTerminal: boolean; receivedIdle: boolean }> {
   const reader = res.body!.getReader();
   const decoder = new TextDecoder();
@@ -92,6 +94,7 @@ export async function consumeNdjsonStream(
         }
         state.sessionId = ev.sessionId;
         assistant.setMessageMeta({ sessionId: ev.sessionId });
+        userTurn?.setMeta({ sessionId: ev.sessionId });
         syncDiffControlsUi();
         void loadSessions();
       } else if (ev.type === 'agent_reasoning' || ev.type === 'reasoning_chunk') {
@@ -189,7 +192,12 @@ export async function consumeNdjsonStream(
         assistant.setMessageMeta({
           ...(ev.sessionId ? { sessionId: ev.sessionId } : {}),
           ...(typeof ev.displayIndex === 'number' ? { displayIndex: ev.displayIndex } : {}),
-          ...(typeof ev.sourceMessageIndex === 'number' ? { sourceMessageIndex: ev.sourceMessageIndex } : {})
+          ...(typeof ev.sourceMessageIndex === 'number' ? { sourceMessageIndex: ev.sourceMessageIndex } : {}),
+          ...(typeof ev.userSourceMessageIndex === 'number' ? { userSourceMessageIndex: ev.userSourceMessageIndex } : {})
+        });
+        userTurn?.setMeta({
+          ...(ev.sessionId ? { sessionId: ev.sessionId } : {}),
+          ...(typeof ev.userSourceMessageIndex === 'number' ? { sourceMessageIndex: ev.userSourceMessageIndex } : {})
         });
         assistant.addInterrupted('You stopped Causyne\u2019s response.', promptForRetry);
       } else if (ev.type === 'done') {
@@ -197,7 +205,12 @@ export async function consumeNdjsonStream(
         assistant.setMessageMeta({
           ...(ev.sessionId ? { sessionId: ev.sessionId } : {}),
           ...(typeof ev.displayIndex === 'number' ? { displayIndex: ev.displayIndex } : {}),
-          ...(typeof ev.sourceMessageIndex === 'number' ? { sourceMessageIndex: ev.sourceMessageIndex } : {})
+          ...(typeof ev.sourceMessageIndex === 'number' ? { sourceMessageIndex: ev.sourceMessageIndex } : {}),
+          ...(typeof ev.userSourceMessageIndex === 'number' ? { userSourceMessageIndex: ev.userSourceMessageIndex } : {})
+        });
+        userTurn?.setMeta({
+          ...(ev.sessionId ? { sessionId: ev.sessionId } : {}),
+          ...(typeof ev.userSourceMessageIndex === 'number' ? { sourceMessageIndex: ev.userSourceMessageIndex } : {})
         });
       } else if (ev.type === 'error') {
         receivedTerminal = true;
@@ -261,6 +274,7 @@ export async function attachToActiveSessionStream(
       updateComposerMetrics();
     }
     void loadSessions();
+    void loadCheckpoints();
     if (shouldReloadFinished && runSeq === state.sessionSwitchSeq) {
       void loadSessionTranscript(sessionId);
     }
@@ -295,7 +309,7 @@ export async function submitPrompt(
       return `${shortFile} (selection)`;
     })
   ];
-  appendUserTurn(prompt, displayTags, true);
+  const userTurn = appendUserTurn(prompt, displayTags, true);
   const assistant = createAssistantTurn(prompt);
   const controller = new AbortController();
   state.activeController = controller;
@@ -327,7 +341,7 @@ export async function submitPrompt(
       assistant.addError(errData.error || 'Request failed.', prompt);
       return;
     }
-    const streamResult = await consumeNdjsonStream(res, assistant, runSeq, prompt);
+    const streamResult = await consumeNdjsonStream(res, assistant, runSeq, prompt, userTurn);
     if (runSeq === state.sessionSwitchSeq) {
       if (!streamResult.receivedTerminal) {
         assistant.addInterrupted('Causyne\u2019s response was interrupted.', prompt);
@@ -355,5 +369,6 @@ export async function submitPrompt(
       updateComposerMetrics();
     }
     void loadSessions();
+    void loadCheckpoints();
   }
 }

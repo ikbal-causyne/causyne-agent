@@ -51,8 +51,11 @@ import type {
   FeedbackRating,
   RestoredArtifact,
   RestoredBlock,
+  RewindPreviewPayload,
+  RewindRequestOptions,
   StreamEventPayload,
-  TurnMessageMeta
+  TurnMessageMeta,
+  UserTurnHandle
 } from './types.js';
 
 export interface TurnViewCallbacks {
@@ -64,6 +67,8 @@ export interface TurnViewCallbacks {
   openSettingsForUpgrade(): void;
   submitPrompt(promptText: string, attachList: string[]): Promise<void>;
   forkConversation(sessionId: string, upToMessageIndex?: number | null): Promise<void>;
+  previewRewind(sessionId: string, opts: RewindRequestOptions): Promise<RewindPreviewPayload | null>;
+  rewindConversation(sessionId: string, opts: RewindRequestOptions): Promise<boolean>;
   submitFeedback(sessionId: string, messageIndex: number, rating: FeedbackRating): Promise<FeedbackRating>;
 }
 
@@ -76,6 +81,8 @@ let callbacks: TurnViewCallbacks = {
   openSettingsForUpgrade: () => {},
   submitPrompt: async () => {},
   forkConversation: async () => {},
+  previewRewind: async () => null,
+  rewindConversation: async () => false,
   submitFeedback: async (_sid, _idx, r) => r
 };
 
@@ -422,10 +429,233 @@ function syncLatestAssistantReveal(latestTurn: HTMLElement): void {
   }
 }
 
-export function appendUserTurn(prompt: string, attachments: string[], animate = false): void {
+let activeRewindPopover: { el: HTMLDivElement; anchor: HTMLElement; cleanup: () => void } | null = null;
+
+export function closeRewindPopover(): void {
+  if (!activeRewindPopover) return;
+  const current = activeRewindPopover;
+  activeRewindPopover = null;
+  current.cleanup();
+  current.el.remove();
+}
+
+function positionRewindPopover(pop: HTMLDivElement, anchor: HTMLElement): void {
+  const rect = anchor.getBoundingClientRect();
+  const margin = 12;
+  const popWidth = Math.min(316, Math.max(240, window.innerWidth - margin * 2));
+  pop.style.width = `${popWidth}px`;
+  const popHeight = pop.offsetHeight || 168;
+  let left = rect.left;
+  if (left + popWidth > window.innerWidth - margin) {
+    left = Math.max(margin, rect.right - popWidth);
+  }
+  if (left < margin) left = margin;
+  let top = rect.bottom + 8;
+  if (top + popHeight > window.innerHeight - margin) {
+    top = Math.max(margin, rect.top - popHeight - 8);
+  }
+  pop.style.left = `${Math.round(left)}px`;
+  pop.style.top = `${Math.round(top)}px`;
+}
+
+async function openTurnRewindPopover(
+  anchor: HTMLButtonElement,
+  params: {
+    sessionId: string;
+    title: string;
+    subtitleFallback: string;
+    request: RewindRequestOptions;
+  }
+): Promise<void> {
+  if (activeRewindPopover && activeRewindPopover.anchor === anchor) {
+    closeRewindPopover();
+    return;
+  }
+  closeRewindPopover();
+
+  const pop = document.createElement('div');
+  pop.className = 'rewind-popover';
+  pop.setAttribute('role', 'dialog');
+  pop.setAttribute('aria-label', params.title);
+
+  const head = document.createElement('div');
+  head.className = 'rewind-pop-title';
+  head.textContent = params.title;
+  const body = document.createElement('div');
+  body.className = 'rewind-pop-sub';
+  body.textContent = 'Checking conversation and workspace checkpoints...';
+  pop.appendChild(head);
+  pop.appendChild(body);
+  document.body.appendChild(pop);
+  positionRewindPopover(pop, anchor);
+
+  const onDocClick = (ev: MouseEvent): void => {
+    const target = ev.target as Node | null;
+    if (target && (pop.contains(target) || anchor.contains(target))) return;
+    closeRewindPopover();
+  };
+  const onKeyDown = (ev: KeyboardEvent): void => {
+    if (ev.key === 'Escape') {
+      ev.preventDefault();
+      closeRewindPopover();
+      anchor.focus();
+    }
+  };
+  const onScroll = (): void => {
+    if (activeRewindPopover?.el === pop) positionRewindPopover(pop, anchor);
+  };
+  window.setTimeout(() => {
+    document.addEventListener('mousedown', onDocClick);
+  }, 0);
+  document.addEventListener('keydown', onKeyDown);
+  dom.threadWrapEl.addEventListener('scroll', onScroll, { passive: true });
+  window.addEventListener('resize', onScroll, { passive: true });
+
+  const cleanup = (): void => {
+    document.removeEventListener('mousedown', onDocClick);
+    document.removeEventListener('keydown', onKeyDown);
+    dom.threadWrapEl.removeEventListener('scroll', onScroll);
+    window.removeEventListener('resize', onScroll);
+  };
+  activeRewindPopover = { el: pop, anchor, cleanup };
+
+  const preview = await callbacks.previewRewind(params.sessionId, params.request);
+  if (!activeRewindPopover || activeRewindPopover.el !== pop) return;
+
+  pop.textContent = '';
+  const titleEl = document.createElement('div');
+  titleEl.className = 'rewind-pop-title';
+  titleEl.textContent = params.title;
+  pop.appendChild(titleEl);
+
+  if (!preview) {
+    const errEl = document.createElement('div');
+    errEl.className = 'rewind-pop-error';
+    errEl.textContent = 'Could not inspect this turn. Try again after the response finishes.';
+    pop.appendChild(errEl);
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'btn-ghost rewind-pop-btn';
+    closeBtn.textContent = 'Close';
+    closeBtn.addEventListener('click', closeRewindPopover);
+    const acts = document.createElement('div');
+    acts.className = 'rewind-pop-actions';
+    acts.appendChild(closeBtn);
+    pop.appendChild(acts);
+    positionRewindPopover(pop, anchor);
+    return;
+  }
+
+  const subEl = document.createElement('div');
+  subEl.className = 'rewind-pop-sub';
+  if (preview.removedCount <= 0) {
+    subEl.textContent = 'Already at this point in the conversation.';
+  } else {
+    const turnCount = Math.max(1, preview.removedTurns);
+    const turnLabel = turnCount === 1 ? '1 turn' : `${turnCount} turns`;
+    subEl.textContent = preview.rewoundPrompt
+      ? `Removes ${turnLabel} and restores the prompt into the composer.`
+      : `Removes ${turnLabel} after this point.`;
+  }
+  pop.appendChild(subEl);
+
+  const filePreview = Array.isArray(preview.filePreview) ? preview.filePreview : [];
+  if (filePreview.length > 0) {
+    const filesWrap = document.createElement('div');
+    filesWrap.className = 'rewind-pop-files';
+    for (const item of filePreview.slice(0, 5)) {
+      const row = document.createElement('div');
+      row.className = 'diff-cp-file-row';
+      const badge = document.createElement('span');
+      const isRemove = item.action.includes('remove');
+      badge.className = `diff-cp-badge${isRemove ? ' is-remove' : ' is-restore'}`;
+      badge.textContent = isRemove ? 'remove' : 'restore';
+      const pEl = document.createElement('span');
+      pEl.className = 'diff-cp-file-path';
+      pEl.textContent = item.path;
+      pEl.title = item.path;
+      row.appendChild(badge);
+      row.appendChild(pEl);
+      filesWrap.appendChild(row);
+    }
+    if (filePreview.length > 5) {
+      const more = document.createElement('div');
+      more.className = 'rewind-pop-sub';
+      more.textContent = `+${filePreview.length - 5} more files`;
+      filesWrap.appendChild(more);
+    }
+    pop.appendChild(filesWrap);
+  }
+
+  const errSlot = document.createElement('div');
+  errSlot.className = 'rewind-pop-error';
+  errSlot.hidden = true;
+  pop.appendChild(errSlot);
+
+  const actions = document.createElement('div');
+  actions.className = 'rewind-pop-actions';
+
+  const runRewind = async (scope: 'conversation' | 'both'): Promise<void> => {
+    const btns = actions.querySelectorAll<HTMLButtonElement>('button');
+    for (const b of btns) b.disabled = true;
+    errSlot.hidden = true;
+    const ok = await callbacks.rewindConversation(params.sessionId, {
+      ...params.request,
+      scope
+    });
+    if (ok) {
+      closeRewindPopover();
+      return;
+    }
+    for (const b of btns) b.disabled = false;
+    errSlot.hidden = false;
+    errSlot.textContent = 'Could not rewind while a response is running or the session changed.';
+    positionRewindPopover(pop, anchor);
+  };
+
+  if (preview.removedCount > 0) {
+    if (filePreview.length > 0) {
+      const bothBtn = document.createElement('button');
+      bothBtn.type = 'button';
+      bothBtn.className = 'btn-lime rewind-pop-btn';
+      bothBtn.dataset.rewindScope = 'both';
+      bothBtn.textContent = `Chat + files (${filePreview.length})`;
+      bothBtn.addEventListener('click', () => { void runRewind('both'); });
+      actions.appendChild(bothBtn);
+    }
+
+    const chatBtn = document.createElement('button');
+    chatBtn.type = 'button';
+    chatBtn.className = filePreview.length > 0 ? 'btn-ghost rewind-pop-btn' : 'btn-lime rewind-pop-btn';
+    chatBtn.dataset.rewindScope = 'conversation';
+    chatBtn.textContent = filePreview.length > 0 ? 'Chat only' : 'Rewind chat';
+    chatBtn.addEventListener('click', () => { void runRewind('conversation'); });
+    actions.appendChild(chatBtn);
+  }
+
+  const cancelBtn = document.createElement('button');
+  cancelBtn.type = 'button';
+  cancelBtn.className = 'btn-ghost rewind-pop-btn';
+  cancelBtn.textContent = 'Cancel';
+  cancelBtn.addEventListener('click', closeRewindPopover);
+  actions.appendChild(cancelBtn);
+
+  pop.appendChild(actions);
+  positionRewindPopover(pop, anchor);
+}
+
+export function appendUserTurn(
+  prompt: string,
+  attachments: string[],
+  animate = false,
+  meta?: { sessionId?: string | null; sourceMessageIndex?: number | null }
+): UserTurnHandle {
   setStageMode(true);
   const turn = document.createElement('div');
   turn.className = `turn user${animate ? ' turn-enter' : ''}`;
+  let userSessionId: string | null = meta?.sessionId ?? state.sessionId ?? null;
+  let userSourceIndex: number | null = typeof meta?.sourceMessageIndex === 'number' ? meta.sourceMessageIndex : null;
+
   if (attachments && attachments.length > 0) {
     const line = document.createElement('div');
     line.className = 'attach-line';
@@ -460,8 +690,34 @@ export function appendUserTurn(prompt: string, attachments: string[], animate = 
       dom.promptInput.focus();
     }
   });
+  const rewindBtn = createIconActionButton({
+    icon: 'undo',
+    label: 'Rewind before this prompt',
+    action: 'rewind',
+    disabled: !(userSessionId && userSourceIndex !== null),
+    onClick: () => {
+      const sid = userSessionId || state.sessionId;
+      if (!sid || userSourceIndex === null) return;
+      void openTurnRewindPopover(rewindBtn, {
+        sessionId: sid,
+        title: 'Rewind before this prompt',
+        subtitleFallback: 'Removes this prompt and later turns.',
+        request: { beforeMessageIndex: userSourceIndex }
+      });
+    }
+  });
+  const syncUserRewindState = (): void => {
+    const sid = userSessionId || state.sessionId;
+    const ready = Boolean(sid && userSourceIndex !== null);
+    rewindBtn.disabled = !ready;
+    rewindBtn.title = ready ? 'Rewind before this prompt' : 'Rewind available after turn completes';
+    rewindBtn.setAttribute('aria-label', rewindBtn.title);
+  };
+  syncUserRewindState();
+
   uActs.appendChild(cp);
   uActs.appendChild(ed);
+  uActs.appendChild(rewindBtn);
   turn.appendChild(uActs);
 
   dom.threadEl.appendChild(turn);
@@ -476,6 +732,15 @@ export function appendUserTurn(prompt: string, attachments: string[], animate = 
   } else {
     scrollToBottom(true);
   }
+  return {
+    setMeta(next): void {
+      if (next.sessionId !== undefined && next.sessionId !== null) userSessionId = next.sessionId;
+      if (next.sourceMessageIndex !== undefined && next.sourceMessageIndex !== null) {
+        userSourceIndex = next.sourceMessageIndex;
+      }
+      syncUserRewindState();
+    }
+  };
 }
 
 export function createAssistantTurn(
@@ -485,6 +750,7 @@ export function createAssistantTurn(
     sessionId?: string | null;
     displayIndex?: number | null;
     sourceMessageIndex?: number | null;
+    userSourceMessageIndex?: number | null;
     feedback?: FeedbackRating;
   }
 ): AssistantTurnHandle {
@@ -600,6 +866,9 @@ export function createAssistantTurn(
   let turnSessionId: string | null = opts?.sessionId ?? state.sessionId ?? null;
   let turnDisplayIndex: number | null = typeof opts?.displayIndex === 'number' ? opts.displayIndex : null;
   let turnSourceMessageIndex: number | null = typeof opts?.sourceMessageIndex === 'number' ? opts.sourceMessageIndex : null;
+  let turnUserSourceMessageIndex: number | null = typeof opts?.userSourceMessageIndex === 'number'
+    ? opts.userSourceMessageIndex
+    : null;
   let currentFeedback: FeedbackRating = opts?.feedback ?? null;
   let reasonCard: CollapsibleCardHandle | null = null;
   let reasonBody: HTMLDivElement | null = null;
@@ -930,10 +1199,7 @@ export function createAssistantTurn(
         currentFeedback = next;
         if (next) turn.dataset.hasFeedback = 'true';
         else delete turn.dataset.hasFeedback;
-        for (const card of decisionCards.values()) {
-        card.dispose();
-      }
-      renderActionsRow();
+        renderActionsRow();
         announceStatus(next === 'up' ? 'Marked response helpful.' : 'Cleared feedback.');
         if (effectiveSessionId && effectiveFeedbackIdx !== null) {
           void callbacks.submitFeedback(effectiveSessionId, effectiveFeedbackIdx, next).then((saved) => {
@@ -941,10 +1207,7 @@ export function createAssistantTurn(
               currentFeedback = saved;
               if (saved) turn.dataset.hasFeedback = 'true';
               else delete turn.dataset.hasFeedback;
-              for (const card of decisionCards.values()) {
-        card.dispose();
-      }
-      renderActionsRow();
+              renderActionsRow();
             }
           });
         }
@@ -962,10 +1225,7 @@ export function createAssistantTurn(
         currentFeedback = next;
         if (next) turn.dataset.hasFeedback = 'true';
         else delete turn.dataset.hasFeedback;
-        for (const card of decisionCards.values()) {
-        card.dispose();
-      }
-      renderActionsRow();
+        renderActionsRow();
         announceStatus(next === 'down' ? 'Marked response not helpful.' : 'Cleared feedback.');
         if (effectiveSessionId && effectiveFeedbackIdx !== null) {
           void callbacks.submitFeedback(effectiveSessionId, effectiveFeedbackIdx, next).then((saved) => {
@@ -973,10 +1233,7 @@ export function createAssistantTurn(
               currentFeedback = saved;
               if (saved) turn.dataset.hasFeedback = 'true';
               else delete turn.dataset.hasFeedback;
-              for (const card of decisionCards.values()) {
-        card.dispose();
-      }
-      renderActionsRow();
+              renderActionsRow();
             }
           });
         }
@@ -999,10 +1256,52 @@ export function createAssistantTurn(
       }
     });
 
+    const canRewindTurn = Boolean(
+      effectiveSessionId && (turnSourceMessageIndex !== null || turnUserSourceMessageIndex !== null)
+    );
+    const hasLaterTurns = (): boolean => {
+      let sib = turn.nextElementSibling;
+      while (sib) {
+        if (sib.classList.contains('turn')) return true;
+        sib = sib.nextElementSibling;
+      }
+      return false;
+    };
+    const rewindBtn = createIconActionButton({
+      icon: 'undo',
+      label: canRewindTurn ? 'Undo or rewind conversation here' : 'Rewind available after session saves',
+      action: 'rewind',
+      disabled: !canRewindTurn,
+      onClick: () => {
+        if (!effectiveSessionId) return;
+        const laterExists = hasLaterTurns();
+        if (laterExists && turnSourceMessageIndex !== null) {
+          void openTurnRewindPopover(rewindBtn, {
+            sessionId: effectiveSessionId,
+            title: 'Rewind to this reply',
+            subtitleFallback: 'Removes later turns after this reply.',
+            request: { upToMessageIndex: turnSourceMessageIndex }
+          });
+          return;
+        }
+        const beforeIdx = turnUserSourceMessageIndex !== null
+          ? turnUserSourceMessageIndex
+          : (turnSourceMessageIndex !== null ? Math.max(0, turnSourceMessageIndex - 1) : null);
+        if (beforeIdx === null) return;
+        void openTurnRewindPopover(rewindBtn, {
+          sessionId: effectiveSessionId,
+          title: 'Undo this turn',
+          subtitleFallback: 'Removes this turn and restores your prompt.',
+          request: { beforeMessageIndex: beforeIdx }
+        });
+      }
+    });
+
     actionsRow.appendChild(copyBtn);
     actionsRow.appendChild(likeBtn);
     actionsRow.appendChild(dislikeBtn);
     actionsRow.appendChild(forkBtn);
+    actionsRow.appendChild(rewindBtn);
 
     if (promptForRetry) {
       const retryBtn = createIconActionButton({
@@ -1042,6 +1341,9 @@ export function createAssistantTurn(
       if (meta.displayIndex !== undefined && meta.displayIndex !== null) turnDisplayIndex = meta.displayIndex;
       if (meta.sourceMessageIndex !== undefined && meta.sourceMessageIndex !== null) {
         turnSourceMessageIndex = meta.sourceMessageIndex;
+      }
+      if (meta.userSourceMessageIndex !== undefined && meta.userSourceMessageIndex !== null) {
+        turnUserSourceMessageIndex = meta.userSourceMessageIndex;
       }
       if (meta.feedback !== undefined) {
         currentFeedback = meta.feedback;

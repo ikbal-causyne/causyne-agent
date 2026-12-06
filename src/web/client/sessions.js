@@ -1,12 +1,12 @@
-import { announceStatus, dom } from './dom.js';
+import { announceAlert, announceStatus, createActionSvg, dom } from './dom.js';
 import { apiUrl, authHeaders, scrollToBottom, setLiveness, setStageMode, state, syncUsagePill, updateComposerMetrics } from './state.js';
 import { renderAttachmentChips } from './composer.js';
-import { loadFiles, setCanvasPreviewMode, syncArtifactVersionSelect } from './filesAndCanvas.js';
-import { loadDiff, syncDiffControlsUi } from './diffPanel.js';
+import { loadFiles, refreshOpenDocument, setCanvasPreviewMode, syncArtifactVersionSelect } from './filesAndCanvas.js';
+import { closeCheckpointPreviewBar, loadCheckpoints, loadDiff, syncDiffControlsUi } from './diffPanel.js';
 import { refreshLiveBrowserState, restoreSessionBrowserState, startLiveBrowserStream } from './browserPanel.js';
 import { isStudioTabVisible } from './studioShell.js';
 import { loadCliOverview } from './cliPanel.js';
-import { appendUserTurn, createAssistantTurn, resetThreadSpacer } from './turnView.js';
+import { appendUserTurn, closeRewindPopover, createAssistantTurn, resetThreadSpacer } from './turnView.js';
 import { loadPermissionPresets, syncPermissionPresetLock } from './permissionPresetsUi.js';
 let callbacks = {
     attachToActiveSessionStream: async () => { }
@@ -116,6 +116,20 @@ export function renderSessionList() {
         titleBtn.title = s.title || 'Untitled';
         const actions = document.createElement('div');
         actions.className = 'session-actions';
+        const forkBtn = document.createElement('button');
+        forkBtn.type = 'button';
+        forkBtn.className = 'mini-icon-btn';
+        forkBtn.dataset.sessionAction = 'fork';
+        forkBtn.title = 'Fork conversation';
+        forkBtn.setAttribute('aria-label', 'Fork conversation');
+        forkBtn.appendChild(createActionSvg('fork'));
+        forkBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            forkBtn.disabled = true;
+            void forkConversation(s.id, null).finally(() => {
+                forkBtn.disabled = false;
+            });
+        });
         const renBtn = document.createElement('button');
         renBtn.type = 'button';
         renBtn.className = 'mini-icon-btn';
@@ -141,6 +155,7 @@ export function renderSessionList() {
                 void startFreshChat();
             void loadSessions();
         });
+        actions.appendChild(forkBtn);
         actions.appendChild(renBtn);
         actions.appendChild(delBtn);
         item.appendChild(titleBtn);
@@ -246,15 +261,90 @@ export async function forkConversation(sessionId, upToMessageIndex) {
         headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(payload)
     }).catch(() => null);
-    if (!res || !res.ok)
+    if (!res || !res.ok) {
+        const err = res ? await res.json().catch(() => null) : null;
+        announceAlert(err?.error || 'Could not fork conversation.');
         return;
+    }
     const data = await res.json().catch(() => null);
     const forkedId = data?.session?.id;
-    if (!forkedId)
+    if (!forkedId) {
+        announceAlert('Could not fork conversation.');
         return;
+    }
     await loadSessions();
     await loadSessionTranscript(forkedId);
     announceStatus('Conversation forked into a new branch.');
+}
+export async function previewRewindConversation(sessionId, opts) {
+    if (!sessionId)
+        return null;
+    const payload = { dryRun: true, scope: opts.scope || 'both', full: true };
+    if (typeof opts.beforeMessageIndex === 'number')
+        payload.beforeMessageIndex = opts.beforeMessageIndex;
+    else if (typeof opts.upToMessageIndex === 'number')
+        payload.upToMessageIndex = opts.upToMessageIndex;
+    const res = await fetch(apiUrl(`/api/sessions/${encodeURIComponent(sessionId)}/rewind`), {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(payload)
+    }).catch(() => null);
+    if (!res || !res.ok)
+        return null;
+    const data = await res.json().catch(() => null);
+    if (!data || !data.ok)
+        return null;
+    return data;
+}
+export async function rewindConversation(sessionId, opts) {
+    if (!sessionId)
+        return false;
+    const payload = {
+        dryRun: false,
+        scope: opts.scope === 'both' ? 'both' : 'conversation',
+        full: true
+    };
+    if (typeof opts.beforeMessageIndex === 'number')
+        payload.beforeMessageIndex = opts.beforeMessageIndex;
+    else if (typeof opts.upToMessageIndex === 'number')
+        payload.upToMessageIndex = opts.upToMessageIndex;
+    const res = await fetch(apiUrl(`/api/sessions/${encodeURIComponent(sessionId)}/rewind`), {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(payload)
+    }).catch(() => null);
+    if (!res || !res.ok) {
+        const err = res ? await res.json().catch(() => null) : null;
+        announceAlert(err?.error || 'Could not rewind conversation.');
+        return false;
+    }
+    const data = await res.json().catch(() => null);
+    if (!data?.ok)
+        return false;
+    const restoredFiles = Array.isArray(data.fileResults) ? data.fileResults : [];
+    for (const item of restoredFiles) {
+        if (item.path)
+            refreshOpenDocument(item.path);
+    }
+    await loadSessions();
+    await loadSessionTranscript(sessionId);
+    if (data.rewoundPrompt) {
+        dom.promptInput.value = data.rewoundPrompt;
+        updateComposerMetrics();
+        dom.promptInput.focus();
+    }
+    void loadCheckpoints();
+    if (dom.appEl.classList.contains('studio-open')) {
+        if (isStudioTabVisible('diff'))
+            void loadDiff();
+        if (isStudioTabVisible('files'))
+            void loadFiles(state.currentDir, dom.fileFilterEl.value || '');
+    }
+    const statusMsg = restoredFiles.length > 0
+        ? `Rewound conversation and restored ${restoredFiles.length === 1 ? '1 file' : `${restoredFiles.length} files`}.`
+        : 'Rewound conversation.';
+    announceStatus(statusMsg);
+    return true;
 }
 export async function submitMessageFeedback(sessionId, messageIndex, rating) {
     if (!sessionId || !Number.isInteger(messageIndex) || messageIndex < 0)
@@ -275,6 +365,8 @@ export async function submitMessageFeedback(sessionId, messageIndex, rating) {
 export async function loadSessionTranscript(id) {
     if (!id)
         return;
+    closeRewindPopover();
+    closeCheckpointPreviewBar();
     detachLocalStreamReader();
     saveCurrentSessionWorkspace();
     const seq = ++state.sessionSwitchSeq;
@@ -282,6 +374,7 @@ export async function loadSessionTranscript(id) {
     updateActiveSessionRow(id);
     applySessionWorkspace(id);
     void loadPermissionPresets(id);
+    void loadCheckpoints();
     if (window.innerWidth <= 960)
         dom.appEl.classList.add('sidebar-collapsed');
     const res = await fetch(apiUrl(`/api/sessions/${encodeURIComponent(id)}`), { headers: authHeaders() }).catch(() => null);
@@ -309,10 +402,15 @@ export async function loadSessionTranscript(id) {
     const msgs = sess.messages || [];
     setStageMode(msgs.length > 0 || Boolean(sess.running));
     let lastUserPrompt = '';
+    let lastUserSourceIndex = null;
     for (const m of msgs) {
         if (m.role === 'user') {
             lastUserPrompt = m.content || '';
-            appendUserTurn(lastUserPrompt, [], false);
+            lastUserSourceIndex = typeof m.sourceMessageIndex === 'number' ? m.sourceMessageIndex : null;
+            appendUserTurn(lastUserPrompt, [], false, {
+                sessionId: id,
+                sourceMessageIndex: lastUserSourceIndex
+            });
         }
         else {
             const t = createAssistantTurn(lastUserPrompt, {
@@ -320,6 +418,7 @@ export async function loadSessionTranscript(id) {
                 sessionId: id,
                 displayIndex: typeof m.displayIndex === 'number' ? m.displayIndex : null,
                 sourceMessageIndex: typeof m.sourceMessageIndex === 'number' ? m.sourceMessageIndex : null,
+                userSourceMessageIndex: lastUserSourceIndex,
                 feedback: m.feedback ?? null
             });
             if (Array.isArray(m.blocks) && m.blocks.length > 0) {
@@ -358,6 +457,8 @@ export async function loadSessionTranscript(id) {
     scrollToBottom(true);
 }
 export async function startFreshChat() {
+    closeRewindPopover();
+    closeCheckpointPreviewBar();
     detachLocalStreamReader();
     saveCurrentSessionWorkspace();
     state.sessionSwitchSeq += 1;

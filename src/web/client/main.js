@@ -5,8 +5,8 @@ import { bindStudioResizer, bindStudioSplitDivider, closeAllPopovers, closeFocus
 import { isFileTabId } from './studioLayout.js';
 import { bindStudioStartEvents, configureStudioStartCallbacks } from './studioStart.js';
 import { bindTerminalPanelEvents, closeAllTerminalSessions, deactivateTerminalPanel, fitActiveTerminal, focusActiveTerminal, loadTerminalSessions, openNewTerminalSession } from './terminalPanel.js';
-import { bindFilesAndCanvasEvents, configureFilesAndCanvasCallbacks, loadFiles, onDocumentTabActivated, onDocumentTabClosed, openFile, openInCanvas, saveFile, togglePreviewFileNavigator } from './filesAndCanvas.js';
-import { bindDiffPanelEvents, configureDiffPanelCallbacks, loadDiff } from './diffPanel.js';
+import { bindFilesAndCanvasEvents, configureFilesAndCanvasCallbacks, loadFiles, onDocumentTabActivated, onDocumentTabClosed, openFile, openInCanvas, refreshOpenDocument, saveFile, togglePreviewFileNavigator } from './filesAndCanvas.js';
+import { bindDiffPanelEvents, configureDiffPanelCallbacks, loadCheckpoints, loadDiff } from './diffPanel.js';
 import { bindBrowserPanelEvents, closeBrowserWorkspace, openBrowserArtifact, openBrowserUrl, openWorkspaceHtmlPreview, refreshLiveBrowserState, startLiveBrowserStream, stopLiveBrowserStream, syncBrowserViewportToStage } from './browserPanel.js';
 import { bindCliPanelEvents, configureCliPanelCallbacks, loadCliCommands, loadCliOverview, renderCliQuickGrid, runCliCommand } from './cliPanel.js';
 import { bindGameLauncherEvents, loadGameStatus } from './gameLauncherUi.js';
@@ -17,7 +17,7 @@ import { appendUserTurn, configureTurnViewCallbacks, createAssistantTurn } from 
 import { addInlineCommentRef, attachWorkspaceFile, bindComposerEvents, configureComposerCallbacks } from './composer.js';
 import { bindInlineCommentEvents, configureInlineCommentCallbacks } from './inlineComments.js';
 import { getCurrentDocumentPath } from './documentPreview.js';
-import { configureSessionsCallbacks, forkConversation, loadSessions, renderSessionList, saveCurrentSessionWorkspace, startFreshChat, submitMessageFeedback } from './sessions.js';
+import { configureSessionsCallbacks, forkConversation, loadSessions, loadSessionTranscript, previewRewindConversation, renderSessionList, rewindConversation, saveCurrentSessionWorkspace, startFreshChat, submitMessageFeedback } from './sessions.js';
 import { attachToActiveSessionStream, stopActiveRun, submitPrompt } from './chatStream.js';
 function wireModuleCallbacks() {
     configureMarkdownCallbacks({
@@ -68,7 +68,16 @@ function wireModuleCallbacks() {
     });
     configureDiffPanelCallbacks({
         openFile,
-        saveCurrentSessionWorkspace
+        saveCurrentSessionWorkspace,
+        refreshFiles: () => loadFiles(state.currentDir, dom.fileFilterEl.value || ''),
+        refreshRestoredFiles: (paths) => {
+            for (const p of paths)
+                refreshOpenDocument(p);
+        },
+        reloadActiveSession: async () => {
+            if (state.sessionId)
+                await loadSessionTranscript(state.sessionId);
+        }
     });
     configureCliPanelCallbacks({
         startFreshChat,
@@ -95,6 +104,8 @@ function wireModuleCallbacks() {
         openSettingsForUpgrade: () => openSettingsModal('billing'),
         submitPrompt,
         forkConversation,
+        previewRewind: previewRewindConversation,
+        rewindConversation,
         submitFeedback: submitMessageFeedback
     });
     configureComposerCallbacks({
@@ -435,6 +446,7 @@ function bootstrap() {
     void loadGameStatus();
     void loadTerminalSessions();
     void loadSessions();
+    void loadCheckpoints();
     void loadFiles('', '');
     void loadCliCommands();
 }

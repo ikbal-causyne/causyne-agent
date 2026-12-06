@@ -51,12 +51,14 @@ import {
   onDocumentTabClosed,
   openFile,
   openInCanvas,
+  refreshOpenDocument,
   saveFile,
   togglePreviewFileNavigator
 } from './filesAndCanvas.js';
 import {
   bindDiffPanelEvents,
   configureDiffPanelCallbacks,
+  loadCheckpoints,
   loadDiff
 } from './diffPanel.js';
 import {
@@ -117,7 +119,10 @@ import {
   configureSessionsCallbacks,
   forkConversation,
   loadSessions,
+  loadSessionTranscript,
+  previewRewindConversation,
   renderSessionList,
+  rewindConversation,
   saveCurrentSessionWorkspace,
   startFreshChat,
   submitMessageFeedback
@@ -175,7 +180,14 @@ function wireModuleCallbacks(): void {
   });
   configureDiffPanelCallbacks({
     openFile,
-    saveCurrentSessionWorkspace
+    saveCurrentSessionWorkspace,
+    refreshFiles: () => loadFiles(state.currentDir, dom.fileFilterEl.value || ''),
+    refreshRestoredFiles: (paths) => {
+      for (const p of paths) refreshOpenDocument(p);
+    },
+    reloadActiveSession: async () => {
+      if (state.sessionId) await loadSessionTranscript(state.sessionId);
+    }
   });
   configureCliPanelCallbacks({
     startFreshChat,
@@ -202,6 +214,8 @@ function wireModuleCallbacks(): void {
     openSettingsForUpgrade: () => openSettingsModal('billing'),
     submitPrompt,
     forkConversation,
+    previewRewind: previewRewindConversation,
+    rewindConversation,
     submitFeedback: submitMessageFeedback
   });
   configureComposerCallbacks({
@@ -517,6 +531,7 @@ function bootstrap(): void {
   void loadGameStatus();
   void loadTerminalSessions();
   void loadSessions();
+  void loadCheckpoints();
   void loadFiles('', '');
   void loadCliCommands();
 }
