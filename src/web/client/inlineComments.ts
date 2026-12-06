@@ -109,6 +109,10 @@ function ensurePopoverEl(): HTMLDivElement {
   return el;
 }
 
+export function isInlineCommentPopoverOpen(): boolean {
+  return Boolean(popoverEl && !popoverEl.hidden);
+}
+
 export function hideInlineCommentPopover(): void {
   currentDraft = null;
   expandedMode = false;

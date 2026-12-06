@@ -71,6 +71,9 @@ function ensurePopoverEl() {
     popoverEl = el;
     return el;
 }
+export function isInlineCommentPopoverOpen() {
+    return Boolean(popoverEl && !popoverEl.hidden);
+}
 export function hideInlineCommentPopover() {
     currentDraft = null;
     expandedMode = false;
