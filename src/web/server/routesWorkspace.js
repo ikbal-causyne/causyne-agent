@@ -1,13 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { atomicWriteFileSync } from '../../infra/atomicWriter.js';
-import { createSession, deleteSession, forkSession, getSession, listSessions, renameSession } from '../../sessionJournal.js';
+import { createSession, deleteSession, forkSession, getSession, listSessions, renameSession, rewindSession } from '../../sessionJournal.js';
 import { collectWorkingTreeDiff } from '../../diffReview.js';
 import { auditLog } from '../../auditLog.js';
 import { redactProviderSecrets } from '../../providers/byokHttp.js';
 import { isIgnoredByCausyneIgnore } from '../../ignoreRules.js';
 import { listCommands, parseCommand, runCommand } from '../../commands.js';
-import { listGroups } from '../../checkpoints.js';
+import { isWithinPhysicalPath, physicalPath } from '../../agent/workspaceBoundary.js';
+import { isCheckpointInWorkspace, listGroups, listWorkspaceCheckpoints, redoLast, revertWorkspaceFile, undoLast, undoTask } from '../../checkpoints.js';
 import { listCompiledSkills } from '../../skillsManager.js';
 import { serverStatus } from '../../mcp/mcpRegistry.js';
 import { listAllPeers } from '../../acp/peerProfiles.js';
@@ -16,7 +17,7 @@ import { backgroundTaskManager } from '../../backgroundTasks.js';
 import { causyneBrowser } from '../../browser/causyneBrowser.js';
 import { SAFE_SESSION_ID_RE, readJsonBody, sendJson } from './security.js';
 import { DEFAULT_SEARCH_EXCLUDES, MAX_FILE_READ_BYTES, MAX_FILE_WRITE_BYTES, MAX_RAW_FILE_BYTES, buildSynthesizedWriteHunk, fileVersionTag, formatByteSize, inferSafeMimeType, listWorkspaceDirectory, listWorkspaceEntries, looksLikeBinaryBuffer, packLocalHtmlPreview, readLastGitCommitDiffForFile, resolveWorkspaceRelativePath, searchWorkspaceEntries, workspaceMatchesSession } from './workspaceFiles.js';
-import { deleteSessionFeedback, getSessionFeedback, setMessageFeedback } from './messageFeedback.js';
+import { deleteSessionFeedback, getSessionFeedback, pruneSessionFeedbackAfter, setMessageFeedback } from './messageFeedback.js';
 import { extractSessionDisplayMessages, extractSessionFileEvidence, extractSessionTouchedFiles, parseSessionIdRoute, parseSessionStreamRoute, parseSessionSubRoute } from './sessionTranscript.js';
 export async function handleWorkspaceRoutes(req, res, parsedUrl, ctx) {
     const pathname = parsedUrl.pathname;
@@ -116,8 +117,160 @@ export async function handleWorkspaceRoutes(req, res, parsedUrl, ctx) {
                 createdAt: forked.createdAt,
                 updatedAt: forked.updatedAt,
                 messageCount: forked.messages.length,
-                messages: extractSessionDisplayMessages(forked.messages),
+                messages: extractSessionDisplayMessages(forked.messages, workspaceRoot),
                 touchedFiles: extractSessionTouchedFiles(forked.messages, workspaceRoot)
+            }
+        });
+        return true;
+    }
+    const rewindSessionId = parseSessionSubRoute(pathname, 'rewind');
+    if (req.method === 'POST' && rewindSessionId) {
+        const existing = getSession(rewindSessionId);
+        if (!existing || !workspaceMatchesSession(existing.workspace, workspaceRoot)) {
+            sendJson(res, 404, { error: 'Session not found in this workspace.' });
+            return true;
+        }
+        const body = await readJsonBody(req);
+        const dryRun = body.dryRun === true;
+        const full = body.full !== false;
+        const rawScope = typeof body.scope === 'string' ? body.scope.trim().toLowerCase() : 'conversation';
+        if (rawScope !== 'conversation' && rawScope !== 'both') {
+            sendJson(res, 400, { error: 'scope must be "conversation" or "both".' });
+            return true;
+        }
+        const scope = rawScope;
+        let keepCount = null;
+        if (typeof body.beforeMessageIndex === 'number' && Number.isInteger(body.beforeMessageIndex)) {
+            if (body.beforeMessageIndex < 0 || body.beforeMessageIndex >= existing.messages.length) {
+                sendJson(res, 400, { error: 'beforeMessageIndex is out of range for this session.' });
+                return true;
+            }
+            keepCount = body.beforeMessageIndex;
+        }
+        else if (typeof body.upToMessageIndex === 'number' && Number.isInteger(body.upToMessageIndex)) {
+            if (body.upToMessageIndex < 0 || body.upToMessageIndex >= existing.messages.length) {
+                sendJson(res, 400, { error: 'upToMessageIndex is out of range for this session.' });
+                return true;
+            }
+            keepCount = body.upToMessageIndex + 1;
+        }
+        else if (typeof body.keepMessageCount === 'number' && Number.isInteger(body.keepMessageCount)) {
+            if (body.keepMessageCount < 0 || body.keepMessageCount > existing.messages.length) {
+                sendJson(res, 400, { error: 'keepMessageCount is out of range for this session.' });
+                return true;
+            }
+            keepCount = body.keepMessageCount;
+        }
+        if (keepCount === null) {
+            sendJson(res, 400, { error: 'One of beforeMessageIndex, upToMessageIndex, or keepMessageCount is required.' });
+            return true;
+        }
+        const explicitTaskId = typeof body.taskId === 'string' ? body.taskId.trim() : '';
+        if (explicitTaskId) {
+            if (!SAFE_TASK_ID_RE.test(explicitTaskId)) {
+                sendJson(res, 400, { error: 'Invalid checkpoint taskId.' });
+                return true;
+            }
+            if (!isCheckpointInWorkspace(explicitTaskId, workspaceRoot)) {
+                sendJson(res, 404, { error: 'Checkpoint not found in this workspace.' });
+                return true;
+            }
+        }
+        if (!dryRun) {
+            const sessionRun = ctx.activeRuns.get(existing.id);
+            if (sessionRun && (sessionRun.status === 'running' || sessionRun.status === 'awaiting_client')) {
+                sendJson(res, 409, { error: 'Stop the active response before rewinding this conversation.' });
+                return true;
+            }
+            if (scope === 'both' && hasActiveWorkspaceRun(ctx)) {
+                sendJson(res, 409, { error: 'Wait for active workspace tasks to finish before restoring files.' });
+                return true;
+            }
+        }
+        const keptMessages = existing.messages.slice(0, keepCount);
+        const removedMessages = existing.messages.slice(keepCount);
+        const removedTurns = removedMessages.filter((m) => m.role === 'user').length;
+        const firstRemovedUser = removedMessages.find((m) => m.role === 'user');
+        const previewPrompt = extractPromptText(firstRemovedUser);
+        const matchedTaskIds = matchSessionCheckpointsForRewind(workspaceRoot, existing.id, keptMessages, removedMessages, explicitTaskId || undefined);
+        const previewMap = new Map();
+        for (const cpTaskId of matchedTaskIds) {
+            const dry = undoTask(cpTaskId, { dryRun: true, scope: 'code', full, workspaceRoot });
+            if (dry && dry.ok) {
+                for (const item of normalizeUndoResults(workspaceRoot, dry.results)) {
+                    previewMap.set(item.path, item.action);
+                }
+            }
+        }
+        const filePreview = [...previewMap.entries()].map(([p, action]) => ({ path: p, action }));
+        if (dryRun) {
+            sendJson(res, 200, {
+                ok: true,
+                dryRun: true,
+                sessionId: existing.id,
+                keepCount,
+                removedCount: removedMessages.length,
+                removedTurns,
+                rewoundPrompt: previewPrompt,
+                checkpointTaskIds: matchedTaskIds,
+                filePreview
+            });
+            return true;
+        }
+        const fileResults = [];
+        if (scope === 'both' && matchedTaskIds.length > 0) {
+            for (const cpTaskId of matchedTaskIds) {
+                const applied = undoTask(cpTaskId, { dryRun: false, scope: 'code', full, workspaceRoot });
+                if (applied && applied.ok) {
+                    fileResults.push(...normalizeUndoResults(workspaceRoot, applied.results));
+                }
+            }
+        }
+        const rewound = rewindSession(existing.id, keepCount);
+        if (!rewound) {
+            sendJson(res, 500, { error: 'Could not rewind session.' });
+            return true;
+        }
+        const feedbackMap = pruneSessionFeedbackAfter(existing.id, keepCount - 1);
+        const remainingTouched = extractSessionTouchedFiles(rewound.session.messages, workspaceRoot);
+        if (remainingTouched.length > 0) {
+            ctx.sessionTouchedFilesMap.set(existing.id, new Set(remainingTouched));
+        }
+        else {
+            ctx.sessionTouchedFilesMap.delete(existing.id);
+        }
+        auditLog.log({
+            event: 'skybridge_session_rewind',
+            sessionId: existing.id,
+            keepCount,
+            removedCount: rewound.removedCount,
+            scope,
+            restoredFiles: fileResults.length
+        });
+        const displayMessages = extractSessionDisplayMessages(rewound.session.messages, workspaceRoot).map((msg) => {
+            const keyIndex = typeof msg.sourceMessageIndex === 'number' ? msg.sourceMessageIndex : msg.displayIndex;
+            const rating = keyIndex !== undefined ? feedbackMap[keyIndex] : undefined;
+            return rating ? { ...msg, feedback: rating } : msg;
+        });
+        sendJson(res, 200, {
+            ok: true,
+            dryRun: false,
+            sessionId: existing.id,
+            keepCount,
+            removedCount: rewound.removedCount,
+            removedTurns,
+            rewoundPrompt: rewound.rewoundPrompt,
+            scope,
+            fileResults,
+            checkpoints: listWorkspaceCheckpoints(workspaceRoot, 25),
+            session: {
+                id: rewound.session.id,
+                title: rewound.session.title,
+                createdAt: rewound.session.createdAt,
+                updatedAt: rewound.session.updatedAt,
+                messageCount: rewound.session.messages.length,
+                messages: displayMessages,
+                touchedFiles: remainingTouched
             }
         });
         return true;
@@ -595,7 +748,310 @@ export async function handleWorkspaceRoutes(req, res, parsedUrl, ctx) {
         });
         return true;
     }
+    if (req.method === 'POST' && pathname === '/api/diff/revert') {
+        const body = await readJsonBody(req);
+        const rawPath = typeof body.path === 'string' ? body.path.trim() : '';
+        const dryRun = body.dryRun === true;
+        if (!rawPath) {
+            sendJson(res, 400, { ok: false, error: 'A workspace-relative file path is required.' });
+            return true;
+        }
+        if (!dryRun && hasActiveWorkspaceRun(ctx)) {
+            sendJson(res, 409, { ok: false, error: 'Stop the active task before reverting workspace files.' });
+            return true;
+        }
+        const reverted = revertWorkspaceFile(workspaceRoot, rawPath, { dryRun });
+        const checkpoints = listWorkspaceCheckpoints(workspaceRoot, 25);
+        if (!reverted.ok) {
+            sendJson(res, 400, {
+                ok: false,
+                error: reverted.error || 'Could not revert this file.',
+                path: rawPath,
+                checkpoints
+            });
+            return true;
+        }
+        if (!dryRun) {
+            auditLog.log({
+                event: 'skybridge_diff_revert',
+                path: reverted.path,
+                action: reverted.action,
+                source: reverted.source,
+                revertTaskId: reverted.revertTaskId || null
+            });
+        }
+        sendJson(res, 200, {
+            ok: true,
+            dryRun,
+            path: reverted.path,
+            action: reverted.action,
+            source: reverted.source,
+            revertTaskId: reverted.revertTaskId || null,
+            checkpoints
+        });
+        return true;
+    }
+    if (req.method === 'GET' && pathname === '/api/checkpoints') {
+        const rawLimit = Number.parseInt(parsedUrl.searchParams.get('limit') || '25', 10);
+        const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(50, rawLimit)) : 25;
+        const state = listWorkspaceCheckpoints(workspaceRoot, limit);
+        sendJson(res, 200, {
+            ok: true,
+            ...state,
+            running: hasActiveWorkspaceRun(ctx)
+        });
+        return true;
+    }
+    if (req.method === 'POST' && pathname === '/api/checkpoints/undo') {
+        const body = await readJsonBody(req);
+        const dryRun = body.dryRun === true;
+        const full = body.full !== false;
+        const rawScope = typeof body.scope === 'string' ? body.scope.trim().toLowerCase() : 'code';
+        if (rawScope !== 'code' && rawScope !== 'both' && rawScope !== 'conversation') {
+            sendJson(res, 400, { error: 'scope must be "code", "both", or "conversation".' });
+            return true;
+        }
+        const scope = rawScope;
+        const taskId = typeof body.taskId === 'string' ? body.taskId.trim() : '';
+        if (!dryRun && hasActiveWorkspaceRun(ctx)) {
+            sendJson(res, 409, { error: 'Stop the active task before undoing workspace checkpoints.' });
+            return true;
+        }
+        if (taskId) {
+            if (!SAFE_TASK_ID_RE.test(taskId)) {
+                sendJson(res, 400, { error: 'Invalid checkpoint taskId.' });
+                return true;
+            }
+            if (!isCheckpointInWorkspace(taskId, workspaceRoot)) {
+                sendJson(res, 404, { error: 'Checkpoint not found in this workspace.' });
+                return true;
+            }
+        }
+        const result = taskId
+            ? undoTask(taskId, { dryRun, scope, full, workspaceRoot })
+            : undoLast({ workspaceRoot, dryRun, scope, full });
+        const checkpoints = listWorkspaceCheckpoints(workspaceRoot, 25);
+        if (!result || !result.ok) {
+            sendJson(res, 400, {
+                ok: false,
+                error: result?.error || 'Nothing to undo in this workspace.',
+                checkpoints
+            });
+            return true;
+        }
+        let driftPreview = normalizeDriftEntries(workspaceRoot, result.drift);
+        let toolFileCount = normalizeUndoResults(workspaceRoot, result.results).length;
+        if (dryRun && full && scope !== 'conversation' && result.taskId) {
+            const toolOnly = undoTask(result.taskId, { dryRun: true, scope, full: false, workspaceRoot });
+            if (toolOnly && toolOnly.ok) {
+                toolFileCount = normalizeUndoResults(workspaceRoot, toolOnly.results).length;
+                driftPreview = normalizeDriftEntries(workspaceRoot, toolOnly.drift);
+            }
+        }
+        const normalizedResults = normalizeUndoResults(workspaceRoot, result.results);
+        if (!dryRun) {
+            auditLog.log({
+                event: 'skybridge_checkpoint_undo',
+                taskId: result.taskId || taskId || null,
+                undoTaskId: result.undoTaskId || null,
+                scope,
+                full,
+                restoredFiles: normalizedResults.length,
+                historyRestored: Boolean(result.historyRestored)
+            });
+        }
+        sendJson(res, 200, {
+            ok: true,
+            dryRun: Boolean(result.dryRun),
+            full,
+            taskId: result.taskId || null,
+            undoTaskId: result.undoTaskId || null,
+            scope: result.scope || scope,
+            historyAvailable: Boolean(result.historyAvailable),
+            historyRestored: Boolean(result.historyRestored),
+            toolFileCount,
+            results: normalizedResults,
+            drift: driftPreview,
+            checkpoints
+        });
+        return true;
+    }
+    if (req.method === 'POST' && pathname === '/api/checkpoints/redo') {
+        const body = await readJsonBody(req);
+        const dryRun = body.dryRun === true;
+        const full = body.full !== false;
+        const rawScope = typeof body.scope === 'string' ? body.scope.trim().toLowerCase() : 'code';
+        if (rawScope !== 'code' && rawScope !== 'both' && rawScope !== 'conversation') {
+            sendJson(res, 400, { error: 'scope must be "code", "both", or "conversation".' });
+            return true;
+        }
+        const scope = rawScope;
+        if (!dryRun && hasActiveWorkspaceRun(ctx)) {
+            sendJson(res, 409, { error: 'Stop the active task before redoing workspace checkpoints.' });
+            return true;
+        }
+        const result = redoLast({ workspaceRoot, dryRun, scope, full });
+        const checkpoints = listWorkspaceCheckpoints(workspaceRoot, 25);
+        if (!result || !result.ok) {
+            sendJson(res, 400, {
+                ok: false,
+                error: result?.error || 'Nothing to redo in this workspace.',
+                checkpoints
+            });
+            return true;
+        }
+        const normalizedResults = normalizeUndoResults(workspaceRoot, result.results);
+        const normalizedDrift = normalizeDriftEntries(workspaceRoot, result.drift);
+        if (!dryRun) {
+            auditLog.log({
+                event: 'skybridge_checkpoint_redo',
+                redoneTaskId: result.redoneTaskId || null,
+                scope,
+                full,
+                restoredFiles: normalizedResults.length,
+                historyRestored: Boolean(result.historyRestored)
+            });
+        }
+        sendJson(res, 200, {
+            ok: true,
+            dryRun: Boolean(result.dryRun),
+            full,
+            redoneTaskId: result.redoneTaskId || null,
+            scope: result.scope || scope,
+            historyAvailable: Boolean(result.historyAvailable),
+            historyRestored: Boolean(result.historyRestored),
+            results: normalizedResults,
+            drift: normalizedDrift,
+            checkpoints
+        });
+        return true;
+    }
     return false;
+}
+const SAFE_TASK_ID_RE = /^[a-zA-Z0-9._:-]{1,120}$/;
+function hasActiveWorkspaceRun(ctx) {
+    for (const run of ctx.activeRuns.values()) {
+        if (run.status === 'running' || run.status === 'awaiting_client')
+            return true;
+    }
+    return false;
+}
+function normalizeCheckpointPath(workspaceRoot, rawPath) {
+    const ws = physicalPath(workspaceRoot) || path.resolve(workspaceRoot);
+    const resolved = physicalPath(rawPath) || path.resolve(rawPath);
+    if (resolved === ws)
+        return '.';
+    if (isWithinPhysicalPath(resolved, ws)) {
+        return path.relative(ws, resolved).replace(/\\/g, '/');
+    }
+    return path.basename(resolved);
+}
+function normalizeUndoResults(workspaceRoot, rawResults) {
+    if (!Array.isArray(rawResults))
+        return [];
+    const out = [];
+    for (const entry of rawResults) {
+        if (!entry || typeof entry !== 'object')
+            continue;
+        const rec = entry;
+        if (typeof rec.path !== 'string' || typeof rec.action !== 'string')
+            continue;
+        out.push({
+            path: normalizeCheckpointPath(workspaceRoot, rec.path),
+            action: rec.action
+        });
+        if (out.length >= 100)
+            break;
+    }
+    return out;
+}
+function normalizeDriftEntries(workspaceRoot, rawDrift) {
+    if (!Array.isArray(rawDrift))
+        return [];
+    const out = [];
+    for (const entry of rawDrift) {
+        if (!entry || typeof entry !== 'object')
+            continue;
+        const rec = entry;
+        if (typeof rec.root !== 'string' || !Array.isArray(rec.files))
+            continue;
+        const files = rec.files
+            .filter((f) => typeof f === 'string' && f.length > 0)
+            .slice(0, 50)
+            .map((f) => normalizeCheckpointPath(workspaceRoot, path.isAbsolute(f) ? f : path.join(rec.root, f)));
+        if (files.length > 0) {
+            out.push({ root: normalizeCheckpointPath(workspaceRoot, rec.root), files });
+        }
+    }
+    return out;
+}
+function extractPromptText(message) {
+    if (!message)
+        return null;
+    if (typeof message.content === 'string') {
+        const trimmed = message.content.trim();
+        return trimmed || null;
+    }
+    if (Array.isArray(message.content)) {
+        const parts = [];
+        for (const block of message.content) {
+            if (block && typeof block === 'object' && typeof block.text === 'string') {
+                parts.push(String(block.text));
+            }
+        }
+        const joined = parts.join('\n').trim();
+        return joined || null;
+    }
+    return null;
+}
+function promptMatchesCheckpoint(cpPrompt, messagePrompt) {
+    if (!cpPrompt || !messagePrompt)
+        return false;
+    const a = cpPrompt.replace(/\s+/g, ' ').trim();
+    const b = messagePrompt.replace(/\s+/g, ' ').trim();
+    if (!a || !b)
+        return false;
+    const aPrefix = a.slice(0, 120);
+    const bPrefix = b.slice(0, 120);
+    if (aPrefix === bPrefix)
+        return true;
+    const needle = b.slice(0, 64);
+    return needle.length >= 8 && a.includes(needle);
+}
+function matchSessionCheckpointsForRewind(workspaceRoot, sessionId, keptMessages, removedMessages, explicitTaskId) {
+    if (explicitTaskId)
+        return [explicitTaskId];
+    const removedPrompts = removedMessages
+        .filter((m) => m.role === 'user')
+        .map((m) => extractPromptText(m))
+        .filter((p) => Boolean(p));
+    if (removedPrompts.length === 0)
+        return [];
+    const keptPrompts = keptMessages
+        .filter((m) => m.role === 'user')
+        .map((m) => extractPromptText(m))
+        .filter((p) => Boolean(p));
+    const state = listWorkspaceCheckpoints(workspaceRoot, 50);
+    const sessionScoped = state.undoable.filter((cp) => cp.sessionId === sessionId);
+    const candidates = sessionScoped.length > 0 ? sessionScoped : state.undoable;
+    const remainingRemoved = removedPrompts.slice();
+    const matched = [];
+    for (const cp of candidates) {
+        if (remainingRemoved.length === 0)
+            break;
+        const matchIdx = remainingRemoved.findIndex((p) => promptMatchesCheckpoint(cp.prompt, p));
+        if (matchIdx !== -1) {
+            matched.push(cp.taskId);
+            remainingRemoved.splice(matchIdx, 1);
+            continue;
+        }
+        const hitsKept = keptPrompts.some((p) => promptMatchesCheckpoint(cp.prompt, p));
+        if (hitsKept)
+            break;
+        if (sessionScoped.length === 0)
+            break;
+    }
+    return matched;
 }
 function handleDiffRequest(res, parsedUrl, ctx) {
     const { workspaceRoot } = ctx;
