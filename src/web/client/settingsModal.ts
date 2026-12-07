@@ -584,40 +584,46 @@ export async function loadSettingsOverview(): Promise<void> {
 }
 
 async function saveConfigurationSettings(): Promise<void> {
+  if (dom.settingsConfigSaveBtn?.disabled) return;
+  if (dom.settingsConfigSaveBtn) dom.settingsConfigSaveBtn.disabled = true;
   if (dom.settingsConfigStatus) dom.settingsConfigStatus.textContent = 'Saving configuration...';
-  const payload = {
-    defaultPermissionPreset: dom.settingsPermSelect?.value,
-    osSandbox: dom.settingsOsSandboxSelect?.value,
-    reasoningEffort: dom.settingsEffortSelect?.value ?? '',
-    tokenBudget: {
-      enabled: Boolean(dom.settingsBudgetEnabled?.checked),
-      hardStop: Boolean(dom.settingsBudgetHardstop?.checked),
-      maxTokensPerTask: Number(dom.settingsBudgetTask?.value || 150000),
-      maxTokensPerDay: Number(dom.settingsBudgetDay?.value || 1000000),
-      maxCostUsd: Number(dom.settingsBudgetCost?.value || 5)
-    },
-    autoCompact: {
-      enabled: Boolean(dom.settingsAutoCompactEnabled?.checked),
-      thresholdPercent: Number(dom.settingsCompactPct?.value || 78)
+  try {
+    const payload = {
+      defaultPermissionPreset: dom.settingsPermSelect?.value,
+      osSandbox: dom.settingsOsSandboxSelect?.value,
+      reasoningEffort: dom.settingsEffortSelect?.value ?? '',
+      tokenBudget: {
+        enabled: Boolean(dom.settingsBudgetEnabled?.checked),
+        hardStop: Boolean(dom.settingsBudgetHardstop?.checked),
+        maxTokensPerTask: Number(dom.settingsBudgetTask?.value || 150000),
+        maxTokensPerDay: Number(dom.settingsBudgetDay?.value || 1000000),
+        maxCostUsd: Number(dom.settingsBudgetCost?.value || 5)
+      },
+      autoCompact: {
+        enabled: Boolean(dom.settingsAutoCompactEnabled?.checked),
+        thresholdPercent: Number(dom.settingsCompactPct?.value || 78)
+      }
+    };
+    const res = await fetch(apiUrl('/api/settings/configuration'), {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload)
+    }).catch(() => null);
+    if (!res || !res.ok) {
+      const err = await res?.json().catch(() => ({ error: 'Could not save configuration.' })) as { error?: string } | null;
+      if (dom.settingsConfigStatus) dom.settingsConfigStatus.textContent = err?.error || 'Could not save configuration.';
+      return;
     }
-  };
-  const res = await fetch(apiUrl('/api/settings/configuration'), {
-    method: 'POST',
-    headers: authHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify(payload)
-  }).catch(() => null);
-  if (!res || !res.ok) {
-    const err = await res?.json().catch(() => ({ error: 'Could not save configuration.' })) as { error?: string } | null;
-    if (dom.settingsConfigStatus) dom.settingsConfigStatus.textContent = err?.error || 'Could not save configuration.';
-    return;
+    const updated = await res.json().catch(() => null) as SettingsOverviewPayload | null;
+    if (updated) {
+      overviewData = updated;
+      renderConfigurationView();
+    }
+    if (dom.settingsConfigStatus) dom.settingsConfigStatus.textContent = 'Configuration saved.';
+    void callbacks.loadHealth();
+  } finally {
+    if (dom.settingsConfigSaveBtn) dom.settingsConfigSaveBtn.disabled = false;
   }
-  const updated = await res.json().catch(() => null) as SettingsOverviewPayload | null;
-  if (updated) {
-    overviewData = updated;
-    renderConfigurationView();
-  }
-  if (dom.settingsConfigStatus) dom.settingsConfigStatus.textContent = 'Configuration saved.';
-  void callbacks.loadHealth();
 }
 
 async function savePersonalizationText(): Promise<void> {
@@ -797,76 +803,104 @@ export async function loadLicenseStatus(forceLive: boolean): Promise<void> {
 
 async function startLicenseCheckout(): Promise<void> {
   if (!dom.licensePlanSelect || !dom.licenseStatusMsg) return;
-  const plan = dom.licensePlanSelect.value || 'monthly';
-  dom.licenseStatusMsg.textContent = 'Opening secure checkout...';
-  const res = await fetch(apiUrl('/api/license/checkout'), {
-    method: 'POST',
-    headers: authHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify({ plan })
-  }).catch(() => null);
-  if (!res) { dom.licenseStatusMsg.textContent = 'Could not reach checkout service.'; return; }
-  const data = await res.json().catch(() => ({ error: 'Checkout error' })) as { url?: string; error?: string };
-  if (!res.ok || !data.url || !isSafeBillingUrl(data.url)) {
-    dom.licenseStatusMsg.textContent = data.error || 'Checkout unavailable right now. Visit causyne.com/pricing.html.';
-    return;
+  if (dom.licenseUpgradeBtn?.disabled) return;
+  if (dom.licenseUpgradeBtn) dom.licenseUpgradeBtn.disabled = true;
+  try {
+    const plan = dom.licensePlanSelect.value || 'monthly';
+    dom.licenseStatusMsg.textContent = 'Opening secure checkout...';
+    const res = await fetch(apiUrl('/api/license/checkout'), {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ plan })
+    }).catch(() => null);
+    if (!res) { dom.licenseStatusMsg.textContent = 'Could not reach checkout service.'; return; }
+    const data = await res.json().catch(() => ({ error: 'Checkout error' })) as { url?: string; error?: string };
+    if (!res.ok || !data.url || !isSafeBillingUrl(data.url)) {
+      dom.licenseStatusMsg.textContent = data.error || 'Checkout unavailable right now. Visit causyne.com/pricing.html.';
+      return;
+    }
+    window.open(data.url, '_blank', 'noopener,noreferrer');
+    dom.licenseStatusMsg.textContent = 'Checkout opened in a new tab. Click Refresh after payment completes.';
+  } finally {
+    if (dom.licenseUpgradeBtn) dom.licenseUpgradeBtn.disabled = false;
   }
-  window.open(data.url, '_blank', 'noopener,noreferrer');
-  dom.licenseStatusMsg.textContent = 'Checkout opened in a new tab. Click Refresh after payment completes.';
 }
 
 async function claimLicenseRecovery(): Promise<void> {
   if (!dom.licenseRecoveryInput || !dom.licenseStatusMsg) return;
+  if (dom.licenseRecoverBtn?.disabled) return;
   const code = (dom.licenseRecoveryInput.value || '').trim();
   if (!code) { dom.licenseStatusMsg.textContent = 'Enter your CSYN-XXXX-XXXX-XXXX-XXXX recovery code first.'; return; }
-  dom.licenseStatusMsg.textContent = 'Linking license...';
-  const res = await fetch(apiUrl('/api/license/recover'), {
-    method: 'POST',
-    headers: authHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify({ recoveryCode: code })
-  }).catch(() => null);
-  if (!res) { dom.licenseStatusMsg.textContent = 'Could not reach licensing service.'; return; }
-  const data = await res.json().catch(() => ({ error: 'Recovery failed' })) as { error?: string };
-  if (!res.ok) { dom.licenseStatusMsg.textContent = data.error || 'Could not link recovery code.'; return; }
-  dom.licenseRecoveryInput.value = '';
-  dom.licenseStatusMsg.textContent = 'Causyne Pro linked to this device!';
-  void loadLicenseStatus(true);
+  if (dom.licenseRecoverBtn) dom.licenseRecoverBtn.disabled = true;
+  try {
+    dom.licenseStatusMsg.textContent = 'Linking license...';
+    const res = await fetch(apiUrl('/api/license/recover'), {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ recoveryCode: code })
+    }).catch(() => null);
+    if (!res) { dom.licenseStatusMsg.textContent = 'Could not reach licensing service.'; return; }
+    const data = await res.json().catch(() => ({ error: 'Recovery failed' })) as { error?: string };
+    if (!res.ok) { dom.licenseStatusMsg.textContent = data.error || 'Could not link recovery code.'; return; }
+    dom.licenseRecoveryInput.value = '';
+    dom.licenseStatusMsg.textContent = 'Causyne Pro linked to this device!';
+    void loadLicenseStatus(true);
+  } finally {
+    if (dom.licenseRecoverBtn) dom.licenseRecoverBtn.disabled = false;
+  }
 }
 
 async function openBillingPortal(): Promise<void> {
   if (!dom.licenseStatusMsg) return;
-  dom.licenseStatusMsg.textContent = 'Opening billing portal...';
-  const res = await fetch(apiUrl('/api/license/portal'), {
-    method: 'POST',
-    headers: authHeaders({ 'Content-Type': 'application/json' }),
-    body: '{}'
-  }).catch(() => null);
-  if (!res) { dom.licenseStatusMsg.textContent = 'Could not open billing portal.'; return; }
-  const data = await res.json().catch(() => ({ error: 'Portal unavailable' })) as { url?: string; error?: string };
-  if (!res.ok || !data.url || !isSafeBillingUrl(data.url)) {
-    dom.licenseStatusMsg.textContent = data.error || 'Billing portal unavailable.';
-    return;
+  if (dom.licensePortalBtn?.disabled) return;
+  if (dom.licensePortalBtn) dom.licensePortalBtn.disabled = true;
+  try {
+    dom.licenseStatusMsg.textContent = 'Opening billing portal...';
+    const res = await fetch(apiUrl('/api/license/portal'), {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: '{}'
+    }).catch(() => null);
+    if (!res) { dom.licenseStatusMsg.textContent = 'Could not open billing portal.'; return; }
+    const data = await res.json().catch(() => ({ error: 'Portal unavailable' })) as { url?: string; error?: string };
+    if (!res.ok || !data.url || !isSafeBillingUrl(data.url)) {
+      dom.licenseStatusMsg.textContent = data.error || 'Billing portal unavailable.';
+      return;
+    }
+    window.open(data.url, '_blank', 'noopener,noreferrer');
+    dom.licenseStatusMsg.textContent = 'Billing portal opened in a new tab.';
+  } finally {
+    if (dom.licensePortalBtn) dom.licensePortalBtn.disabled = false;
   }
-  window.open(data.url, '_blank', 'noopener,noreferrer');
-  dom.licenseStatusMsg.textContent = 'Billing portal opened in a new tab.';
 }
 
 async function saveVaultApiKey(): Promise<void> {
+  if (dom.vaultSaveBtn.disabled) return;
   const provider = dom.vaultProviderSelect.value;
   const apiKey = (dom.vaultKeyInput.value || '').trim();
   if (!apiKey) { dom.vaultStatusEl.textContent = 'Enter an API key first.'; return; }
+  dom.vaultSaveBtn.disabled = true;
   dom.vaultStatusEl.textContent = 'Saving...';
-  const res = await fetch(apiUrl('/api/config/key'), {
-    method: 'POST',
-    headers: authHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify({ provider, apiKey, activate: true })
-  }).catch(() => null);
-  dom.vaultKeyInput.value = '';
-  if (!res || !res.ok) { dom.vaultStatusEl.textContent = 'Could not save key.'; return; }
-  const data = await res.json().catch(() => null) as { provider?: string } | null;
-  dom.vaultStatusEl.textContent = `Saved for ${data?.provider || provider}.`;
-  void callbacks.loadHealth();
-  void callbacks.loadModels();
-  void loadSettingsOverview();
+  try {
+    const res = await fetch(apiUrl('/api/config/key'), {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ provider, apiKey, activate: true })
+    }).catch(() => null);
+    if (!res || !res.ok) {
+      const err = res ? (await res.json().catch(() => null) as { error?: string } | null) : null;
+      dom.vaultStatusEl.textContent = err?.error || 'Could not save key.';
+      return;
+    }
+    dom.vaultKeyInput.value = '';
+    const data = await res.json().catch(() => null) as { provider?: string } | null;
+    dom.vaultStatusEl.textContent = `Saved for ${data?.provider || provider}.`;
+    void callbacks.loadHealth();
+    void callbacks.loadModels();
+    void loadSettingsOverview();
+  } finally {
+    dom.vaultSaveBtn.disabled = false;
+  }
 }
 
 export function openSettingsModal(initialSection?: SettingsSectionId): void {
