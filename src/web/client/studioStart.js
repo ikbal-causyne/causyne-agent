@@ -9,6 +9,8 @@ export function configureStudioStartCallbacks(cbs) {
     callbacks = cbs;
 }
 export function hydrateStartShellOptions(shells) {
+    if (!Array.isArray(shells) || shells.length === 0)
+        return;
     const targets = [dom.startShellSelect, dom.termShellSelect];
     for (const sel of targets) {
         if (!sel)
@@ -47,7 +49,7 @@ export function bindStudioStartEvents() {
     applyPlatformShortcutLabels();
     dom.startFilesBtn?.addEventListener('click', () => {
         openStudio('files');
-        dom.fileFilterEl.focus();
+        dom.fileFilterEl?.focus();
     });
     dom.startTerminalBtn?.addEventListener('click', () => {
         const selectedShell = dom.startShellSelect?.value || undefined;
@@ -59,7 +61,7 @@ export function bindStudioStartEvents() {
     });
     dom.startBrowserBtn?.addEventListener('click', () => {
         openStudio('browser');
-        dom.browserUrlInput.focus();
+        dom.browserUrlInput?.focus();
     });
     dom.startMoreBtn?.addEventListener('click', () => {
         const shelf = dom.startMoreShelf;
@@ -72,12 +74,12 @@ export function bindStudioStartEvents() {
     });
     dom.startEditorBtn?.addEventListener('click', () => {
         openStudio('canvas');
-        dom.filePathInput.focus();
+        dom.filePathInput?.focus();
     });
     dom.startDiffBtn?.addEventListener('click', () => openStudio('diff'));
     dom.startCliBtn?.addEventListener('click', () => {
         openStudio('cli');
-        dom.cliCmdInput.focus();
+        dom.cliCmdInput?.focus();
     });
     dom.startGameBtn?.addEventListener('click', () => callbacks.launchGameStudio());
     dom.startSettingsBtn?.addEventListener('click', () => callbacks.openSettings());

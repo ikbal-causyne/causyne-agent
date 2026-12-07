@@ -19,6 +19,7 @@ export function configureStudioStartCallbacks(cbs: StudioStartCallbacks): void {
 }
 
 export function hydrateStartShellOptions(shells: AvailableShellPayload[]): void {
+  if (!Array.isArray(shells) || shells.length === 0) return;
   const targets = [dom.startShellSelect, dom.termShellSelect];
   for (const sel of targets) {
     if (!sel) continue;
@@ -56,7 +57,7 @@ export function bindStudioStartEvents(): void {
 
   dom.startFilesBtn?.addEventListener('click', () => {
     openStudio('files');
-    dom.fileFilterEl.focus();
+    dom.fileFilterEl?.focus();
   });
 
   dom.startTerminalBtn?.addEventListener('click', () => {
@@ -71,7 +72,7 @@ export function bindStudioStartEvents(): void {
 
   dom.startBrowserBtn?.addEventListener('click', () => {
     openStudio('browser');
-    dom.browserUrlInput.focus();
+    dom.browserUrlInput?.focus();
   });
 
   dom.startMoreBtn?.addEventListener('click', () => {
@@ -85,12 +86,12 @@ export function bindStudioStartEvents(): void {
 
   dom.startEditorBtn?.addEventListener('click', () => {
     openStudio('canvas');
-    dom.filePathInput.focus();
+    dom.filePathInput?.focus();
   });
   dom.startDiffBtn?.addEventListener('click', () => openStudio('diff'));
   dom.startCliBtn?.addEventListener('click', () => {
     openStudio('cli');
-    dom.cliCmdInput.focus();
+    dom.cliCmdInput?.focus();
   });
   dom.startGameBtn?.addEventListener('click', () => callbacks.launchGameStudio());
   dom.startSettingsBtn?.addEventListener('click', () => callbacks.openSettings());
