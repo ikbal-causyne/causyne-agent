@@ -220,6 +220,7 @@ export interface PlanItemPayload {
 export interface StreamEventPayload {
   type?: string;
   sessionId?: string;
+  streamId?: string | number;
   title?: string;
   delta?: string;
   content?: string;
@@ -326,7 +327,7 @@ export interface AssistantTurnHandle {
   setActivity(active: boolean, label: string): void;
   setMessageMeta(meta: TurnMessageMeta): void;
   appendText(delta: string): void;
-  setText(full: string, streaming: boolean): void;
+  setText(full: string, streaming: boolean, streamId?: string | number | null): void;
   updateReasoning(ev: StreamEventPayload): void;
   renderRestoredBlocks(blocks: RestoredBlock[]): void;
   updatePlan(ev: StreamEventPayload): void;
