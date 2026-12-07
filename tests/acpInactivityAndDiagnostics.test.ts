@@ -159,18 +159,13 @@ test('Antigravity effort-adaptive inactivity windows, active native tool watchdo
   const agyScript = path.join(dir, 'agy');
   fs.writeFileSync(
     agyScript,
-    `#!${process.execPath}
-let buf = '';
-process.stdin.on('data', (c) => { buf += c; });
-process.stdin.on('end', () => {
-  const emit = (ev) => process.stdout.write(JSON.stringify(ev) + '\\n');
-  emit({ event: 'init', conversation_id: 'conv-tool-wait' });
-  emit({ event: 'step_update', step_update: { step_type: 'tool', state: 'ACTIVE', step_index: 1, tool_name: 'search_web', tool_info: { name: 'search_web', parameters: { query: 'pubg phone' } } } });
-  setTimeout(() => {
-    emit({ event: 'step_update', step_update: { step_type: 'tool', state: 'DONE', step_index: 1, tool_name: 'search_web', tool_info: { name: 'search_web' } } });
-    emit({ event: 'result', result: { status: 'SUCCESS', conversation_id: 'conv-tool-wait', response: 'Found verified listings.', usage: { input_tokens: 20, output_tokens: 10 } } });
-  }, 750);
-});
+    `#!/bin/sh
+IFS= read -r _line || true
+printf '%s\\n' '{"event":"init","conversation_id":"conv-tool-wait"}'
+printf '%s\\n' '{"event":"step_update","step_update":{"step_type":"tool","state":"ACTIVE","step_index":1,"tool_name":"search_web","tool_info":{"name":"search_web","parameters":{"query":"pubg phone"}}}}'
+sleep 2
+printf '%s\\n' '{"event":"step_update","step_update":{"step_type":"tool","state":"DONE","step_index":1,"tool_name":"search_web","tool_info":{"name":"search_web"}}}'
+printf '%s\\n' '{"event":"result","result":{"status":"SUCCESS","conversation_id":"conv-tool-wait","response":"Found verified listings.","usage":{"input_tokens":20,"output_tokens":10}}}'
 `,
     { mode: 0o755 }
   );
@@ -180,9 +175,9 @@ process.stdin.on('end', () => {
     assert.equal(conv.includes('strictly in English'), false);
     assert.match(conv, /Dynamically match the exact language/);
 
-    // Nominal inactivityTimeoutMs is 450ms, while ACTIVE native tool takes 750ms -> must NOT stall!
+    // Nominal inactivityTimeoutMs is 1200ms, while ACTIVE native tool takes 2000ms -> must NOT stall!
     const res = await provider.chat([{ role: 'user', content: 'find phone' }], {
-      inactivityTimeoutMs: 450
+      inactivityTimeoutMs: 1200
     } as any);
     assert.equal(res.content, 'Found verified listings.');
   } finally {

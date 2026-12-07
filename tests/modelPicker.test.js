@@ -88,8 +88,8 @@ test('buildModelPickerItems: categorizes ACP agents and BYOK models cleanly', ()
   assert.equal(ollama.description, 'local');
 });
 
-test('runInteractiveModelPicker: auto-selects ACP model (e.g. Gemini 3.8 Flash High) without prompting for API key', async () => {
-  let storedConfig = { provider: 'antigravity', model: 'Gemini 3.8 Flash (Low)', apiKey: '' };
+test('runInteractiveModelPicker: auto-selects ACP model (e.g. Gemini 4 Neon High) without prompting for API key', async () => {
+  let storedConfig = { provider: 'antigravity', model: 'Gemini 4 Neon (Low)', apiKey: '' };
   const mockStore = {
     loadConfig: () => ({ ...storedConfig }),
     saveConfig: (c) => { storedConfig = { ...c }; }
@@ -100,18 +100,18 @@ test('runInteractiveModelPicker: auto-selects ACP model (e.g. Gemini 3.8 Flash H
     openLayer: (layer) => {
       openedLayer = layer;
       if (layer instanceof SelectLayer) {
-        // Find Gemini 3.8 Flash (High) from Antigravity and simulate pick
-        const item = layer.list.all.find(i => i.label === 'Gemini 3.8 Flash (High)' && i.value.providerId === 'antigravity');
-        assert.ok(item, 'Gemini 3.8 Flash (High) item must exist in picker');
+        // Find Gemini 4 Neon (High) from Antigravity and simulate pick
+        const item = layer.list.all.find(i => i.label === 'Gemini 4 Neon (High)' && i.value.providerId === 'antigravity');
+        assert.ok(item, 'Gemini 4 Neon (High) item must exist in picker');
         setTimeout(() => layer.onPick(item), 1);
       }
     }
   };
 
   const result = await runInteractiveModelPicker(mockPrompt, mockStore);
-  assert.ok(result.includes('Now using Google Antigravity (AGY) / Gemini 3.8 Flash (High)'));
+  assert.ok(result.includes('Now using Google Antigravity (AGY) / Gemini 4 Neon (High)'));
   assert.equal(storedConfig.provider, 'antigravity');
-  assert.equal(storedConfig.model, 'Gemini 3.8 Flash (High)');
+  assert.equal(storedConfig.model, 'Gemini 4 Neon (High)');
 });
 
 test('runInteractiveModelPicker: auto-selects configured BYOK model immediately without prompting for key', async () => {

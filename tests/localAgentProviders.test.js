@@ -40,7 +40,7 @@ describe('peer agents as first-class providers', () => {
   test('the catalogue exposes what each peer actually publishes', () => {
     assert.ok(getCuratedModels('acp/opencode').includes('opencode/beam-free'));
     assert.deepEqual(getCuratedModels('acp/claude'), ['sonnet', 'opus', 'haiku']);
-    assert.ok(getCuratedModels('antigravity').includes('Gemini 4 Argon (High)'));
+    assert.ok(getCuratedModels('antigravity').includes('Gemini 4 Neon (High)'));
     assert.ok(getCuratedModels('acp').includes('opencode'));
   });
 

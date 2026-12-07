@@ -33,15 +33,15 @@ describe('AntigravityProvider and isAntigravityProvider', () => {
     assert.ok(typeof bin === 'string' && bin.length > 0);
   });
 
-  test('AntigravityProvider initializes with default Gemini 3.8 Flash (Low)', () => {
+  test('AntigravityProvider initializes with default Gemini 4 Neon (Low)', () => {
     const provider = new AntigravityProvider();
-    assert.strictEqual(provider.model, 'Gemini 3.8 Flash (Low)');
+    assert.strictEqual(provider.model, 'Gemini 4 Neon (Low)');
     assert.ok(provider.command.includes('agy') || provider.command.includes('antigravity'));
   });
 
   test('ANTIGRAVITY_MODELS contains frontier models', () => {
-    assert.ok(ANTIGRAVITY_MODELS.includes('Gemini 3.8 Flash (Low)'));
-    assert.ok(ANTIGRAVITY_MODELS.includes('Gemini 4 Argon (Medium)'));
+    assert.ok(ANTIGRAVITY_MODELS.includes('Gemini 4 Neon (Low)'));
+    assert.ok(ANTIGRAVITY_MODELS.includes('Gemini 4 Carbon (Medium)'));
     assert.ok(ANTIGRAVITY_MODELS.includes('Claude Sonnet 5.5 (Medium)'));
   });
 

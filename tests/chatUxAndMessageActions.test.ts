@@ -20,6 +20,7 @@ import { getSessionFeedback } from '../src/web/server/messageFeedback.js';
 import { extractSessionDisplayMessages } from '../src/web/server/sessionTranscript.js';
 import { startSkybridgeServer } from '../src/web/skybridgeServer.js';
 import { parseMarkdownBlocks, toSafeExternalHref } from '../src/web/client/markdownParse.js';
+import { extractLoopbackUrls, parseWorkspaceFileHref } from '../src/web/client/validators.js';
 
 function rawHttpRequest(options: {
   port: number;
@@ -323,8 +324,20 @@ describe('Chat UX Redesign, Incremental Markdown & Session Fork/Feedback APIs', 
     assert.ok(!turnViewTs.includes('innerHTML'));
     assert.ok(!agentCss.includes('.streaming-cursor'));
 
-    // Smooth word reveal & calm non-wobbling CSS
+    // Smooth word reveal, in-place tail reconciliation, and zero-jitter streaming pipeline
     assert.match(threadCss, /stream-word-in/);
+    assert.match(threadCss, /overflow-anchor:\s*none/);
+    assert.match(threadCss, /contain:\s*layout style/);
+    assert.match(markdownTs, /function patchElementChildrenInPlace/);
+    assert.match(markdownTs, /md-link-pending/);
+    assert.match(turnViewTs, /function sealActiveProseSegment/);
+    assert.match(turnViewTs, /function ensureActiveProseSegment/);
+    const smootherTs = fs.readFileSync(path.join(process.cwd(), 'src/web/client/streamSmoother.ts'), 'utf8');
+    const stateTs = fs.readFileSync(path.join(process.cwd(), 'src/web/client/state.ts'), 'utf8');
+    const chatStreamTs = fs.readFileSync(path.join(process.cwd(), 'src/web/client/chatStream.ts'), 'utf8');
+    assert.match(smootherTs, /Math\.min\(0\.05/);
+    assert.match(stateTs, /function scheduleThreadViewportSync/);
+    assert.match(chatStreamTs, /assistant\.setText\(ev\.content, Boolean\(ev\.streaming\), ev\.streamId \?\? null\)/);
     assert.match(agentCss, /\.msg-action-icon-btn/);
     assert.ok(!shellCss.includes('.turn-live-mark'));
     assert.ok(!shellCss.includes('scale(1.03)'));
@@ -764,5 +777,43 @@ describe('Chat UX Redesign, Incremental Markdown & Session Fork/Feedback APIs', 
       await handle.close();
       fs.rmSync(tmpWs, { recursive: true, force: true });
     }
+  });
+
+  test('validators strip trailing markdown punctuation from loopback URLs and normalize file://localhost paths', () => {
+    const urls = extractLoopbackUrls(
+      'Server ready at **http://localhost:3000/app** and `http://127.0.0.1:8080/health` or _http://[::1]:5173_.'
+    );
+    assert.deepEqual(urls, [
+      'http://localhost:3000/app',
+      'http://127.0.0.1:8080/health',
+      'http://[::1]:5173/'
+    ]);
+
+    const parsed = parseWorkspaceFileHref('file://localhost/tmp/demo-ws/src/index.ts#L12-L20', '/tmp/demo-ws');
+    assert.ok(parsed);
+    assert.equal(parsed.relPath, 'src/index.ts');
+    assert.equal(parsed.lineBadge, ':12-20');
+  });
+
+  test('Web Studio client guards network errors, button double-submit, terminal chrome, and context-menu focus', () => {
+    const clientDir = path.resolve(process.cwd(), 'src/web/client');
+    const modelSrc = fs.readFileSync(path.join(clientDir, 'modelPicker.ts'), 'utf8');
+    const permSrc = fs.readFileSync(path.join(clientDir, 'permissionPresetsUi.ts'), 'utf8');
+    const gameSrc = fs.readFileSync(path.join(clientDir, 'gameLauncherUi.ts'), 'utf8');
+    const termSrc = fs.readFileSync(path.join(clientDir, 'terminalPanel.ts'), 'utf8');
+    const browserSrc = fs.readFileSync(path.join(clientDir, 'browserPanel.ts'), 'utf8');
+    const settingsSrc = fs.readFileSync(path.join(clientDir, 'settingsModal.ts'), 'utf8');
+    const docSrc = fs.readFileSync(path.join(clientDir, 'documentPreview.ts'), 'utf8');
+    const shellSrc = fs.readFileSync(path.join(clientDir, 'studioShell.ts'), 'utf8');
+
+    assert.match(modelSrc, /dom\.wsNameEl\.title\s*=/);
+    assert.match(modelSrc, /announceAlert\(err\?\.error \|\| 'Could not switch model/);
+    assert.match(permSrc, /state\.defaultPermissionPreset = prevDefault/);
+    assert.match(gameSrc, /if \(!state\.activeController\)/);
+    assert.match(termSrc, /dom\.termSigintBtn\.disabled = !isRunning/);
+    assert.match(browserSrc, /\^\(\?:localhost\|127\\\.0\\\.0\\\.1\|\\\[::1\\\]\)\(\?:\$\|\[:\/\?#\]\)/);
+    assert.match(settingsSrc, /dom\.vaultSaveBtn\.disabled = true/);
+    assert.match(docSrc, /if \(dom\.saveFileBtn\?\.disabled\) return;/);
+    assert.match(shellSrc, /handleStudioContextMenuKeydown/);
   });
 });

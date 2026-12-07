@@ -159,8 +159,8 @@ describe('Wave 2 — Zero-API-Key & Free-Tier Reliability', () => {
     assert.equal(res.ready, false);
     assert.ok(elapsed < 4000, `handshake hung ${elapsed}ms instead of timing out at ~1s`);
     assert.match(res.error || '', /timed out/i);
-    assert.equal(isAuthRequiredHandshakeFailure({ ready: false, error: 'Session creation failed: Unknown provider opencode-free' }), true);
-    assert.equal(isAuthRequiredHandshakeFailure({ ready: false, authMethods: ['oauth'], error: 'Session creation failed: Internal error' }), true);
+    assert.equal(isAuthRequiredHandshakeFailure({ ready: false, error: 'Session creation failed: Unknown provider opencode-free' }), false);
+    assert.equal(isAuthRequiredHandshakeFailure({ ready: false, authMethods: ['oauth'], error: 'Authentication required (-32000)' }), true);
   });
 
   test('AcpClient handles stdin EPIPE cleanly, places notices under _meta, and closes child on init failure', async () => {

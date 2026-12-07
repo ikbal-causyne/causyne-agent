@@ -12,11 +12,11 @@ import { AcpProvider } from '../src/providers/acp.js';
 import { AgentLoop } from '../src/agentLoop.js';
 
 test('variant choices follow the active provider catalogue', () => {
-  const variants = availableModelVariants({ provider: 'antigravity', model: 'Gemini 3.8 Flash (High)' });
+  const variants = availableModelVariants({ provider: 'antigravity', model: 'Gemini 4 Carbon (High)' });
   assert.deepEqual(variants, [
-    'Gemini 3.8 Flash (Low)',
-    'Gemini 3.8 Flash (Medium)',
-    'Gemini 3.8 Flash (High)'
+    'Gemini 4 Carbon (Low)',
+    'Gemini 4 Carbon (Medium)',
+    'Gemini 4 Carbon (High)'
   ]);
   assert.deepEqual(availableModelVariants({ provider: 'acp/cursor', model: 'cursor' }), []);
   assert.deepEqual(availableModelVariants(null as unknown as Record<string, unknown>), []);
