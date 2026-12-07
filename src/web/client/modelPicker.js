@@ -1,4 +1,4 @@
-import { announceStatus, dom } from './dom.js';
+import { announceAlert, announceStatus, dom } from './dom.js';
 import { apiUrl, authHeaders, state } from './state.js';
 import { closeAllPopovers, positionPopover } from './studioShell.js';
 import { setStartWorkspaceLabel } from './studioStart.js';
@@ -31,6 +31,7 @@ export async function loadHealth() {
     state.workspaceRoot = data.workspaceRoot || '';
     state.previewBaseUrl = data.previewBaseUrl || '';
     dom.wsNameEl.textContent = data.workspaceName || 'Workspace';
+    dom.wsNameEl.title = data.workspaceRoot || data.workspaceName || 'Workspace';
     dom.wsMetaEl.textContent = `v${data.version || ''}`;
     setStartWorkspaceLabel(data.workspaceName || 'Workspace');
     reloadSearchPrefsForWorkspace();
@@ -52,9 +53,12 @@ async function selectModel(provider, model) {
         method: 'POST',
         headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ provider, model })
-    });
-    if (!res.ok)
+    }).catch(() => null);
+    if (!res || !res.ok) {
+        const err = res ? await res.json().catch(() => null) : null;
+        announceAlert(err?.error || 'Could not switch model. Local server unreachable.');
         return;
+    }
     const data = await res.json().catch(() => null) ?? {};
     state.activeProvider = data.provider || provider;
     state.activeModel = data.model || model;
@@ -68,9 +72,12 @@ async function disconnectOpenRouterAccount() {
         method: 'POST',
         headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ action: 'disconnect', provider: 'openrouter' })
-    });
-    if (!res.ok)
+    }).catch(() => null);
+    if (!res || !res.ok) {
+        const err = res ? await res.json().catch(() => null) : null;
+        announceAlert(err?.error || 'Could not disconnect OpenRouter account.');
         return;
+    }
     const data = await res.json().catch(() => null) ?? {};
     state.activeProvider = data.provider || state.activeProvider;
     state.activeModel = data.model || state.activeModel;
