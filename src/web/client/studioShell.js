@@ -31,19 +31,63 @@ let tabHandlers = {
 export function configureStudioTabHandlers(handlers) {
     tabHandlers = handlers;
 }
+let contextMenuReturnFocus = null;
+let contextMenuKeyBound = false;
 export function closeStudioContextMenu() {
     const menu = dom.studioContextMenu;
     if (!menu)
         return;
+    const hadFocusInside = Boolean(document.activeElement && menu.contains(document.activeElement));
+    const restoreEl = contextMenuReturnFocus;
+    contextMenuReturnFocus = null;
     menu.hidden = true;
     menu.classList.remove('open');
     menu.textContent = '';
+    if (hadFocusInside && restoreEl && restoreEl.isConnected) {
+        restoreEl.focus();
+    }
+}
+function handleStudioContextMenuKeydown(e) {
+    const menu = dom.studioContextMenu;
+    if (!menu || menu.hidden)
+        return;
+    const items = Array.from(menu.querySelectorAll('[role="menuitem"]:not(:disabled)'));
+    if (items.length === 0)
+        return;
+    const curIdx = items.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        items[(curIdx + 1) % items.length]?.focus();
+    }
+    else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        items[(curIdx <= 0 ? items.length - 1 : curIdx - 1)]?.focus();
+    }
+    else if (e.key === 'Home') {
+        e.preventDefault();
+        items[0]?.focus();
+    }
+    else if (e.key === 'End') {
+        e.preventDefault();
+        items[items.length - 1]?.focus();
+    }
+    else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeStudioContextMenu();
+    }
 }
 export function openStudioContextMenu(x, y, items) {
     const menu = dom.studioContextMenu;
     if (!menu || items.length === 0)
         return;
+    const prevActive = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     closeAllPopovers();
+    contextMenuReturnFocus = prevActive;
+    if (!contextMenuKeyBound) {
+        menu.addEventListener('keydown', handleStudioContextMenuKeydown);
+        contextMenuKeyBound = true;
+    }
     menu.textContent = '';
     for (const item of items) {
         if (item.separatorBefore && menu.childElementCount > 0) {
@@ -82,6 +126,7 @@ export function openStudioContextMenu(x, y, items) {
     const top = Math.max(8, Math.min(window.innerHeight - mh - 8, y));
     menu.style.left = `${left}px`;
     menu.style.top = `${top}px`;
+    menu.querySelector('[role="menuitem"]:not(:disabled)')?.focus();
 }
 export function closeAllPopovers() {
     dom.modelPopover.classList.remove('open');
