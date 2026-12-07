@@ -273,7 +273,9 @@ let threadSpacerEl: HTMLDivElement | null = null;
 let spacerHeightPx = 0;
 let pinnedScrollTop = 0;
 let lastProgrammaticTop: number | null = null;
+let lastProgrammaticAt = 0;
 let smoothTargetTop: number | null = null;
+let pendingScrollRaf = 0;
 let threadResizeObserver: ResizeObserver | null = null;
 
 function ensureThreadSpacerEl(): HTMLDivElement | null {
@@ -320,7 +322,12 @@ function realContentMetrics(): { realContentHeight: number; realFloor: number; c
 export function resetThreadViewport(): void {
   pinnedScrollTop = 0;
   lastProgrammaticTop = null;
+  lastProgrammaticAt = 0;
   smoothTargetTop = null;
+  if (pendingScrollRaf) {
+    window.cancelAnimationFrame(pendingScrollRaf);
+    pendingScrollRaf = 0;
+  }
   setThreadSpacerHeight(0);
   state.stickToBottom = true;
   if (dom.threadWrapEl) {
@@ -416,7 +423,7 @@ export function bindThreadViewportObserver(): void {
       state.lastScrollTop = curTop;
       return;
     }
-    if (lastProgrammaticTop !== null && Math.abs(curTop - lastProgrammaticTop) <= 2) {
+    if (lastProgrammaticTop !== null && (Math.abs(curTop - lastProgrammaticTop) <= 4 || (performance.now() - lastProgrammaticAt) < 80)) {
       lastProgrammaticTop = null;
       state.lastScrollTop = curTop;
       return;
@@ -447,20 +454,35 @@ export function bindThreadViewportObserver(): void {
 
   if (typeof ResizeObserver !== 'undefined' && !threadResizeObserver) {
     threadResizeObserver = new ResizeObserver(() => {
-      reclaimThreadSpacer();
-      if (autoScrollEnabled && state.stickToBottom && smoothTargetTop === null) {
-        const { realFloor } = realContentMetrics();
-        const target = Math.max(pinnedScrollTop, realFloor);
-        if (Math.abs(scroller.scrollTop - target) > 1) {
-          lastProgrammaticTop = target;
-          scroller.scrollTop = target;
-          state.lastScrollTop = scroller.scrollTop;
-        }
-      }
+      scheduleThreadViewportSync();
     });
     threadResizeObserver.observe(dom.threadEl);
     threadResizeObserver.observe(scroller);
   }
+}
+
+function applyThreadViewportSync(): void {
+  const scroller = dom.threadWrapEl;
+  if (!scroller) return;
+  reclaimThreadSpacer();
+  if (autoScrollEnabled && state.stickToBottom && smoothTargetTop === null) {
+    const { realFloor } = realContentMetrics();
+    const target = Math.max(pinnedScrollTop, realFloor);
+    if (Math.abs(scroller.scrollTop - target) > 1) {
+      lastProgrammaticTop = target;
+      lastProgrammaticAt = performance.now();
+      scroller.scrollTop = target;
+      state.lastScrollTop = scroller.scrollTop;
+    }
+  }
+}
+
+function scheduleThreadViewportSync(): void {
+  if (pendingScrollRaf) return;
+  pendingScrollRaf = window.requestAnimationFrame(() => {
+    pendingScrollRaf = 0;
+    applyThreadViewportSync();
+  });
 }
 
 export function scrollToBottom(force: boolean, smooth = false, releasePin = false): void {
@@ -471,6 +493,18 @@ export function scrollToBottom(force: boolean, smooth = false, releasePin = fals
   }
   if (force) {
     state.stickToBottom = true;
+  }
+  if (!force && !smooth && !releasePin) {
+    if (autoScrollEnabled && state.stickToBottom) {
+      scheduleThreadViewportSync();
+    } else if (spacerHeightPx > 0 || pinnedScrollTop > 0) {
+      scheduleThreadViewportSync();
+    }
+    return;
+  }
+  if (pendingScrollRaf) {
+    window.cancelAnimationFrame(pendingScrollRaf);
+    pendingScrollRaf = 0;
   }
   reclaimThreadSpacer();
   if (!force && !(autoScrollEnabled && state.stickToBottom)) return;
@@ -485,10 +519,12 @@ export function scrollToBottom(force: boolean, smooth = false, releasePin = fals
   if (smooth && !reducedMotion && typeof scroller.scrollTo === 'function' && Math.abs(scroller.scrollTop - target) > 24) {
     smoothTargetTop = target;
     lastProgrammaticTop = target;
+    lastProgrammaticAt = performance.now();
     scroller.scrollTo({ top: target, behavior: 'smooth' });
   } else {
     smoothTargetTop = null;
     lastProgrammaticTop = target;
+    lastProgrammaticAt = performance.now();
     if (Math.abs(scroller.scrollTop - target) > 0.5) {
       scroller.scrollTop = target;
     }
