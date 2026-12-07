@@ -31,7 +31,7 @@ export function extractLoopbackUrls(text) {
     const found = [];
     const matches = String(text || '').match(/https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d{2,5}(?:\/[^\s)\[\]'"`<>]*)?/gi) || [];
     for (const m of matches) {
-        const cleaned = m.replace(/[.,;:!?\])]+$/g, '');
+        const cleaned = m.replace(/[.,;:!?\])*_~`]+$/g, '');
         const valid = parseLoopbackUrl(cleaned);
         if (valid && !found.includes(valid))
             found.push(valid);
@@ -56,6 +56,9 @@ export function parseWorkspaceFileHref(rawHref, workspaceRoot) {
     if (!isFileScheme && !isWinDrivePath && /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed))
         return null;
     let body = isFileScheme ? trimmed.slice(7) : trimmed;
+    if (isFileScheme && body.toLowerCase().startsWith('localhost/')) {
+        body = body.slice('localhost'.length);
+    }
     let lineBadge = '';
     const hashIdx = body.indexOf('#');
     if (hashIdx >= 0) {
