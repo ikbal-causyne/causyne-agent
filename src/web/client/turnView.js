@@ -642,13 +642,11 @@ export function createAssistantTurn(promptForRetry, opts) {
     const eventsSlot = document.createElement('div');
     eventsSlot.style.display = 'flex';
     eventsSlot.style.flexDirection = 'column';
-    eventsSlot.style.gap = '8px';
+    eventsSlot.style.gap = '10px';
     const artifactsSlot = document.createElement('div');
     artifactsSlot.style.display = 'flex';
     artifactsSlot.style.flexDirection = 'column';
     artifactsSlot.style.gap = '8px';
-    const prose = document.createElement('div');
-    prose.className = 'assistant-prose';
     const surfacesSlot = document.createElement('div');
     surfacesSlot.style.display = 'flex';
     surfacesSlot.style.flexDirection = 'column';
@@ -694,7 +692,6 @@ export function createAssistantTurn(promptForRetry, opts) {
     actionsRow.style.display = 'none';
     col.appendChild(eventsSlot);
     col.appendChild(artifactsSlot);
-    col.appendChild(prose);
     col.appendChild(surfacesSlot);
     col.appendChild(urlPreviewSlot);
     col.appendChild(errorSlot);
@@ -728,7 +725,11 @@ export function createAssistantTurn(promptForRetry, opts) {
         }, 1000);
     }
     let rawText = '';
-    let needsParagraphBreak = false;
+    const committedSegments = [];
+    let activeProseEl = null;
+    let activeProseSmoother = null;
+    let activeSegmentText = '';
+    let activeStreamId = null;
     let reasoningText = '';
     let finishedRendering = false;
     let interruptedShown = false;
@@ -744,6 +745,7 @@ export function createAssistantTurn(promptForRetry, opts) {
     let reasonStartedAt = 0;
     let reasonCollapsedOnProse = false;
     let planCard = null;
+    const allTimelineCards = [];
     let timelineCard = null;
     let timelineStepsEl = null;
     let timelineStartedAt = 0;
@@ -904,16 +906,67 @@ export function createAssistantTurn(promptForRetry, opts) {
         hasPriorOutputAboveLive = true;
         liveRow.classList.add('has-divider');
     }
-    function renderText(textToRender, isStreaming) {
-        if (textToRender)
-            markOutputArrived();
-        renderMarkdownInto(prose, textToRender, isStreaming);
-        updateThreadSpacer();
-        scrollToBottom(false);
+    function syncCombinedRawText() {
+        const parts = committedSegments.slice();
+        if (activeSegmentText.trim())
+            parts.push(activeSegmentText.trim());
+        rawText = parts.join('\n\n');
     }
-    const proseSmoother = createStreamSmoother((visibleText, isStreaming) => {
-        renderText(visibleText, isStreaming);
-    });
+    function sealActiveTimelineGroup() {
+        if (!timelineCard || runningSteps > 0)
+            return;
+        refreshTimelineHeader(true);
+        timelineCard = null;
+        timelineStepsEl = null;
+        stepCount = 0;
+        stepKinds.length = 0;
+    }
+    function sealActiveProseSegment() {
+        if (!activeProseEl)
+            return;
+        activeProseSmoother?.flush();
+        const settled = activeSegmentText.trim();
+        if (settled) {
+            committedSegments.push(settled);
+        }
+        else {
+            activeProseEl.remove();
+        }
+        activeProseEl = null;
+        activeProseSmoother = null;
+        activeSegmentText = '';
+        activeStreamId = null;
+        syncCombinedRawText();
+    }
+    function ensureActiveProseSegment(streamId) {
+        const hasIncomingId = streamId !== undefined && streamId !== null && String(streamId) !== '';
+        if (activeProseEl
+            && hasIncomingId
+            && activeStreamId !== null
+            && String(streamId) !== String(activeStreamId)) {
+            sealActiveProseSegment();
+        }
+        if (!activeProseEl || !activeProseSmoother) {
+            sealActiveTimelineGroup();
+            const segEl = document.createElement('div');
+            segEl.className = 'assistant-prose';
+            eventsSlot.appendChild(segEl);
+            const smoother = createStreamSmoother((visibleText, isStreaming) => {
+                if (visibleText)
+                    markOutputArrived();
+                renderMarkdownInto(segEl, visibleText, isStreaming);
+                scrollToBottom(false);
+            });
+            activeProseEl = segEl;
+            activeProseSmoother = smoother;
+            activeSegmentText = '';
+            activeStreamId = hasIncomingId ? streamId : null;
+        }
+        else if (hasIncomingId && activeStreamId === null) {
+            activeStreamId = streamId;
+        }
+        return { el: activeProseEl, smoother: activeProseSmoother };
+    }
     const reasonSmoother = createStreamSmoother((visibleReasoning, isStreaming) => {
         if (!reasonBody)
             return;
@@ -926,7 +979,6 @@ export function createAssistantTurn(promptForRetry, opts) {
                 reasonCard.labelEl.textContent = sec >= 2 ? `Thinking · ${formatLiveElapsedDuration(sec * 1000)}` : 'Thinking';
             }
         }
-        updateThreadSpacer();
         scrollToBottom(false);
     });
     function ensureTimeline() {
@@ -940,6 +992,7 @@ export function createAssistantTurn(promptForRetry, opts) {
         stepsWrap.className = 'timeline-steps';
         card.inner.appendChild(stepsWrap);
         eventsSlot.appendChild(card.root);
+        allTimelineCards.push(card);
         timelineCard = card;
         timelineStepsEl = stepsWrap;
     }
@@ -1222,23 +1275,38 @@ export function createAssistantTurn(promptForRetry, opts) {
                 renderActionsRow();
         },
         appendText(delta) {
+            if (!delta)
+                return;
             collapseThinkingOnProse();
-            let chunk = delta;
-            if (needsParagraphBreak && chunk.length > 0) {
-                needsParagraphBreak = false;
-                if (rawText.trim().length > 0 && !rawText.endsWith('\n\n') && !chunk.startsWith('\n')) {
-                    chunk = (rawText.endsWith('\n') ? '\n' : '\n\n') + chunk.replace(/^\s+/, '');
+            const { smoother } = ensureActiveProseSegment(activeStreamId);
+            activeSegmentText += delta;
+            syncCombinedRawText();
+            smoother.push(delta);
+        },
+        setText(full, streaming, streamId) {
+            const nextText = String(full || '');
+            if (!nextText && !activeProseEl)
+                return;
+            if (nextText)
+                collapseThinkingOnProse();
+            const normalizedNext = nextText.trim();
+            // Avoid duplicating or flashing when the agent loop emits a final non-streaming
+            // copy of text that was already streamed and sealed for the previous segment.
+            if (!streaming && normalizedNext) {
+                if (!activeProseEl && committedSegments.length > 0 && committedSegments[committedSegments.length - 1] === normalizedNext) {
+                    return;
+                }
+                if (activeProseEl
+                    && activeSegmentText.trim() === normalizedNext
+                    && (streamId === undefined || streamId === null || activeStreamId === null || String(streamId) === String(activeStreamId))) {
+                    activeProseSmoother?.flush();
+                    return;
                 }
             }
-            rawText += chunk;
-            proseSmoother.push(chunk);
-        },
-        setText(full, streaming) {
-            if (full)
-                collapseThinkingOnProse();
-            needsParagraphBreak = false;
-            rawText = full;
-            proseSmoother.setFull(full, Boolean(streaming));
+            const { smoother } = ensureActiveProseSegment(streamId);
+            activeSegmentText = nextText;
+            syncCombinedRawText();
+            smoother.setFull(nextText, Boolean(streaming));
         },
         updateReasoning(ev) {
             markOutputArrived();
@@ -1273,12 +1341,10 @@ export function createAssistantTurn(promptForRetry, opts) {
                 reasonCard.dot.className = 'status-dot done';
                 reasonCard.setPreview(latestThoughtPreviewLine(reasoningText, false), false);
             }
-            updateThreadSpacer();
             scrollToBottom(false);
         },
         renderRestoredBlocks(blocks) {
             const allTextParts = [];
-            prose.style.display = 'none';
             for (const blk of blocks) {
                 if (blk.kind === 'reasoning' && blk.content) {
                     const rc = createCollapsibleCard('Thought process', false, 'done');
@@ -1369,8 +1435,7 @@ export function createAssistantTurn(promptForRetry, opts) {
         },
         addStepStart(ev) {
             markOutputArrived();
-            if (rawText.trim().length > 0)
-                needsParagraphBreak = true;
+            sealActiveProseSegment();
             ensureTimeline();
             stepCount += 1;
             runningSteps += 1;
@@ -1384,7 +1449,6 @@ export function createAssistantTurn(promptForRetry, opts) {
             toolCards.set(key, { card: built.card, status: built.statusEl, dot: built.dotEl, startedAt: Date.now() });
             refreshTimelineHeader(false);
             setLiveness(true, humanizeToolLabel(ev.tool));
-            updateThreadSpacer();
             scrollToBottom(false);
         },
         addStepEnd(ev, failed) {
@@ -1433,8 +1497,7 @@ export function createAssistantTurn(promptForRetry, opts) {
             if (!actionName && (!msg || /(?:^|\s)(?:true|:)$/.test(msg)))
                 return;
             markOutputArrived();
-            if (rawText.trim().length > 0)
-                needsParagraphBreak = true;
+            sealActiveProseSegment();
             ensureTimeline();
             stepCount += 1;
             const cleanAction = actionName.replace(/^causyne[-_]browser[_:]/i, '');
@@ -1726,8 +1789,7 @@ export function createAssistantTurn(promptForRetry, opts) {
             row.classList.remove('is-awaiting');
             liveRow.classList.remove('is-active');
             reasonSmoother.flush();
-            if (prose.style.display !== 'none')
-                proseSmoother.flush();
+            sealActiveProseSegment();
             if (reasonCard && !isRestored) {
                 reasonCard.setActive(false);
                 reasonCard.dot.className = 'status-dot done';
@@ -1742,8 +1804,11 @@ export function createAssistantTurn(promptForRetry, opts) {
             }
             syncLoopbackButtons();
             refreshTimelineHeader(true);
-            if (timelineCard && stepCount > 0 && !timelineCard.wasUserToggled())
-                timelineCard.setOpen(false, false);
+            for (const tc of allTimelineCards) {
+                tc.setActive(false);
+                if (!tc.wasUserToggled())
+                    tc.setOpen(false, false);
+            }
             for (const card of decisionCards.values()) {
                 card.dispose();
             }
