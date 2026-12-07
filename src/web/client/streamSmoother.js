@@ -35,31 +35,48 @@ export function createStreamSmoother(onRender) {
     let vel = 180;
     let lastT = 0;
     let startMs = 0;
+    let wasIdle = true;
+    let lastRenderedText = '';
+    let lastRenderedStreaming = null;
     const arrivals = [[-9999, 0]];
     let done = false;
     let rafId = 0;
-    const alpha = 0.94;
+    const alpha = 0.9;
     const gamma = 1e-5;
     const reducedMotion = Boolean(typeof window !== 'undefined'
         && window.matchMedia
         && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    function emitRender(visibleText, isStreaming, len) {
+        if (visibleText === lastRenderedText && isStreaming === lastRenderedStreaming)
+            return;
+        lastRenderedText = visibleText;
+        lastRenderedStreaming = isStreaming;
+        onRender(visibleText, isStreaming, len);
+    }
     function step() {
         rafId = 0;
         const total = fullText.length;
         if (reducedMotion || total === 0) {
             shownLen = total;
-            onRender(fullText, !done, shownLen);
+            wasIdle = true;
+            emitRender(fullText, !done, shownLen);
             return;
         }
         if (shownLen >= total) {
+            wasIdle = true;
             if (done)
-                onRender(fullText, false, total);
+                emitRender(fullText, false, total);
             return;
         }
         const nowSec = (performance.now() - startMs) / 1000;
-        const dt = Math.max(nowSec - lastT, 1e-4);
+        if (wasIdle) {
+            lastT = Math.max(0, nowSec - 0.016);
+            wasIdle = false;
+        }
+        // Clamp frame delta to [4ms, 50ms] so network/tool pauses never cause velocity spikes or burst leaps.
+        const dt = Math.min(0.05, Math.max(0.004, nowSec - lastT));
         const upper = total + (done ? 140 : 0);
-        const lagTarget = 0.92 * nowSec - 0.16;
+        const lagTarget = 0.92 * nowSec - 0.14;
         let minChars = 0;
         for (let idx = arrivals.length - 1; idx >= 0; idx -= 1) {
             const pair = arrivals[idx];
@@ -81,14 +98,17 @@ export function createStreamSmoother(onRender) {
             ? total
             : snapToWordBoundary(fullText, shownLen, Math.round(rawNext), total);
         const instV = (nextBoundary - shownLen) / dt;
-        vel = Math.max(75, Math.min(2800, alpha * vel + (1 - alpha) * instV));
+        vel = Math.max(90, Math.min(1800, alpha * vel + (1 - alpha) * instV));
         shownLen = nextBoundary;
         lastT = nowSec;
-        onRender(fullText.slice(0, shownLen), !done || shownLen < total, shownLen);
+        emitRender(fullText.slice(0, shownLen), !done || shownLen < total, shownLen);
         if (shownLen < total)
             rafId = window.requestAnimationFrame(step);
-        else if (done)
-            onRender(fullText, false, total);
+        else {
+            wasIdle = true;
+            if (done)
+                emitRender(fullText, false, total);
+        }
     }
     function schedule() {
         if (!rafId)
@@ -112,8 +132,15 @@ export function createStreamSmoother(onRender) {
         },
         setFull(text, streaming) {
             const nextFull = String(text || '');
+            if (nextFull === fullText && streaming === !done)
+                return;
             if (!nextFull.startsWith(fullText)) {
-                shownLen = Math.min(shownLen, nextFull.length);
+                // Compute longest common prefix so minor sanitization trims never rewind shownLen unnecessarily.
+                let common = 0;
+                const limit = Math.min(shownLen, nextFull.length, fullText.length);
+                while (common < limit && fullText[common] === nextFull[common])
+                    common += 1;
+                shownLen = Math.min(shownLen, Math.max(common, Math.min(shownLen, nextFull.length)));
             }
             fullText = nextFull;
             if (!streaming) {
@@ -122,8 +149,9 @@ export function createStreamSmoother(onRender) {
                     rafId = 0;
                 }
                 done = true;
+                wasIdle = true;
                 shownLen = fullText.length;
-                onRender(fullText, false, shownLen);
+                emitRender(fullText, false, shownLen);
                 return;
             }
             done = false;
@@ -132,16 +160,19 @@ export function createStreamSmoother(onRender) {
                 lastT = 0;
             }
             arrivals.push([(performance.now() - startMs) / 1000, fullText.length]);
+            if (arrivals.length > 120)
+                arrivals.shift();
             schedule();
         },
         flush() {
             done = true;
+            wasIdle = true;
             if (rafId) {
                 window.cancelAnimationFrame(rafId);
                 rafId = 0;
             }
             shownLen = fullText.length;
-            onRender(fullText, false, shownLen);
+            emitRender(fullText, false, shownLen);
         },
         getText() {
             return fullText;
