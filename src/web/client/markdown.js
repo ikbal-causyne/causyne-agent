@@ -83,7 +83,7 @@ function findMatchingDelim(text, from, delim) {
     }
     return -1;
 }
-export function appendInlineNodes(parent, text) {
+export function appendInlineNodes(parent, text, streaming = false) {
     let i = 0;
     const len = text.length;
     let buf = '';
@@ -134,15 +134,39 @@ export function appendInlineNodes(parent, text) {
                 i = end + ticks;
                 continue;
             }
+            if (streaming && ticks === 1 && !text.slice(i + 1).includes('\n')) {
+                // Pending unclosed inline code at the live stream frontier: render styled code in place so closing ` causes zero shift.
+                const pendingCode = text.slice(i + 1);
+                if (pendingCode.length > 0 && pendingCode.length <= 160) {
+                    flush();
+                    const c = document.createElement('code');
+                    c.className = 'inline-code';
+                    c.textContent = pendingCode;
+                    parent.appendChild(c);
+                    i = len;
+                    continue;
+                }
+            }
         }
         if (text[i] === '*' && text[i + 1] === '*') {
             const end = text.indexOf('**', i + 2);
             if (end > i + 2) {
                 flush();
                 const s = document.createElement('strong');
-                appendInlineNodes(s, text.slice(i + 2, end));
+                appendInlineNodes(s, text.slice(i + 2, end), streaming);
                 parent.appendChild(s);
                 i = end + 2;
+                continue;
+            }
+            if (streaming && i + 2 < len && text[i + 2] !== ' ' && !text.slice(i + 2).includes('\n')) {
+                // Pending unclosed **bold at stream frontier: render as <strong> immediately so closing ** never reflows or flashes.
+                flush();
+                const s = document.createElement('strong');
+                const inner = text.slice(i + 2).replace(/\*$/, '');
+                if (inner)
+                    appendInlineNodes(s, inner, streaming);
+                parent.appendChild(s);
+                i = len;
                 continue;
             }
         }
@@ -151,7 +175,7 @@ export function appendInlineNodes(parent, text) {
             if (end > i + 2 && isWordBoundaryChar(text[end + 2])) {
                 flush();
                 const s = document.createElement('strong');
-                appendInlineNodes(s, text.slice(i + 2, end));
+                appendInlineNodes(s, text.slice(i + 2, end), streaming);
                 parent.appendChild(s);
                 i = end + 2;
                 continue;
@@ -162,7 +186,7 @@ export function appendInlineNodes(parent, text) {
             if (end > i + 2) {
                 flush();
                 const del = document.createElement('del');
-                appendInlineNodes(del, text.slice(i + 2, end));
+                appendInlineNodes(del, text.slice(i + 2, end), streaming);
                 parent.appendChild(del);
                 i = end + 2;
                 continue;
@@ -173,7 +197,7 @@ export function appendInlineNodes(parent, text) {
             if (end > i + 1) {
                 flush();
                 const em = document.createElement('em');
-                appendInlineNodes(em, text.slice(i + 1, end));
+                appendInlineNodes(em, text.slice(i + 1, end), streaming);
                 parent.appendChild(em);
                 i = end + 1;
                 continue;
@@ -184,7 +208,7 @@ export function appendInlineNodes(parent, text) {
             if (end > i + 1) {
                 flush();
                 const em = document.createElement('em');
-                appendInlineNodes(em, text.slice(i + 1, end));
+                appendInlineNodes(em, text.slice(i + 1, end), streaming);
                 parent.appendChild(em);
                 i = end + 1;
                 continue;
@@ -208,6 +232,22 @@ export function appendInlineNodes(parent, text) {
                     flush();
                     parent.appendChild(createInlineFileChip(label, fileInfo));
                     i = end + 1;
+                    continue;
+                }
+            }
+            else if (streaming && mid > i + 1 && end < 0) {
+                // Pending unclosed markdown link `[label](file:///...` or `[label](https://...`:
+                // show only the clean label so the raw URL never wraps 3 lines and snaps back on `)`.
+                const pendingHref = text.slice(mid + 2);
+                if (!pendingHref.includes('\n')
+                    && (pendingHref === ''
+                        || /^(?:https?:|file:|\/|\.{1,2}\/|[a-zA-Z0-9._/-]*$)/.test(pendingHref))) {
+                    flush();
+                    const pendingSpan = document.createElement('span');
+                    pendingSpan.className = 'md-link-pending';
+                    pendingSpan.textContent = text.slice(i + 1, mid).replace(/^`|`$/g, '');
+                    parent.appendChild(pendingSpan);
+                    i = len;
                     continue;
                 }
             }
@@ -312,13 +352,15 @@ function updateCodeCard(card, block, wasClosed) {
         populateCodeCardActions(refs.actions, normLang, () => refs.latestCode, block.closed);
     }
 }
-function renderListElement(block) {
+function renderListElement(block, streaming = false) {
     const listEl = document.createElement(block.ordered ? 'ol' : 'ul');
     if (block.ordered && block.start !== 1) {
         listEl.setAttribute('start', String(block.start));
     }
     let hasTask = false;
-    for (const item of block.items) {
+    for (let idx = 0; idx < block.items.length; idx += 1) {
+        const item = block.items[idx];
+        const itemStreaming = streaming && idx === block.items.length - 1;
         const li = document.createElement('li');
         if (item.checked !== null) {
             hasTask = true;
@@ -330,9 +372,10 @@ function renderListElement(block) {
             li.appendChild(cb);
         }
         if (item.text)
-            appendInlineNodes(li, item.text);
-        for (const childBlock of item.children) {
-            li.appendChild(renderBlockElement(childBlock));
+            appendInlineNodes(li, item.text, itemStreaming);
+        for (let cIdx = 0; cIdx < item.children.length; cIdx += 1) {
+            const childBlock = item.children[cIdx];
+            li.appendChild(renderBlockElement(childBlock, itemStreaming && cIdx === item.children.length - 1));
         }
         listEl.appendChild(li);
     }
@@ -340,13 +383,13 @@ function renderListElement(block) {
         listEl.classList.add('md-task-list');
     return listEl;
 }
-function renderBlockElement(block) {
+function renderBlockElement(block, streaming = false) {
     if (block.kind === 'code')
         return createCodeCard(block);
     if (block.kind === 'heading') {
         const level = Math.min(6, Math.max(1, block.level));
         const h = document.createElement(`h${level}`);
-        appendInlineNodes(h, block.text);
+        appendInlineNodes(h, block.text, streaming);
         return h;
     }
     if (block.kind === 'hr')
@@ -356,7 +399,7 @@ function renderBlockElement(block) {
         for (let idx = 0; idx < block.lines.length; idx += 1) {
             if (idx > 0)
                 bq.appendChild(document.createElement('br'));
-            appendInlineNodes(bq, block.lines[idx] ?? '');
+            appendInlineNodes(bq, block.lines[idx] ?? '', streaming && idx === block.lines.length - 1);
         }
         return bq;
     }
@@ -369,17 +412,19 @@ function renderBlockElement(block) {
         const hr = document.createElement('tr');
         for (const hCell of block.headers) {
             const th = document.createElement('th');
-            appendInlineNodes(th, hCell);
+            appendInlineNodes(th, hCell, false);
             hr.appendChild(th);
         }
         thead.appendChild(hr);
         table.appendChild(thead);
         const tbody = document.createElement('tbody');
-        for (const row of block.rows) {
+        for (let rIdx = 0; rIdx < block.rows.length; rIdx += 1) {
+            const row = block.rows[rIdx];
             const tr = document.createElement('tr');
-            for (const bCell of row) {
+            for (let cIdx = 0; cIdx < row.length; cIdx += 1) {
+                const bCell = row[cIdx];
                 const td = document.createElement('td');
-                appendInlineNodes(td, bCell);
+                appendInlineNodes(td, bCell, streaming && rIdx === block.rows.length - 1 && cIdx === row.length - 1);
                 tr.appendChild(td);
             }
             tbody.appendChild(tr);
@@ -389,12 +434,12 @@ function renderBlockElement(block) {
         return wrap;
     }
     if (block.kind === 'list')
-        return renderListElement(block);
+        return renderListElement(block, streaming);
     const p = document.createElement('p');
     for (let idx = 0; idx < block.segments.length; idx += 1) {
         if (idx > 0)
             p.appendChild(document.createElement('br'));
-        appendInlineNodes(p, block.segments[idx] ?? '');
+        appendInlineNodes(p, block.segments[idx] ?? '', streaming && idx === block.segments.length - 1);
     }
     return p;
 }
@@ -476,6 +521,105 @@ function settleFadeSpans(el) {
     }
     el.normalize();
 }
+function nodesStructurallyMatch(existing, incoming) {
+    if (existing.nodeType !== incoming.nodeType)
+        return false;
+    if (existing.nodeType === Node.TEXT_NODE) {
+        return existing.nodeValue === incoming.nodeValue;
+    }
+    if (existing.nodeType === Node.ELEMENT_NODE && incoming.nodeType === Node.ELEMENT_NODE) {
+        const a = existing;
+        const b = incoming;
+        if (a.tagName !== b.tagName)
+            return false;
+        if (a.className !== b.className)
+            return false;
+        if (a.tagName === 'A' && a.getAttribute('href') !== b.getAttribute('href'))
+            return false;
+        if (a.tagName === 'BUTTON' && a.title !== b.title)
+            return false;
+        if (a.tagName === 'INPUT' && a.checked !== b.checked)
+            return false;
+        if (a.childNodes.length !== b.childNodes.length)
+            return false;
+        for (let idx = 0; idx < a.childNodes.length; idx += 1) {
+            if (!nodesStructurallyMatch(a.childNodes[idx], b.childNodes[idx]))
+                return false;
+        }
+        return true;
+    }
+    return false;
+}
+/**
+ * Reconcile children of an existing mounted block element in place without
+ * detaching the block element itself or disturbing unchanged prefix siblings.
+ * This prevents 60fps DOM teardown/rebuild flicker and preserves text selection.
+ */
+function patchElementChildrenInPlace(target, nextTemplate) {
+    if (target.className !== nextTemplate.className) {
+        target.className = nextTemplate.className;
+    }
+    const incomingNodes = Array.from(nextTemplate.childNodes);
+    let i = 0;
+    // Fast-skip matching leading siblings so already-rendered words/chips/fading spans stay untouched.
+    while (i < target.childNodes.length
+        && i < incomingNodes.length
+        && nodesStructurallyMatch(target.childNodes[i], incomingNodes[i])) {
+        i += 1;
+    }
+    // If both sides have a matching element wrapper at the divergence point (e.g. tail <li>, <strong>, <tbody>, <tr>),
+    // descend into it rather than replacing the whole item/list!
+    while (i < incomingNodes.length) {
+        const nextNode = incomingNodes[i];
+        const curNode = target.childNodes[i];
+        if (!curNode) {
+            target.appendChild(nextNode);
+            i += 1;
+            continue;
+        }
+        if (curNode.nodeType === Node.TEXT_NODE && nextNode.nodeType === Node.TEXT_NODE) {
+            const curVal = curNode.nodeValue || '';
+            const nextVal = nextNode.nodeValue || '';
+            if (curVal !== nextVal)
+                curNode.nodeValue = nextVal;
+            i += 1;
+            continue;
+        }
+        if (curNode.nodeType === Node.ELEMENT_NODE
+            && nextNode.nodeType === Node.ELEMENT_NODE
+            && curNode.tagName === 'SPAN'
+            && nextNode.tagName === 'SPAN'
+            && curNode.className === 'stream-word-in'
+            && nextNode.className === 'stream-word-in'
+            && (nextNode.textContent || '').startsWith(curNode.textContent || '')) {
+            // Extend an already-fading cohort span in place so its compositor fade never restarts.
+            if (curNode.textContent !== nextNode.textContent) {
+                curNode.textContent = nextNode.textContent || '';
+            }
+            i += 1;
+            continue;
+        }
+        if (curNode.nodeType === Node.ELEMENT_NODE
+            && nextNode.nodeType === Node.ELEMENT_NODE
+            && curNode.tagName === nextNode.tagName
+            && curNode.className === nextNode.className
+            && curNode.tagName !== 'BUTTON'
+            && curNode.tagName !== 'A'
+            && curNode.tagName !== 'SPAN') {
+            patchElementChildrenInPlace(curNode, nextNode);
+            i += 1;
+            continue;
+        }
+        target.replaceChild(nextNode, curNode);
+        i += 1;
+    }
+    while (target.childNodes.length > incomingNodes.length) {
+        const extra = target.lastChild;
+        if (!extra)
+            break;
+        extra.remove();
+    }
+}
 export function renderMarkdownInto(container, source, streaming) {
     const blocks = parseMarkdownBlocks(source);
     if (blocks.length === 0) {
@@ -528,14 +672,23 @@ export function renderMarkdownInto(container, source, streaming) {
             });
             continue;
         }
-        const el = renderBlockElement(block);
+        const el = renderBlockElement(block, isTail && streaming);
         let hasFadeSpans = false;
         if (isTail && streaming && !reducedMotion && block.kind !== 'code' && block.kind !== 'hr') {
             const nextPlainLen = countVisibleTextLength(el);
-            if (st.tailKey !== block.key || nextPlainLen < st.tailPrevLen) {
+            if (st.tailKey !== block.key) {
                 st.tailKey = block.key;
+                // Brand-new tail block: only fade the initial freshly arrived slice without flashing prior blocks.
                 st.tailPrevLen = 0;
                 st.tailCohorts = [];
+            }
+            else if (nextPlainLen < st.tailPrevLen) {
+                // Closing inline delimiters (**bold**, `code`, [link](url)) can legitimately shorten plain text length.
+                // Clamp tailPrevLen downward WITHOUT resetting to 0 so already-visible text NEVER flashes back to opacity 0.
+                st.tailPrevLen = nextPlainLen;
+                st.tailCohorts = st.tailCohorts
+                    .filter((c) => c.start < nextPlainLen && (now - c.startedAt) < STREAM_FADE_MS)
+                    .map((c) => ({ ...c, end: Math.min(c.end, nextPlainLen) }));
             }
             st.tailCohorts = st.tailCohorts.filter((c) => (now - c.startedAt) < STREAM_FADE_MS);
             if (nextPlainLen > st.tailPrevLen) {
@@ -555,8 +708,16 @@ export function renderMarkdownInto(container, source, streaming) {
             st.tailPrevLen = 0;
             st.tailCohorts = [];
         }
+        // Reuse the existing mounted block DOM node in place whenever tag matches, avoiding 60fps container.replaceChild churn.
+        let mountedEl = el;
         if (prev && prev.element.parentElement === container) {
-            container.replaceChild(el, prev.element);
+            if (prev.kind === block.kind && prev.element.tagName === el.tagName && block.kind !== 'code' && block.kind !== 'hr') {
+                patchElementChildrenInPlace(prev.element, el);
+                mountedEl = prev.element;
+            }
+            else {
+                container.replaceChild(el, prev.element);
+            }
         }
         else {
             const refNode = container.children[i] ?? null;
@@ -568,7 +729,7 @@ export function renderMarkdownInto(container, source, streaming) {
             kind: block.kind,
             closed: isClosedCode,
             hasFadeSpans,
-            element: el
+            element: mountedEl
         });
     }
     while (container.children.length > nextMounted.length) {
