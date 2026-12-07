@@ -22,7 +22,7 @@ export function parseBrowserAddress(rawInput, appOrigin = window.location.origin
     let candidate = trimmed;
     if (!hasExplicitScheme) {
         const lower = trimmed.toLowerCase();
-        const isLocal = lower.startsWith('localhost') || lower.startsWith('127.0.0.1') || lower.startsWith('[::1]');
+        const isLocal = /^(?:localhost|127\.0\.0\.1|\[::1\])(?:$|[:/?#])/.test(lower);
         candidate = `${isLocal ? 'http' : 'https'}://${trimmed}`;
     }
     let parsed;
@@ -212,6 +212,7 @@ function syncSandboxUi(tab) {
 function renderEmbedTabsStrip() {
     if (state.browserEngine !== 'frame')
         return;
+    dom.browserTabsEl.setAttribute('role', 'tablist');
     dom.browserTabsEl.textContent = '';
     for (const tab of embedTabs) {
         const isActive = tab.id === activeEmbedTabId;
@@ -230,6 +231,8 @@ function renderEmbedTabsStrip() {
         const lbl = document.createElement('button');
         lbl.type = 'button';
         lbl.className = 'btab-label';
+        lbl.setAttribute('role', 'tab');
+        lbl.setAttribute('aria-selected', isActive ? 'true' : 'false');
         lbl.textContent = tab.title || 'New tab';
         lbl.title = tab.url || tab.title || 'New tab';
         lbl.addEventListener('click', () => switchEmbedTab(tab.id));
