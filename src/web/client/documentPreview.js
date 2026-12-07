@@ -968,6 +968,8 @@ export function setActiveDocMode(mode) {
     renderActiveDocument();
 }
 export async function saveActiveDocument() {
+    if (dom.saveFileBtn?.disabled)
+        return;
     const rec = currentDocPath ? openDocs.get(currentDocPath) : null;
     const typedPath = (dom.filePathInput.value || '').trim();
     const rawRelPath = rec && !rec.isDraftOnly ? rec.path : (typedPath || rec?.path || '');
@@ -977,53 +979,65 @@ export async function saveActiveDocument() {
         return;
     }
     const content = rec && rec.mode !== 'edit' ? rec.content : (dom.fileContentInput.value || '');
-    const res = await fetch(apiUrl('/api/file'), {
-        method: 'POST',
-        headers: authHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ path: relPath, content, sessionId: state.sessionId || undefined })
-    });
-    const data = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
-    if (!res.ok) {
-        dom.fileStatusEl.textContent = data.error || 'Write failed';
-        return;
-    }
-    const savedPath = data.path || relPath;
-    if (rec) {
-        if (savedPath !== rec.path) {
-            openDocs.delete(rec.path);
-            rec.path = savedPath;
-            openDocs.set(savedPath, rec);
-            currentDocPath = savedPath;
+    if (dom.saveFileBtn)
+        dom.saveFileBtn.disabled = true;
+    try {
+        const res = await fetch(apiUrl('/api/file'), {
+            method: 'POST',
+            headers: authHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify({ path: relPath, content, sessionId: state.sessionId || undefined })
+        }).catch(() => null);
+        if (!res) {
+            dom.fileStatusEl.textContent = 'Write failed: local server unreachable.';
+            return;
         }
-        rec.content = content;
-        rec.size = data.bytes ?? content.length;
-        rec.dirty = false;
-        rec.isDraftOnly = false;
-        rec.loaded = true;
-        rec.externalChanged = false;
-        if (data.version) {
-            rec.version = data.version;
+        const data = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+        if (!res.ok) {
+            dom.fileStatusEl.textContent = data.error || 'Write failed';
+            return;
         }
-        else {
-            const statRes = await fetch(apiUrl(`/api/file/stat?path=${encodeURIComponent(savedPath)}`), { headers: authHeaders() }).catch(() => null);
-            if (statRes && statRes.ok) {
-                const st = await statRes.json().catch(() => null);
-                if (st?.version)
-                    rec.version = st.version;
+        const savedPath = data.path || relPath;
+        if (rec) {
+            if (savedPath !== rec.path) {
+                openDocs.delete(rec.path);
+                rec.path = savedPath;
+                openDocs.set(savedPath, rec);
+                currentDocPath = savedPath;
             }
+            rec.content = content;
+            rec.size = data.bytes ?? content.length;
+            rec.dirty = false;
+            rec.isDraftOnly = false;
+            rec.loaded = true;
+            rec.externalChanged = false;
+            if (data.version) {
+                rec.version = data.version;
+            }
+            else {
+                const statRes = await fetch(apiUrl(`/api/file/stat?path=${encodeURIComponent(savedPath)}`), { headers: authHeaders() }).catch(() => null);
+                if (statRes && statRes.ok) {
+                    const st = await statRes.json().catch(() => null);
+                    if (st?.version)
+                        rec.version = st.version;
+                }
+            }
+            if (rec.kind === 'svg') {
+                revokeDocBlob(rec);
+                rec.blobUrl = URL.createObjectURL(new Blob([content], { type: 'image/svg+xml' }));
+            }
+            syncHeaderControls(rec);
         }
-        if (rec.kind === 'svg') {
-            revokeDocBlob(rec);
-            rec.blobUrl = URL.createObjectURL(new Blob([content], { type: 'image/svg+xml' }));
-        }
-        syncHeaderControls(rec);
+        state.canvasDirty = false;
+        const ver = recordDocVersion(savedPath, content);
+        dom.fileStatusEl.textContent = `Saved ${savedPath} v${ver} (${formatShortSize(data.bytes ?? content.length)})`;
+        docCallbacks.saveCurrentSessionWorkspace();
+        void refreshWorkspaceFileTree();
+        docCallbacks.refreshDiffIfOpen();
     }
-    state.canvasDirty = false;
-    const ver = recordDocVersion(savedPath, content);
-    dom.fileStatusEl.textContent = `Saved ${savedPath} v${ver} (${formatShortSize(data.bytes ?? content.length)})`;
-    docCallbacks.saveCurrentSessionWorkspace();
-    void refreshWorkspaceFileTree();
-    docCallbacks.refreshDiffIfOpen();
+    finally {
+        if (dom.saveFileBtn)
+            dom.saveFileBtn.disabled = false;
+    }
 }
 export async function downloadWorkspaceFile(relPath) {
     const clean = toClientWorkspaceRelativePath(relPath) || relPath.replace(/\\/g, '/');
