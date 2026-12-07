@@ -166,8 +166,10 @@ export async function consumeNdjsonStream(
         assistant.appendText(ev.delta);
         setLiveness(true, 'Responding...');
       } else if (ev.type === 'agent_message' && typeof ev.content === 'string') {
-        assistant.setText(ev.content, Boolean(ev.streaming));
-        setLiveness(Boolean(ev.streaming), ev.streaming ? 'Responding...' : '');
+        assistant.setText(ev.content, Boolean(ev.streaming), ev.streamId ?? null);
+        if (ev.streaming) {
+          setLiveness(true, 'Responding...');
+        }
       } else if ((ev.type === 'notice' || ev.type === 'budget_warning' || ev.type === 'warning') && ev.message) {
         if (ev.nativeStep === true) {
           assistant.addNativeStep(ev, ev.type === 'warning' || ev.nativeFailed === true);
