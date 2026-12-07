@@ -76,10 +76,15 @@ function estimateInitialDimensions() {
 function syncTerminalChrome() {
     const cur = activeSession();
     const hasSession = Boolean(cur);
+    const isRunning = Boolean(cur && cur.status === 'running');
     if (dom.termEmpty)
         dom.termEmpty.style.display = hasSession ? 'none' : 'flex';
     if (dom.termViewport)
         dom.termViewport.style.display = hasSession ? 'flex' : 'none';
+    if (dom.termSigintBtn)
+        dom.termSigintBtn.disabled = !isRunning;
+    if (dom.termClearBtn)
+        dom.termClearBtn.disabled = !hasSession;
     if (dom.termControlBanner) {
         const showAgentBanner = Boolean(cur && cur.status === 'running' && cur.control === 'agent');
         dom.termControlBanner.classList.toggle('visible', showAgentBanner);
@@ -551,13 +556,13 @@ export async function closeAllTerminalSessions() {
     renderTerminalTabs();
 }
 async function sendTerminalSignal(signal) {
-    const id = state.activeTerminalId;
-    if (!id)
+    const cur = activeSession();
+    if (!cur || cur.status !== 'running')
         return;
     await fetch(apiUrl('/api/terminal/signal'), {
         method: 'POST',
         headers: authHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ id, signal })
+        body: JSON.stringify({ id: cur.id, signal })
     }).catch(() => null);
 }
 export function deactivateTerminalPanel() {
