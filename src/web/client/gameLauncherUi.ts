@@ -38,6 +38,8 @@ export async function launchCausyneGameFromUi(): Promise<void> {
   if (!dom.navGameBtn || !dom.navGameBadge) return;
   if (state.gameLaunching) return;
   state.gameLaunching = true;
+  dom.navGameBtn.disabled = true;
+  dom.navGameBtn.setAttribute('aria-busy', 'true');
   const prevLabel = dom.navGameBadge.textContent;
   dom.navGameBadge.textContent = 'Opening…';
   try {
@@ -60,7 +62,9 @@ export async function launchCausyneGameFromUi(): Promise<void> {
       dom.navGameBadge.textContent = prevLabel || 'Setup';
       const errText = d?.error || 'Could not launch Causyne Game. Run causyne game install --yes.';
       announceAlert(errText);
-      setLiveness(false, errText);
+      if (!state.activeController) {
+        setLiveness(false, errText);
+      }
     }
   } catch (err) {
     dom.navGameBadge.textContent = prevLabel || '';
@@ -68,6 +72,8 @@ export async function launchCausyneGameFromUi(): Promise<void> {
     announceAlert(`Causyne Game launch failed: ${msg}`);
   } finally {
     state.gameLaunching = false;
+    dom.navGameBtn.disabled = false;
+    dom.navGameBtn.removeAttribute('aria-busy');
   }
 }
 
