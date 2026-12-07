@@ -8,8 +8,8 @@
   50% { opacity: 1; transform: scale(1); }
 }
 @keyframes step-row-enter {
-  0% { opacity: 0; transform: translateY(2px); }
-  100% { opacity: 1; transform: none; }
+  0% { opacity: 0; }
+  100% { opacity: 1; }
 }
 @keyframes dframe-clay-breathe {
   0%, 100% { opacity: 0.68; }
@@ -29,10 +29,10 @@
   min-height: 0;
   width: 100%;
   overflow-y: auto;
+  overflow-anchor: none;
   padding: 14px 20px 44px;
   scroll-behavior: auto;
 }
-.app.is-processing .thread-wrap { overflow-anchor: none; }
 .thread {
   width: 100%;
   max-width: var(--thread-w);
@@ -42,7 +42,7 @@
   gap: 24px;
 }
 .thread.chat-fade-in { animation: df-body-fade-in 0.22s ease-out; }
-.turn { display: flex; flex-direction: column; gap: 6px; }
+.turn { display: flex; flex-direction: column; gap: 6px; contain: layout style; }
 .turn.turn-enter { animation: cds-morph-in 0.2s cubic-bezier(0.19, 1, 0.22, 1) backwards; }
 .turn.user { align-items: flex-end; }
 .user-bubble {
@@ -220,7 +220,8 @@
   background: var(--surface-2);
   border: 1px solid var(--border);
 }
-.stream-word-in { animation: stream-word-fade 140ms ease-out both; }
+.stream-word-in { animation: stream-word-fade 120ms ease-out both; will-change: opacity; }
+.md-link-pending { color: var(--lime); opacity: 0.85; }
 .md-file-chip {
   display: inline-flex;
   align-items: center;
