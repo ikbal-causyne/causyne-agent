@@ -1,4 +1,4 @@
-import { announceStatus, dom } from './dom.js';
+import { announceAlert, announceStatus, dom } from './dom.js';
 import { PERMISSION_PRESET_KEY, apiUrl, authHeaders, state } from './state.js';
 import { closeAllPopovers, positionPopover } from './studioShell.js';
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -149,6 +149,8 @@ function openPermissionConfirmModal(preset, scope) {
     dom.permConfirmCheck.focus();
 }
 async function commitPermissionPreset(preset, scope) {
+    const prevPreset = state.permissionPreset;
+    const prevDefault = state.defaultPermissionPreset;
     const effectiveScope = scope === 'default'
         ? 'default'
         : (state.sessionId ? 'session' : 'default');
@@ -162,7 +164,6 @@ async function commitPermissionPreset(preset, scope) {
         dom.settingsPermSelect.value = state.defaultPermissionPreset;
     }
     const meta = getPresetMeta(preset);
-    announceStatus(`Permission preset set to ${meta.label}`);
     const res = await fetch(apiUrl('/api/permissions'), {
         method: 'POST',
         headers: authHeaders({ 'Content-Type': 'application/json' }),
@@ -172,18 +173,26 @@ async function commitPermissionPreset(preset, scope) {
             sessionId: effectiveScope === 'session' ? state.sessionId : undefined
         })
     }).catch(() => null);
-    if (res && res.ok) {
-        const data = await res.json().catch(() => null);
-        if (data?.defaultPreset) {
-            state.defaultPermissionPreset = normalizeClientPreset(data.defaultPreset);
-        }
-        if (data?.currentPreset && scope === 'session') {
-            applyPermissionPresetUi(normalizeClientPreset(data.currentPreset));
-        }
-        else if (dom.settingsPermSelect) {
-            dom.settingsPermSelect.value = state.defaultPermissionPreset;
-        }
+    if (!res || !res.ok) {
+        state.defaultPermissionPreset = prevDefault;
+        applyPermissionPresetUi(prevPreset);
+        if (dom.settingsPermSelect)
+            dom.settingsPermSelect.value = prevDefault;
+        const err = res ? await res.json().catch(() => null) : null;
+        announceAlert(err?.error || `Could not change permission preset to ${meta.label}.`);
+        return;
     }
+    const data = await res.json().catch(() => null);
+    if (data?.defaultPreset) {
+        state.defaultPermissionPreset = normalizeClientPreset(data.defaultPreset);
+    }
+    if (data?.currentPreset && scope === 'session') {
+        applyPermissionPresetUi(normalizeClientPreset(data.currentPreset));
+    }
+    else if (dom.settingsPermSelect) {
+        dom.settingsPermSelect.value = state.defaultPermissionPreset;
+    }
+    announceStatus(`Permission preset set to ${meta.label}`);
 }
 function requestPresetChange(preset, scope) {
     closeAllPopovers();
