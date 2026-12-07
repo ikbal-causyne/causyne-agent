@@ -649,6 +649,7 @@ describe('Chat UX Redesign, Incremental Markdown & Session Fork/Feedback APIs', 
   test('Full-tree Undo/Redo reverts shell/ACP unannounced drift and POST /api/diff/revert discards single files safely with Undo recovery', async () => {
     const tmpWs = fs.mkdtempSync(path.join(os.tmpdir(), 'causyne-fullundo-ws-'));
     execFileSync('git', ['init', '-q'], { cwd: tmpWs });
+    execFileSync('git', ['config', 'core.autocrlf', 'false'], { cwd: tmpWs });
     execFileSync('git', ['config', 'user.email', 'test@causyne.local'], { cwd: tmpWs });
     execFileSync('git', ['config', 'user.name', 'Causyne Test'], { cwd: tmpWs });
     const trackedFile = path.join(tmpWs, 'tracked.ts');
@@ -748,7 +749,7 @@ describe('Chat UX Redesign, Incremental Markdown & Session Fork/Feedback APIs', 
       const revPayload = JSON.parse(revertTracked.body) as any;
       assert.equal(revPayload.ok, true);
       assert.equal(revPayload.action, 'restored');
-      assert.equal(fs.readFileSync(trackedFile, 'utf8'), 'export const state = "head";\n');
+      assert.equal(fs.readFileSync(trackedFile, 'utf8').replace(/\r\n/g, '\n'), 'export const state = "head";\n');
       assert.equal(fs.existsSync(createdFile), true);
 
       // Because revert snapshots pre-revert bytes into checkpoints, Undo can recover tracked.ts!

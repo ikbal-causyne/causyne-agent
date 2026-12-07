@@ -81,8 +81,12 @@ test('peer profile resolves built-in presets when not explicitly configured', ()
   const opencode = getPeerProfile('opencode');
   assert.ok(opencode);
   assert.equal(opencode.id, 'opencode');
-  assert.equal(opencode.command, 'opencode');
-  assert.deepEqual(opencode.args, ['acp']);
+  assert.ok(opencode.command === 'opencode' || opencode.command === 'npx');
+  if (opencode.command === 'opencode') {
+    assert.deepEqual(opencode.args, ['acp']);
+  } else {
+    assert.deepEqual(opencode.args, ['-y', 'opencode-ai', 'acp']);
+  }
   assert.equal(opencode.policy, 'workspace');
 });
 

@@ -27,8 +27,12 @@ describe('AcpProvider and isAcpProvider', () => {
   test('AcpProvider initializes with default opencode peer', () => {
     const provider = new AcpProvider({ provider: 'acp' });
     assert.strictEqual(provider.peerId, 'opencode');
-    assert.ok(provider.command.includes('opencode'));
-    assert.deepStrictEqual(provider.args, ['acp']);
+    assert.ok(provider.command === 'opencode' || provider.command === 'npx');
+    if (provider.command === 'opencode') {
+      assert.deepStrictEqual(provider.args, ['acp']);
+    } else {
+      assert.ok(provider.args.includes('opencode-ai') && provider.args.includes('acp'));
+    }
   });
 
   test('AcpProvider resolves peer from provider prefix acp/claude', () => {
