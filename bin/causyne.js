@@ -38,20 +38,40 @@ function shouldSkipAutoUpdateCheck(argv) {
 }
 
 try {
-  if (!shouldSkipAutoUpdateCheck(process.argv)) {
+  const skipOnce = process.env.CAUSYNE_SKIP_AUTOUPDATE_ONCE === '1';
+  if (skipOnce) delete process.env.CAUSYNE_SKIP_AUTOUPDATE_ONCE;
+
+  if (!skipOnce && !shouldSkipAutoUpdateCheck(process.argv)) {
     const { startUpdateChecker } = await import('../src/autoUpdate.js');
     // A bare "causyne" checks the registry and installs a newer published version.
     // Never silently hide update errors while showing an old version in the banner.
-    const update = await startUpdateChecker();
-    if (update?.reason === 'failed' && process.stderr.isTTY) {
-      process.stderr.write(`Causyne automatic update unavailable: ${update.error}. Starting installed version.\n`);
+    const update = await startUpdateChecker({
+      onProgress: (ev) => {
+        if (ev.stage === 'installing' && ev.latest && process.stderr.isTTY) {
+          process.stderr.write(`Updating Causyne Agent ${ev.current} → ${ev.latest}...\n`);
+        }
+      }
+    });
+    if (update?.reason === 'failed') {
+      const compactErr = String(update.error || 'network unavailable').replace(/[\r\n]+/g, ' ').slice(0, 140);
+      process.env.CAUSYNE_STARTUP_UPDATE_STATUS = `failed:${compactErr}`;
+      if (process.stderr.isTTY) {
+        process.stderr.write(`Causyne automatic update unavailable: ${compactErr}. Starting installed version.\n`);
+      }
     }
     if (update && update.updated) {
+      delete process.env.CAUSYNE_STARTUP_UPDATE_STATUS;
       process.stderr.write(`Causyne Agent updated to ${update.latest}. Restarting...\n`);
+      const { existsSync } = await import('node:fs');
+      const { join } = await import('node:path');
       const { spawnSync } = await import('node:child_process');
-      const child = spawnSync(process.execPath, process.argv.slice(1), {
+      const updatedEntry = update.installedPackageRoot
+        ? join(update.installedPackageRoot, 'bin', 'causyne.js')
+        : null;
+      const restartScript = updatedEntry && existsSync(updatedEntry) ? updatedEntry : process.argv[1];
+      const child = spawnSync(process.execPath, [restartScript, ...process.argv.slice(2)], {
         stdio: 'inherit',
-        env: process.env
+        env: { ...process.env, CAUSYNE_SKIP_AUTOUPDATE_ONCE: '1' }
       });
       process.exit(child.status ?? 0);
     }
