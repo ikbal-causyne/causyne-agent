@@ -12,6 +12,7 @@ import { createStageSurface } from './tui/stageSurface.js';
 import { wrapBlock, safeDisplay } from './tui/text.js';
 import { redactProviderSecrets } from './providers/byokHttp.js';
 import { getPackageVersion } from './version.js';
+import { readUpdateNotice } from './autoUpdate.js';
 import { resolveCharPool } from './contextManager.js';
 import { PRIMARY_ACTIONS, homeStatusLine, moreLayer, configureInPrompt, mcpPicker, PROVIDERS } from './tui/home.js';
 import { commandDialog } from './tui/commandPresentation.js';
@@ -345,8 +346,13 @@ export async function chatMode(options?: ChatModeOptions | null): Promise<void> 
     loop.updateTierLimits?.();
   }
   const activePreset = resolveConfigPermissionPreset(config);
+  const startupUpdateNotice = readUpdateNotice();
+  if (process.env.CAUSYNE_STARTUP_UPDATE_STATUS) {
+    delete process.env.CAUSYNE_STARTUP_UPDATE_STATUS;
+  }
   const headerInfo: Record<string, any> = {
     version: `v${getPackageVersion()}`,
+    ...(startupUpdateNotice ? { updateNotice: startupUpdateNotice.bannerText } : {}),
     provider: config.provider,
     model: config.model,
     variant: reconciledVariant,

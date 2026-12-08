@@ -263,11 +263,18 @@ function statusLine(info, maxw, unicode) {
     const safeProvider = cleanMeta(info.provider);
     const safeModel = cleanMeta(info.model);
     const safeVersion = cleanMeta(info.version).replace(/^v/, '');
+    const safeUpdateNotice = cleanMeta(info.updateNotice);
     const safeMode = cleanMeta(info.mode);
     const safeCwd = cleanMeta(info.cwd);
     const providerModel = [safeProvider, safeModel].filter(Boolean).join('/');
     const providerPart = providerModel || 'select provider';
-    const parts = [safeVersion ? 'v' + safeVersion : '', providerPart, safeMode, safeCwd].filter(Boolean);
+    const parts = [
+        safeVersion ? 'v' + safeVersion : '',
+        safeUpdateNotice,
+        providerPart,
+        safeMode,
+        safeCwd
+    ].filter(Boolean);
     const fits = () => parts.join(sep).length <= maxw;
     if (!fits() && safeCwd) {
         const others = parts.slice(0, -1).join(sep).length + (parts.length > 1 ? sep.length : 0);
@@ -366,6 +373,7 @@ function sessionInfo(info) {
     ].filter((part) => Boolean(part));
     return {
         ...(info.version ? { version: info.version } : {}),
+        ...(info.updateNotice ? { updateNotice: info.updateNotice } : {}),
         ...(provider ? { provider } : {}),
         ...(info.model ? { model: info.model } : {}),
         ...(modeParts.length ? { mode: modeParts.join(' / ') } : {}),
