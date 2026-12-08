@@ -6,6 +6,7 @@
 // the public @causyne/agent package from the npm registry.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import https from 'node:https';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
@@ -18,9 +19,15 @@ import { probeOsKeychain, resolveKeychainMode } from './osKeychain.js';
 import { loadEnterprisePolicy } from './enterprisePolicy.js';
 import { listLocalOllamaDiskModels } from './zeroCostRouting.js';
 const PACKAGE_NAME = '@causyne/agent';
-const REGISTRY_LATEST = 'https://registry.npmjs.org/@causyne%2fagent/latest';
+const REGISTRY_ORIGIN = 'https://registry.npmjs.org';
+const REGISTRY_LATEST = `${REGISTRY_ORIGIN}/@causyne%2fagent/latest`;
 const DEFAULT_CHECK_INTERVAL_MS = 0; // A bare 'causyne' checks the published version on every launch
 const ERROR_RETRY_INTERVAL_MS = 2 * 60 * 1000; // 2 minutes retry on network error
+const DEFAULT_REGISTRY_TIMEOUT_MS = 8000; // 8s per transport attempt for global/mobile/VPN networks
+const EXPLICIT_REGISTRY_TIMEOUT_MS = 15000; // 15s for explicit `causyne update` / `doctor`
+const MAX_REGISTRY_RESPONSE_BYTES = 256 * 1024; // 256 KiB ceiling for registry JSON payload
+const NPM_INSTALL_TIMEOUT_MS = 120_000; // 2 minutes cap so dead sockets never hang startup
+const RECENT_FAILURE_NOTICE_WINDOW_MS = 60 * 1000;
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 function updateStateFile(options = {}) {
     if (options.stateFile)
@@ -79,20 +86,36 @@ export function compareVersions(left, right) {
     }
     return 0;
 }
+function isEphemeralPackageCache(packageRoot) {
+    const normalized = packageRoot.replace(/\\/g, '/').toLowerCase();
+    return normalized.includes('/_npx/')
+        || normalized.includes('/.pnpm/')
+        || normalized.includes('/pnpm-store/')
+        || normalized.includes('/.yarn/');
+}
 function managedPrefix(packageRoot = PACKAGE_ROOT, env = process.env) {
     if (env.CAUSYNE_INSTALL_ROOT)
         return path.resolve(env.CAUSYNE_INSTALL_ROOT);
+    if (isEphemeralPackageCache(packageRoot))
+        return null;
+    const unixGlobalMarker = path.join('lib', 'node_modules', '@causyne', 'agent');
+    const flatMarker = path.join('node_modules', '@causyne', 'agent');
     const markers = [
-        path.join('lib', 'node_modules', '@causyne', 'agent'),
-        path.join('node_modules', '@causyne', 'agent')
+        { marker: unixGlobalMarker, requireNoProjectManifest: false },
+        { marker: flatMarker, requireNoProjectManifest: true }
     ];
-    for (const marker of markers) {
+    for (const { marker, requireNoProjectManifest } of markers) {
         const index = packageRoot.lastIndexOf(marker);
         const atBoundary = index === 0 || packageRoot[index - 1] === '/' || packageRoot[index - 1] === '\\';
         if (index >= 0 && atBoundary && index + marker.length === packageRoot.length) {
             const rawPrefix = packageRoot.slice(0, index);
             const root = path.parse(rawPrefix).root;
-            return rawPrefix === root ? rawPrefix : rawPrefix.replace(/[\\/]$/, '');
+            const cleanPrefix = rawPrefix === root ? rawPrefix : rawPrefix.replace(/[\\/]$/, '');
+            // Never mistake a project-local `my-app/node_modules/@causyne/agent` install for a global prefix.
+            if (requireNoProjectManifest && fs.existsSync(path.join(cleanPrefix, 'package.json'))) {
+                return null;
+            }
+            return cleanPrefix;
         }
     }
     return null;
@@ -231,28 +254,217 @@ export function verifyRegistryMetadataIntegrity(metadata, options = {}) {
         ...(attestationUrl ? { attestationUrl } : {})
     };
 }
+function describeNetworkError(error) {
+    if (!(error instanceof Error))
+        return String(error || 'unknown network error');
+    const cause = error.cause;
+    if (cause instanceof Error && cause.message && !error.message.includes(cause.message)) {
+        const code = cause.code;
+        return code ? `${error.message} (${code}: ${cause.message})` : `${error.message} (${cause.message})`;
+    }
+    return error.message;
+}
+function fetchRegistryMetadataIpv4(timeoutMs, externalSignal) {
+    return new Promise((resolve, reject) => {
+        const signal = externalSignal
+            ? AbortSignal.any([externalSignal, AbortSignal.timeout(timeoutMs)])
+            : AbortSignal.timeout(timeoutMs);
+        const req = https.get(REGISTRY_LATEST, {
+            family: 4,
+            rejectUnauthorized: true,
+            signal,
+            headers: {
+                accept: 'application/json',
+                'user-agent': `causyne/${getPackageVersion()}`
+            }
+        }, (res) => {
+            const status = res.statusCode ?? 0;
+            if (status >= 300 && status < 400) {
+                res.resume();
+                reject(new Error(`npm registry attempted unexpected redirect (HTTP ${status})`));
+                return;
+            }
+            if (status < 200 || status >= 300) {
+                res.resume();
+                reject(new Error(`npm registry returned HTTP ${status}`));
+                return;
+            }
+            const chunks = [];
+            let totalBytes = 0;
+            res.on('data', (chunk) => {
+                const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+                totalBytes += buf.length;
+                if (totalBytes > MAX_REGISTRY_RESPONSE_BYTES) {
+                    req.destroy(new Error('npm registry metadata response exceeded size limit'));
+                    return;
+                }
+                chunks.push(buf);
+            });
+            res.on('error', reject);
+            res.on('end', () => {
+                try {
+                    resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+                }
+                catch {
+                    reject(new Error('npm registry returned invalid JSON metadata'));
+                }
+            });
+        });
+        req.on('error', reject);
+    });
+}
+function sanitizeNpmChildEnv(baseEnv, npmCommand) {
+    const extraPaths = [path.dirname(process.execPath)];
+    if (npmCommand.includes('/') || npmCommand.includes('\\')) {
+        extraPaths.push(path.dirname(npmCommand));
+    }
+    const merged = reconcileWindowsPathEnv(baseEnv, extraPaths);
+    // Clear ambient prefix overrides that can silently divert `npm --global --prefix <dir>`.
+    delete merged.npm_config_prefix;
+    delete merged.NPM_CONFIG_PREFIX;
+    return merged;
+}
+function fetchRegistryMetadataViaNpm(env, timeoutMs, spawnSyncImpl) {
+    const npmCommand = resolveNpmExecutable(env);
+    const args = [
+        'view',
+        `${PACKAGE_NAME}@latest`,
+        '--json',
+        `--registry=${REGISTRY_ORIGIN}`,
+        '--prefer-online'
+    ];
+    const childEnv = sanitizeNpmChildEnv(env, npmCommand);
+    const runner = spawnSyncImpl || spawnSync;
+    const target = spawnSyncImpl
+        ? { command: npmCommand, args }
+        : resolveWindowsSpawnTarget(npmCommand, args, { env: childEnv });
+    const result = runner(target.command, target.args, {
+        shell: false,
+        stdio: 'pipe',
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: Math.max(timeoutMs, 10_000),
+        maxBuffer: 512 * 1024,
+        env: childEnv
+    });
+    if (result.error)
+        throw result.error;
+    if (result.status !== 0) {
+        const detail = String(result.stderr || result.stdout || '').trim().split(/\r?\n/)[0] || `npm view exited with status ${result.status}`;
+        throw new Error(detail);
+    }
+    const raw = String(result.stdout || '').trim();
+    if (!raw)
+        throw new Error('npm view returned empty metadata');
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed[parsed.length - 1] : parsed;
+}
 export async function latestPackageRelease(options = {}) {
     const fetchImpl = options.fetchImpl || globalThis.fetch;
     if (typeof fetchImpl !== 'function')
         throw new Error('This Node.js runtime has no fetch implementation.');
-    const timeoutMs = options.timeoutMs || 3500;
-    const signal = options.signal || AbortSignal.timeout(timeoutMs);
+    const timeoutMs = options.timeoutMs || DEFAULT_REGISTRY_TIMEOUT_MS;
     const env = options.env || process.env;
     const requireProvenance = options.requireProvenance
         ?? (env.CAUSYNE_REQUIRE_PROVENANCE === '1' || env.CAUSYNE_REQUIRE_PROVENANCE === 'true');
-    const response = await fetchImpl(REGISTRY_LATEST, {
-        headers: { accept: 'application/json', 'user-agent': `causyne/${getPackageVersion()}` },
-        redirect: 'error',
-        signal
-    });
-    if (!response.ok)
-        throw new Error(`npm registry returned HTTP ${response.status}`);
-    const metadata = await response.json();
-    return verifyRegistryMetadataIntegrity(metadata, { requireProvenance });
+    const allowFallbacks = options.allowFallbacks ?? (!options.fetchImpl);
+    const attemptErrors = [];
+    // Stage 1: Standard Node fetch (fast path when dual-stack / warm DNS works)
+    try {
+        const signal = options.signal || AbortSignal.timeout(timeoutMs);
+        const response = await fetchImpl(REGISTRY_LATEST, {
+            headers: { accept: 'application/json', 'user-agent': `causyne/${getPackageVersion()}` },
+            redirect: 'error',
+            signal
+        });
+        if (!response.ok) {
+            const httpErr = new Error(`npm registry returned HTTP ${response.status}`);
+            // Permanent 4xx errors (other than 408 timeout / 429 rate limit) do not benefit from transport fallback.
+            if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
+                throw httpErr;
+            }
+            throw httpErr;
+        }
+        const metadata = await response.json();
+        return verifyRegistryMetadataIntegrity(metadata, { requireProvenance });
+    }
+    catch (error) {
+        const message = describeNetworkError(error);
+        const isPermanentHttp = /returned HTTP 4(?!08\b|29\b)\d\d/.test(message);
+        if (!allowFallbacks || options.signal?.aborted || isPermanentHttp) {
+            throw error;
+        }
+        attemptErrors.push(`fetch: ${message}`);
+    }
+    // Stage 2: Direct IPv4 HTTPS fallback (recovers from broken dual-stack IPv6 routes & ISP blackholes)
+    try {
+        const metadata = options.ipv4FallbackImpl
+            ? await options.ipv4FallbackImpl(timeoutMs, options.signal)
+            : await fetchRegistryMetadataIpv4(timeoutMs, options.signal);
+        return verifyRegistryMetadataIntegrity(metadata, { requireProvenance });
+    }
+    catch (error) {
+        if (options.signal?.aborted)
+            throw error;
+        attemptErrors.push(`ipv4: ${describeNetworkError(error)}`);
+    }
+    // Stage 3: Read-only `npm view` fallback (honors corporate .npmrc proxies & custom CA bundles)
+    try {
+        const metadata = options.npmViewFallbackImpl
+            ? options.npmViewFallbackImpl(timeoutMs)
+            : fetchRegistryMetadataViaNpm(env, timeoutMs, options.spawnSyncImpl);
+        return verifyRegistryMetadataIntegrity(metadata, { requireProvenance });
+    }
+    catch (error) {
+        attemptErrors.push(`npm: ${describeNetworkError(error)}`);
+        throw new Error(`Could not reach npm registry (${attemptErrors.join('; ')})`);
+    }
 }
 export async function latestPackageVersion(options = {}) {
     const release = await latestPackageRelease(options);
     return release.version;
+}
+function readPackageVersionAt(rootDir) {
+    try {
+        const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
+        if (pkg.name === PACKAGE_NAME && typeof pkg.version === 'string' && versionParts(pkg.version)) {
+            return pkg.version;
+        }
+    }
+    catch {
+        // ignore missing/unreadable candidate
+    }
+    return null;
+}
+function locateInstalledPackageRoot(info, expectedVersion) {
+    const candidates = [info.packageRoot];
+    if (info.prefix) {
+        candidates.push(path.join(info.prefix, 'lib', 'node_modules', '@causyne', 'agent'), path.join(info.prefix, 'node_modules', '@causyne', 'agent'));
+    }
+    const seen = new Set();
+    for (const dir of candidates) {
+        const resolved = path.resolve(dir);
+        if (seen.has(resolved))
+            continue;
+        seen.add(resolved);
+        if (readPackageVersionAt(resolved) === expectedVersion) {
+            return resolved;
+        }
+    }
+    return null;
+}
+function formatInstallFailure(detail, info, targetVersion) {
+    if (/\b(?:EACCES|EPERM|EROFS)\b/i.test(detail)) {
+        const unixHint = `sudo npm install -g ${PACKAGE_NAME}@${targetVersion} --ignore-scripts`;
+        const winHint = `Run PowerShell as Administrator and execute: npm install -g ${PACKAGE_NAME}@${targetVersion} --ignore-scripts`;
+        return process.platform === 'win32'
+            ? `Permission denied updating ${info.prefix || info.packageRoot}. ${winHint}`
+            : `Permission denied updating ${info.prefix || info.packageRoot}. Run: ${unixHint} (or reinstall into ~/.causyne via causyne.com/install.sh).`;
+    }
+    if (/\bETIMEDOUT\b/i.test(detail)) {
+        return `npm install timed out while downloading ${PACKAGE_NAME}@${targetVersion}. Check network connectivity and run \`causyne update\`.`;
+    }
+    return detail;
 }
 function installLatest(info, options = {}) {
     if (!info.prefix) {
@@ -265,14 +477,11 @@ function installLatest(info, options = {}) {
     }
     const args = [
         'install', '--global', '--prefix', info.prefix,
-        `${PACKAGE_NAME}@${targetVersion}`, '--ignore-scripts', '--no-audit', '--no-fund'
+        `${PACKAGE_NAME}@${targetVersion}`,
+        '--ignore-scripts', '--no-audit', '--no-fund',
+        '--prefer-online', '--fetch-retries=2', '--fetch-retry-mintimeout=1000', '--fetch-retry-maxtimeout=5000'
     ];
-    // Prepend the directory containing node and npm to PATH so child npm executes smoothly
-    const extraPaths = [path.dirname(process.execPath)];
-    if (info.npmCommand.includes('/') || info.npmCommand.includes('\\')) {
-        extraPaths.push(path.dirname(info.npmCommand));
-    }
-    const env = reconcileWindowsPathEnv(options.env || process.env, extraPaths);
+    const env = sanitizeNpmChildEnv(options.env || process.env, info.npmCommand);
     const target = options.spawnSyncImpl
         ? { command: info.npmCommand, args }
         : resolveWindowsSpawnTarget(info.npmCommand, args, { env });
@@ -281,13 +490,15 @@ function installLatest(info, options = {}) {
         stdio: options.verbose ? 'inherit' : 'pipe',
         encoding: 'utf8',
         windowsHide: true,
+        timeout: NPM_INSTALL_TIMEOUT_MS,
         env
     });
-    if (result.error)
-        throw result.error;
+    if (result.error) {
+        throw new Error(formatInstallFailure(describeNetworkError(result.error), info, targetVersion));
+    }
     if (result.status !== 0) {
         const detail = String(result.stderr || result.stdout || '').trim();
-        throw new Error(detail || `npm exited with status ${result.status}`);
+        throw new Error(formatInstallFailure(detail || `npm exited with status ${result.status}`, info, targetVersion));
     }
 }
 export async function checkForUpdate(options = {}) {
@@ -305,32 +516,110 @@ export async function runSelfUpdate(verbose = false, options = {}) {
     const info = installationInfo(options);
     if (!info.managed) {
         if (verbose)
-            UI.printInfo('This is a source checkout. Update it with Git; Causyne will not rewrite developer source.');
+            UI.printInfo('This is a source checkout or project-local install. Update it with Git or your project package manager; Causyne will not rewrite developer source.');
         return { updated: false, reason: 'source-checkout', ...info };
     }
+    const effectiveTimeoutMs = options.timeoutMs ?? (verbose ? EXPLICIT_REGISTRY_TIMEOUT_MS : DEFAULT_REGISTRY_TIMEOUT_MS);
+    const current = options.currentVersion || getPackageVersion();
     try {
-        const status = await checkForUpdate(options);
+        options.onProgress?.({ stage: 'checking', current });
+        const status = await checkForUpdate({ ...options, timeoutMs: effectiveTimeoutMs });
         if (!status.available) {
             writeState({ checkedAt: Date.now(), latest: status.latest }, options);
             if (verbose)
                 UI.printSuccess(`Causyne ${status.current} is up to date.`);
             return { updated: false, reason: 'current', ...status, ...info };
         }
+        options.onProgress?.({ stage: 'installing', current: status.current, latest: status.latest });
         if (verbose)
             UI.printInfo(`Updating Causyne ${status.current} → ${status.latest}...`);
         installLatest(info, { ...options, version: status.latest, verbose });
+        let installedPackageRoot = info.packageRoot;
+        if (!options.spawnSyncImpl) {
+            const verifiedRoot = locateInstalledPackageRoot(info, status.latest);
+            if (!verifiedRoot) {
+                throw new Error(`npm completed, but ${PACKAGE_NAME}@${status.latest} was not verified on disk under ${info.prefix || info.packageRoot}. Run \`causyne update\` or reinstall.`);
+            }
+            installedPackageRoot = verifiedRoot;
+        }
         writeState({ checkedAt: Date.now(), latest: status.latest, installedAt: Date.now() }, options);
         if (verbose)
             UI.printSuccess(`Updated to Causyne ${status.latest}.`);
-        return { updated: true, ...status, ...info };
+        return { updated: true, installedPackageRoot, ...status, ...info };
     }
     catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        writeState({ checkedAt: Date.now(), error: message }, options);
+        const prevState = readState(options);
+        writeState({
+            checkedAt: Date.now(),
+            ...(prevState.latest ? { latest: prevState.latest } : {}),
+            error: message
+        }, options);
         if (verbose)
             UI.printError(`Update failed: ${message}`);
         return { updated: false, reason: 'failed', error: message, ...info };
     }
+}
+export function readUpdateNotice(options = {}) {
+    const env = options.env || process.env;
+    if (env.CAUSYNE_DISABLE_AUTOUPDATE === '1' || env.CAUSYNE_DISABLE_AUTOUPDATE === 'true') {
+        return null;
+    }
+    const current = options.currentVersion || getPackageVersion();
+    const state = readState(options);
+    const now = options.now ?? Date.now();
+    if (state.latest && compareVersions(state.latest, current) > 0) {
+        return {
+            kind: 'available',
+            current,
+            latest: state.latest,
+            bannerText: `v${state.latest} available (/update)`,
+            detailText: `Causyne Agent v${state.latest} is available (installed v${current}). Run /update or \`causyne update\`.`
+        };
+    }
+    const startupStatus = String(env.CAUSYNE_STARTUP_UPDATE_STATUS || '').trim();
+    if (startupStatus.startsWith('failed:')) {
+        const reason = startupStatus.slice('failed:'.length).trim() || 'network unavailable';
+        return {
+            kind: 'failed',
+            current,
+            error: reason,
+            bannerText: 'update check failed (/update)',
+            detailText: `Startup update check failed (${reason}). Run /update or \`causyne update\`.`
+        };
+    }
+    if (state.error && Number.isFinite(state.checkedAt) && (now - state.checkedAt) >= 0 && (now - state.checkedAt) <= RECENT_FAILURE_NOTICE_WINDOW_MS) {
+        return {
+            kind: 'failed',
+            current,
+            error: state.error,
+            bannerText: 'update check failed (/update)',
+            detailText: `Last update check failed (${state.error}). Run /update or \`causyne update\`.`
+        };
+    }
+    return null;
+}
+/**
+ * Non-blocking read-only update metadata refresh for fast-launch entrypoints
+ * such as Web Studio (`causyne web`). Never modifies files on disk.
+ */
+export function refreshUpdateStateInBackground(options = {}) {
+    const env = options.env || process.env;
+    if (env.NODE_TEST_CONTEXT
+        || env.CAUSYNE_DISABLE_AUTOUPDATE === '1'
+        || env.CAUSYNE_DISABLE_AUTOUPDATE === 'true') {
+        return Promise.resolve();
+    }
+    const info = installationInfo(options);
+    if (!info.managed)
+        return Promise.resolve();
+    return checkForUpdate({ ...options, timeoutMs: options.timeoutMs ?? DEFAULT_REGISTRY_TIMEOUT_MS })
+        .then((status) => {
+        writeState({ checkedAt: Date.now(), latest: status.latest }, options);
+    })
+        .catch(() => {
+        // Best-effort read-only metadata refresh; never interrupt Web Studio startup.
+    });
 }
 /** Check on every launch by default; an explicit env interval may opt into caching. */
 export async function startUpdateChecker(options = {}) {
@@ -367,7 +656,7 @@ export async function diagnoseInstallation(options = {}) {
     const info = installationInfo(options);
     let update;
     try {
-        update = await checkForUpdate(options);
+        update = await checkForUpdate({ ...options, timeoutMs: options.timeoutMs ?? EXPLICIT_REGISTRY_TIMEOUT_MS });
     }
     catch (error) {
         const message = error instanceof Error ? error.message : String(error);
