@@ -14,7 +14,7 @@ import {
   parseVariantOption
 } from './headlessCli.js';
 import { runLicenseCommand } from './licensing/entitlements.js';
-import { runSelfUpdate, diagnoseInstallation, formatDoctorReport } from './autoUpdate.js';
+import { runSelfUpdate, checkForUpdate, diagnoseInstallation, formatDoctorReport, refreshUpdateStateInBackground } from './autoUpdate.js';
 import { printContextReport, printUsageReport, printCheckpoints, printUndo, buildStatusText, printReport } from './reporting.js';
 import { runCommand } from './commands.js';
 import { resolveInvocation } from './tui/invocation.js';
@@ -172,8 +172,26 @@ program
 program
   .command('update')
   .description('Check for and install the latest Causyne Agent release')
-  .action(async () => {
-    await runSelfUpdate(true);
+  .option('--check', 'Check for a newer release without installing')
+  .action(async (options: { check?: boolean }) => {
+    if (options?.check) {
+      try {
+        const status = await checkForUpdate({ timeoutMs: 15_000 });
+        if (status.available) {
+          console.log(`Update available: Causyne Agent ${status.current} → ${status.latest}. Run \`causyne update\` to install.`);
+        } else {
+          console.log(`Causyne Agent ${status.current} is up to date.`);
+        }
+      } catch (err) {
+        console.error(`Update check failed: ${err instanceof Error ? err.message : String(err)}`);
+        process.exitCode = 1;
+      }
+      return;
+    }
+    const result = await runSelfUpdate(true, { force: true });
+    if (result.reason === 'failed') {
+      process.exitCode = 1;
+    }
   });
 
 program
@@ -253,6 +271,7 @@ program
     const parsedPort = Number.parseInt(String(options.port ?? '0'), 10);
     const port = Number.isInteger(parsedPort) && parsedPort >= 0 && parsedPort <= 65535 ? parsedPort : 0;
     const workspaceRoot = options.dir ? resolveUserPath(String(options.dir)) : process.cwd();
+    void refreshUpdateStateInBackground();
     const startupGraceMs = options.startupGrace ? Number.parseInt(String(options.startupGrace), 10) : undefined;
     const closeGraceMs = options.closeGrace ? Number.parseInt(String(options.closeGrace), 10) : undefined;
 

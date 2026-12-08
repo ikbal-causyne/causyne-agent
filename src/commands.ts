@@ -66,6 +66,7 @@ import { execFileSync } from 'node:child_process';
 import { runCopyCommand, runPasteCommand } from './tui/chatboxClipboard.js';
 import { loadLocalImageAttachment, formatByteSize } from './tui/clipboardImage.js';
 import { getPackageVersion } from './version.js';
+import { checkForUpdate, readUpdateNotice, runSelfUpdate } from './autoUpdate.js';
 import { listGroups } from './checkpoints.js';
 import * as pluginManagerMod from './plugins/pluginManager.js';
 const listPlugins = (pluginManagerMod as any).listPlugins as () => any[];
@@ -4118,6 +4119,41 @@ export const COMMANDS: SlashCommandDefinition[] = [
   },
 
   {
+    name: 'update',
+    aliases: ['upgrade'],
+    scope: 'local',
+    usage: '/update [--check]',
+    description: 'Check for or install the latest Causyne Agent release',
+    dialogTitle: 'Update',
+    run: async (argv) => {
+      const checkOnly = argv.includes('--check');
+      if (checkOnly) {
+        try {
+          const check = await checkForUpdate({ timeoutMs: 15_000 });
+          if (check.available) {
+            return ok(`Update available: Causyne Agent v${check.current} → v${check.latest}. Run /update to install.`);
+          }
+          return ok(`Causyne Agent v${check.current} is up to date.`);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          return fail(`Update check failed: ${msg}`);
+        }
+      }
+      const res = await runSelfUpdate(false, { force: true, timeoutMs: 15_000 });
+      if (res.updated) {
+        return ok(`Updated Causyne Agent v${res.current || getPackageVersion()} → v${res.latest}. Restart \`causyne\` to run the new version.`);
+      }
+      if (res.reason === 'current') {
+        return ok(`Causyne Agent v${res.current || getPackageVersion()} is already up to date.`);
+      }
+      if (res.reason === 'source-checkout') {
+        return ok('This is a source checkout or project-local install. Update with Git or your project package manager.');
+      }
+      return fail(`Update failed: ${res.error || 'unknown error'}`);
+    }
+  },
+
+  {
     name: 'version',
     aliases: ['v', 'about'],
     scope: 'local',
@@ -4127,14 +4163,19 @@ export const COMMANDS: SlashCommandDefinition[] = [
     run: async () => {
       const version = getPackageVersion();
       const config = loadConfig();
-      return ok([
+      const updateNotice = readUpdateNotice({ currentVersion: version });
+      const lines = [
         `Causyne Agent v${version}`,
         `  Runtime  : Node.js ${process.version} (${process.platform} ${process.arch})`,
         `  Provider : ${config.provider || 'default'}`,
         `  Model    : ${config.model || 'default'}`,
         `  License  : Business Source License 1.1 (BUSL-1.1)`,
         `  Website  : https://causyne.com`
-      ].join('\n'));
+      ];
+      if (updateNotice?.kind === 'available' && updateNotice.latest) {
+        lines.push(`  Update   : v${updateNotice.latest} available — run /update`);
+      }
+      return ok(lines.join('\n'));
     }
   },
 
