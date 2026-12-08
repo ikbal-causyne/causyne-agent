@@ -36,6 +36,7 @@ export async function loadHealth(): Promise<void> {
     workspaceName?: string;
     previewBaseUrl?: string;
     version?: string;
+    updateNotice?: { kind: 'available'; current: string; latest: string } | null;
   } | null;
   if (!data) {
     dom.wsMetaEl.textContent = 'Invalid server response';
@@ -47,7 +48,13 @@ export async function loadHealth(): Promise<void> {
   state.previewBaseUrl = data.previewBaseUrl || '';
   dom.wsNameEl.textContent = data.workspaceName || 'Workspace';
   dom.wsNameEl.title = data.workspaceRoot || data.workspaceName || 'Workspace';
-  dom.wsMetaEl.textContent = `v${data.version || ''}`;
+  if (data.updateNotice?.kind === 'available' && data.updateNotice.latest) {
+    dom.wsMetaEl.textContent = `v${data.version || ''} · v${data.updateNotice.latest} available`;
+    dom.wsMetaEl.title = `Causyne Agent v${data.updateNotice.latest} is available. Run "causyne update" to upgrade.`;
+  } else {
+    dom.wsMetaEl.textContent = `v${data.version || ''}`;
+    dom.wsMetaEl.title = `Causyne Agent v${data.version || ''}`;
+  }
   setStartWorkspaceLabel(data.workspaceName || 'Workspace');
   reloadSearchPrefsForWorkspace();
   if (dom.settingsWsPath) dom.settingsWsPath.textContent = data.workspaceRoot || '';

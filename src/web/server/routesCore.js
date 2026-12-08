@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { applyProviderOverrides, loadConfig, resolveProviderApiKey, saveConfig } from '../../config.js';
 import { detectZeroCostProviders } from '../../zeroCostRouting.js';
+import { readUpdateNotice } from '../../autoUpdate.js';
 import { DEFAULT_MODEL_BY_PROVIDER, MODEL_CATALOGUE } from '../../modelCatalogue.js';
 import { getAvailableProvidersOverview, resolveAvailableProvidersOverview } from '../../dynamicCatalogue.js';
 import { reconcileConfigVariant } from '../../modelVariants.js';
@@ -44,9 +45,14 @@ export async function handleCoreRoutes(req, res, parsedUrl, ctx) {
         const config = loadConfig();
         const zeroCost = await detectZeroCostProviders({ config, probeOllama: false });
         const readyZeroCost = zeroCost.filter((z) => z.readiness === 'ready');
+        const cachedUpdate = readUpdateNotice({ currentVersion: ctx.version });
+        const updateNotice = cachedUpdate?.kind === 'available' && cachedUpdate.latest
+            ? { kind: 'available', current: cachedUpdate.current, latest: cachedUpdate.latest }
+            : null;
         sendJson(res, 200, {
             ok: true,
             version: ctx.version,
+            ...(updateNotice ? { updateNotice } : {}),
             workspaceRoot: ctx.workspaceRoot,
             workspaceName: path.basename(ctx.workspaceRoot),
             previewBaseUrl: ctx.previewBaseUrl,
