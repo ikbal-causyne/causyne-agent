@@ -17,6 +17,7 @@ export function configureFileTreeCallbacks(cbs) {
     treeCallbacks = cbs;
 }
 const dirCache = new Map();
+let dirLoadEpoch = 0;
 const expandedDirs = new Set();
 const searchExpandedDirs = new Set();
 let activeFilePath = null;
@@ -129,8 +130,9 @@ function appendHighlightedName(parent, name, query) {
 }
 async function fetchDirectoryLevel(dir, forceRefresh = false) {
     const existing = dirCache.get(dir);
-    if (existing && existing.status === 'ready' && !forceRefresh)
+    if (existing && (existing.status === 'ready' || existing.status === 'loading') && !forceRefresh)
         return;
+    const epoch = dirLoadEpoch;
     if (!existing) {
         dirCache.set(dir, { status: 'loading', entries: [], truncated: false, hiddenCount: 0 });
         renderAllTrees();
@@ -143,6 +145,8 @@ async function fetchDirectoryLevel(dir, forceRefresh = false) {
     const qs = params.toString() ? `?${params.toString()}` : '';
     try {
         const res = await fetch(apiUrl(`/api/files${qs}`), { headers: authHeaders() });
+        if (epoch !== dirLoadEpoch)
+            return;
         if (!res.ok) {
             dirCache.set(dir, {
                 status: 'error',
@@ -154,7 +158,20 @@ async function fetchDirectoryLevel(dir, forceRefresh = false) {
             renderAllTrees();
             return;
         }
-        const data = await res.json();
+        const data = await res.json().catch(() => null);
+        if (epoch !== dirLoadEpoch)
+            return;
+        if (!data) {
+            dirCache.set(dir, {
+                status: 'error',
+                entries: existing?.entries ?? [],
+                truncated: false,
+                hiddenCount: 0,
+                error: 'Received invalid folder listing.'
+            });
+            renderAllTrees();
+            return;
+        }
         dirCache.set(dir, {
             status: 'ready',
             entries: Array.isArray(data.entries) ? data.entries : [],
@@ -164,6 +181,8 @@ async function fetchDirectoryLevel(dir, forceRefresh = false) {
         renderAllTrees();
     }
     catch {
+        if (epoch !== dirLoadEpoch)
+            return;
         dirCache.set(dir, {
             status: 'error',
             entries: existing?.entries ?? [],
@@ -578,6 +597,7 @@ export async function refreshWorkspaceFileTree(dir = '', query = '') {
     if (dir) {
         expandedDirs.add(dir);
     }
+    dirLoadEpoch += 1;
     await fetchDirectoryLevel('', true);
     const openList = [...expandedDirs];
     await Promise.all(openList.map((d) => fetchDirectoryLevel(d, true)));
