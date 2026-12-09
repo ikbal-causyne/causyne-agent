@@ -86,12 +86,12 @@ function hostOneLayer<T>(build: (resolve: (value: T | null) => void) => unknown)
         onExit: () => finish(null)
       });
       prompt.start();
+      prompt.openLayer(build(finish));
     } catch {
+      try { if (prompt) prompt.stop(); } catch { /* already stopped */ }
       resolve(undefined); // signals "no TTY host" — caller falls back
       return;
     }
-
-    prompt.openLayer(build(finish));
   });
 }
 
@@ -118,18 +118,31 @@ export function fallbackQuestion(
     };
     rl.once('close', () => done(null));
     const safeQuestion = safeDisplay(String(question ?? ''));
-    rl.question(`${safeQuestion} `, (answer) => {
-      rl.close();
-      done(answer);
-    });
+    const promptText = `${safeQuestion} `;
+    let promptEchoed = false;
+    let newlineWritten = false;
     if (mask) {
-      // Suppress the echo of what is typed. `_writeToOutput` is readline's own
-      // hook for exactly this; the prompt itself still has to be drawn or the
-      // user sees nothing at all.
+      // Suppress the echo of what is typed before asking. `_writeToOutput` is
+      // readline's own hook; echo only the initial prompt once and the submit
+      // newline so secret characters can never leak even if safeQuestion is empty.
       rl._writeToOutput = function (text: string): void {
-        if (text.includes(safeQuestion) && rl.output) rl.output.write(text);
+        if (!rl.output) return;
+        if (!promptEchoed && text === promptText) {
+          promptEchoed = true;
+          rl.output.write(text);
+          return;
+        }
+        if (text === '\r\n' || text === '\n' || text === '\r') {
+          newlineWritten = true;
+          rl.output.write(text);
+        }
       };
     }
+    rl.question(promptText, (answer) => {
+      if (mask && !newlineWritten && rl.output) rl.output.write('\n');
+      done(answer);
+      rl.close();
+    });
   });
 }
 
@@ -190,7 +203,7 @@ export async function askText(options: AskTextOptions = {}): Promise<string | nu
     const problem = validate ? validate(answer) : null;
     if (!problem) return answer;
     console.log(`  ${safeDisplay(String(problem))}`);
-    value = answer;
+    value = mask ? '' : answer;
   }
   return null;
 }
