@@ -7,7 +7,7 @@ import { Layer, dialogHint, type LayerOptions } from './overlay.js';
 import { SelectList, type SelectListItem } from './selectList.js';
 import { LineEditor } from './lineEditor.js';
 import { paint, bold, dim, badge, GLYPHS } from './theme.js';
-import { truncate, wrap, visibleWidth, safeDisplay, shortenHome } from './text.js';
+import { truncate, wrap, visibleWidth, safeDisplay, shortenHome, stripAnsi } from './text.js';
 import { approvalDiff, type ApprovalDiffResult } from './diff.js';
 import { isChar, isMouseMotion } from './keys.js';
 import { readClipboardSync } from './clipboardSync.js';
@@ -258,7 +258,7 @@ export class InputLayer extends Layer {
       case 'char':  this.editor.insert(event.text); return 'handled';
       case 'paste': {
         // eslint-disable-next-line no-control-regex
-        const clean = String(event.text || '').replace(/[\x00-\x1f\x7f]+/g, '').trim().slice(0, MAX_DIALOG_PASTE_CHARS);
+        const clean = stripAnsi(String(event.text || '')).replace(/[\x00-\x1f\x7f-\x9f]+/g, '').trim().slice(0, MAX_DIALOG_PASTE_CHARS);
         if (clean) this.editor.insert(clean);
         return 'handled';
       }
@@ -277,7 +277,7 @@ export class InputLayer extends Layer {
           try { text = readClipboardSync() || ''; } catch { text = ''; }
           if (text) {
             // eslint-disable-next-line no-control-regex
-            const clean = String(text).replace(/[\x00-\x1f\x7f]+/g, '').trim().slice(0, MAX_DIALOG_PASTE_CHARS);
+            const clean = stripAnsi(String(text)).replace(/[\x00-\x1f\x7f-\x9f]+/g, '').trim().slice(0, MAX_DIALOG_PASTE_CHARS);
             if (clean) this.editor.insert(clean);
           }
           return 'handled';
@@ -431,10 +431,10 @@ export class TextLayer extends Layer {
 
   override key(event: any): string | null {
     if (!event) return null;
+    if (isChar(event, 'q')) return 'close';
     const page = Math.max(1, (this.viewHeight || this.height) - 1);
     switch (event.name) {
-      case 'escape':
-      case 'q':        return 'close';
+      case 'escape':   return 'close';
       case 'wheel':
         if (event.wheel?.direction === 'up') this.scroll = Math.max(0, this.scroll - 1);
         else if (event.wheel?.direction === 'down') this.scroll++;
@@ -772,7 +772,7 @@ export class DecisionLayer extends Layer {
       const value = cleanDialogText(raw);
       rows.push(truncate(`${paint('accent', `${GLYPHS.arrow} `)}${value || dim('Describe the direction you want')}`, safeWidth, GLYPHS.ellipsis));
       const rendered = rows.length > safeHeight ? rows.slice(rows.length - safeHeight) : rows;
-      const before = visibleWidth(cleanDialogText(raw.slice(0, this.editor.col)));
+      const before = visibleWidth(cleanDialogText(Array.from(raw).slice(0, this.editor.col).join('')));
       this.cursor = {
         x: Math.min(Math.max(0, safeWidth - 1), 2 + before),
         y: Math.max(0, rendered.length - 1)
