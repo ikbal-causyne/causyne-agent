@@ -217,25 +217,35 @@ export function startCausyneRotor(options: RotorOptions & { fps?: number | undef
   let stopped = false;
   let lastLines = 0;
 
+  const safeWrite = (chunk: string): void => {
+    try { stdout.write(chunk); } catch { /* stdout closed */ }
+  };
+  const restoreCursor = (): void => {
+    safeWrite('\x1b[?25h');
+  };
+
   function draw(): void {
     const frame = renderCausyneRotor(Date.now() - started, { ...options, color });
     const lines = frame.split('\n');
     // Redraw only our reserved lines, never clear the whole terminal.
-    if (lastLines > 0) stdout.write(`\x1b[${lastLines}A\r`);
-    stdout.write(lines.map((line) => `\x1b[2K${line}\n`).join(''));
+    if (lastLines > 0) safeWrite(`\x1b[${lastLines}A\r`);
+    safeWrite(lines.map((line) => `\x1b[2K${line}\n`).join(''));
     lastLines = lines.length;
   }
 
-  stdout.write('\x1b[?25l'); // temporarily hide cursor
+  process.once('exit', restoreCursor);
+  safeWrite('\x1b[?25l'); // temporarily hide cursor
   draw();
   const timer = setInterval(draw, Math.round(1000 / fps));
+  if (typeof timer.unref === 'function') timer.unref();
 
   return {
     stop(): void {
       if (stopped) return;
       stopped = true;
       clearInterval(timer);
-      stdout.write('\x1b[?25h'); // restore cursor
+      process.removeListener('exit', restoreCursor);
+      restoreCursor(); // restore cursor
     },
   };
 }
