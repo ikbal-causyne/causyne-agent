@@ -170,10 +170,22 @@ function renderMentionList(): void {
   });
 }
 
+let mentionFetchSeq = 0;
+let mentionAbort: AbortController | null = null;
+
+function cancelPendingMentionFetch(): void {
+  mentionFetchSeq += 1;
+  if (mentionAbort) {
+    try { mentionAbort.abort(); } catch { /* ignore */ }
+    mentionAbort = null;
+  }
+}
+
 async function checkAtMention(): Promise<void> {
   const val = dom.promptInput.value || '';
   const trimmedLeft = val.trimStart();
   if (trimmedLeft.startsWith('/') && !trimmedLeft.includes(' ') && state.cliCommands.length > 0) {
+    cancelPendingMentionFetch();
     const q = trimmedLeft.slice(1).toLowerCase();
     state.mentionMode = 'command';
     const prefixHits = state.cliCommands.filter((c) => c.name.toLowerCase().startsWith(q));
@@ -194,18 +206,33 @@ async function checkAtMention(): Promise<void> {
   const before = val.slice(0, pos);
   const atIdx = before.lastIndexOf('@');
   if (atIdx < 0 || (atIdx > 0 && !/\s/.test(before[atIdx - 1] || ''))) {
+    cancelPendingMentionFetch();
     state.mentionItems = [];
     state.mentionStart = -1;
     dom.mentionPopover.classList.remove('open');
     return;
   }
   const query = before.slice(atIdx + 1);
-  if (/\s/.test(query)) { dom.mentionPopover.classList.remove('open'); return; }
+  if (/\s/.test(query)) {
+    cancelPendingMentionFetch();
+    state.mentionItems = [];
+    dom.mentionPopover.classList.remove('open');
+    return;
+  }
+  cancelPendingMentionFetch();
+  const seq = mentionFetchSeq;
+  const controller = new AbortController();
+  mentionAbort = controller;
   state.mentionMode = 'file';
   state.mentionStart = atIdx;
-  const res = await fetch(apiUrl(`/api/files?q=${encodeURIComponent(query)}`), { headers: authHeaders() }).catch(() => null);
-  if (!res || !res.ok) return;
-  const data = await res.json() as { entries?: WorkspaceEntry[] };
+  const res = await fetch(apiUrl(`/api/files?q=${encodeURIComponent(query)}`), {
+    headers: authHeaders(),
+    signal: controller.signal
+  }).catch(() => null);
+  if (mentionAbort === controller) mentionAbort = null;
+  if (seq !== mentionFetchSeq || !res || !res.ok) return;
+  const data = await res.json().catch(() => null) as { entries?: WorkspaceEntry[] } | null;
+  if (seq !== mentionFetchSeq || !data) return;
   state.mentionItems = (data.entries || []).filter((x) => x.type === 'file').slice(0, 8);
   state.mentionIndex = 0;
   renderMentionList();
@@ -246,6 +273,7 @@ export function bindComposerEvents(): void {
       }
       if (e.key === 'Escape') {
         e.preventDefault();
+        cancelPendingMentionFetch();
         dom.mentionPopover.classList.remove('open');
         return;
       }
@@ -268,6 +296,8 @@ export function bindComposerEvents(): void {
         : `Apply the ${comments.length} attached inline review comment${comments.length === 1 ? '' : 's'} with full awareness of the referenced file${comments.length === 1 ? '' : 's'}.`
     );
     const toAttach = state.attachments.slice();
+    cancelPendingMentionFetch();
+    dom.mentionPopover.classList.remove('open');
     dom.promptInput.value = '';
     state.attachments = [];
     state.inlineComments = [];
