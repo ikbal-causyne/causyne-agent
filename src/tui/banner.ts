@@ -8,7 +8,7 @@
  */
 import { homedir } from 'node:os';
 import { formatPermissionPresetLabel } from '../permissionPresets.js';
-import { safeDisplay } from './text.js';
+import { safeDisplay, truncate, visibleWidth } from './text.js';
 
 function cleanMeta(value: unknown): string {
   return safeDisplay(typeof value === 'string' ? value : String(value ?? ''))
@@ -249,9 +249,9 @@ function cells(px: Canvas, caps: Caps): string[] {
 }
 function txt(str: string, key: Key, caps: Caps, maxw?: number, bold?: boolean): string {
   if (maxw !== undefined) {
-    const limit = Number.isFinite(maxw) ? Math.floor(maxw) : maxw === Number.POSITIVE_INFINITY ? str.length : 0;
+    const limit = Number.isFinite(maxw) ? Math.floor(maxw) : maxw === Number.POSITIVE_INFINITY ? Number.POSITIVE_INFINITY : 0;
     if (limit <= 0) return '';
-    if (str.length > limit) str = str.slice(0, Math.max(0, limit - 1)) + (caps.unicode ? '…' : '~');
+    if (visibleWidth(str) > limit) str = truncate(str, limit, caps.unicode ? '…' : '~');
   }
   if (caps.color === 'none') return str;
   return ESC + (bold ? '1;' : '') + fgCode(key, caps.color) + 'm' + str + RESET;
@@ -259,10 +259,25 @@ function txt(str: string, key: Key, caps: Caps, maxw?: number, bold?: boolean): 
 
 // ---- Status line ----------------------------------------------------------------------------------------
 function shortPath(p: string, maxw: number): string {
+  const limit = Number.isFinite(maxw) ? Math.floor(maxw) : 0;
+  if (limit <= 0) return '';
   const home = homedir();
   if (home && (p === home || p.startsWith(home + '/') || p.startsWith(home + '\\'))) p = '~' + p.slice(home.length);
-  if (p.length <= maxw) return p;
-  return (maxw > 4 ? '...' : '') + p.slice(p.length - Math.max(1, maxw - 3));
+  if (visibleWidth(p) <= limit) return p;
+  const prefix = limit > 4 ? '...' : '';
+  const budget = Math.max(0, limit - prefix.length);
+  if (budget === 0) return prefix.slice(0, limit);
+  const chars = Array.from(p);
+  let tail = '';
+  let used = 0;
+  for (let i = chars.length - 1; i >= 0; i--) {
+    const ch = chars[i]!;
+    const w = visibleWidth(ch);
+    if (used + w > budget) break;
+    tail = ch + tail;
+    used += w;
+  }
+  return prefix + tail;
 }
 function statusLine(info: BannerInfo, maxw: number, unicode: boolean): string {
   const sep = unicode ? '  ·  ' : '  |  ';
@@ -281,9 +296,9 @@ function statusLine(info: BannerInfo, maxw: number, unicode: boolean): string {
     safeMode,
     safeCwd
   ].filter(Boolean);
-  const fits = (): boolean => parts.join(sep).length <= maxw;
+  const fits = (): boolean => visibleWidth(parts.join(sep)) <= maxw;
   if (!fits() && safeCwd) {
-    const others = parts.slice(0, -1).join(sep).length + (parts.length > 1 ? sep.length : 0);
+    const others = visibleWidth(parts.slice(0, -1).join(sep)) + (parts.length > 1 ? visibleWidth(sep) : 0);
     parts[parts.length - 1] = shortPath(safeCwd, Math.max(8, maxw - others));
   }
   while (!fits() && parts.length > 1) parts.pop();
@@ -457,9 +472,9 @@ export function fitHints(parts: string[], width: number, fallback: string): stri
   const limit = Math.floor(width);
   if (limit <= 0) return '';
   const kept = safeParts.slice();
-  while (kept.length > 1 && kept.join(separator).length > limit) kept.pop();
+  while (kept.length > 1 && visibleWidth(kept.join(separator)) > limit) kept.pop();
   const line = kept.join(separator);
-  if (line.length <= limit) return line;
+  if (visibleWidth(line) <= limit) return line;
   const safeFallback = typeof fallback === 'string' ? fallback : '';
-  return safeFallback.length <= limit ? safeFallback : safeFallback.slice(0, limit);
+  return visibleWidth(safeFallback) <= limit ? safeFallback : truncate(safeFallback, limit, '');
 }
