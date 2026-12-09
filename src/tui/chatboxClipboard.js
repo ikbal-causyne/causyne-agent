@@ -145,6 +145,8 @@ export function pasteIntoChatbox(prompt, fallbackText) {
     }
     // 5. Fallback to editor killRing
     if (prompt.editor.killRing) {
+        if (!fits(prompt.editor.killRing))
+            return { success: false, notice: prompt.notice, text: '' };
         prompt.editor.insert(prompt.editor.killRing);
         if (typeof prompt.refreshCompletion === 'function') {
             prompt.refreshCompletion();
@@ -190,6 +192,15 @@ export function extractLastAssistantTurn(loop) {
     }
     return '';
 }
+function copyTextWithFallback(text, prompt) {
+    const copiedToClipboard = copyToClipboard(text);
+    let savedToKillRing = false;
+    if (prompt && 'killRing' in prompt.editor) {
+        prompt.editor.killRing = text;
+        savedToKillRing = true;
+    }
+    return { copiedToClipboard, savedToKillRing };
+}
 /**
  * Command implementation for /copy.
  */
@@ -200,12 +211,22 @@ export function runCopyCommand(argv, ctx) {
         if (!lastTurn) {
             return { ok: false, output: 'No assistant response found in this session to copy.' };
         }
-        copyToClipboard(lastTurn);
+        const { copiedToClipboard, savedToKillRing } = copyTextWithFallback(lastTurn, ctx.prompt);
+        if (!copiedToClipboard && !savedToKillRing) {
+            return { ok: false, output: 'Failed to write last assistant response to system clipboard.' };
+        }
         if (ctx.prompt) {
-            ctx.prompt.notice = 'copied last assistant response to clipboard';
+            ctx.prompt.notice = copiedToClipboard
+                ? 'copied last assistant response to clipboard'
+                : 'copied last assistant response to kill-ring';
             ctx.prompt.scheduleDraw();
         }
-        return { ok: true, output: `Copied last assistant response (${lastTurn.length} characters) to clipboard.` };
+        return {
+            ok: true,
+            output: copiedToClipboard
+                ? `Copied last assistant response (${lastTurn.length} characters) to clipboard.`
+                : `Copied last assistant response (${lastTurn.length} characters) to kill-ring (system clipboard unavailable).`
+        };
     }
     if (target === 'input') {
         if (!ctx.prompt || ctx.prompt.editor.isEmpty) {
@@ -214,31 +235,49 @@ export function runCopyCommand(argv, ctx) {
         const res = copyChatboxInput(ctx.prompt);
         return {
             ok: res.success,
-            output: res.success ? 'Copied chatbox input to clipboard.' : 'Chatbox input is currently empty.'
+            output: res.success ? 'Copied chatbox input to clipboard.' : (res.notice || 'Chatbox input is currently empty.')
         };
     }
     if (argv.length > 0) {
         const customText = argv.join(' ');
-        copyToClipboard(customText);
+        const { copiedToClipboard, savedToKillRing } = copyTextWithFallback(customText, ctx.prompt);
+        if (!copiedToClipboard && !savedToKillRing) {
+            return { ok: false, output: 'Failed to write to system clipboard.' };
+        }
         if (ctx.prompt) {
-            ctx.prompt.notice = 'copied text to clipboard';
+            ctx.prompt.notice = copiedToClipboard ? 'copied text to clipboard' : 'copied text to kill-ring';
             ctx.prompt.scheduleDraw();
         }
-        return { ok: true, output: `Copied ${customText.length} characters to clipboard.` };
+        return {
+            ok: true,
+            output: copiedToClipboard
+                ? `Copied ${customText.length} characters to clipboard.`
+                : `Copied ${customText.length} characters to kill-ring (system clipboard unavailable).`
+        };
     }
     // Default: copy input if not empty, otherwise copy last assistant turn
     if (ctx.prompt && !ctx.prompt.editor.isEmpty) {
         const res = copyChatboxInput(ctx.prompt);
-        return { ok: res.success, output: res.success ? 'Copied chatbox input to clipboard.' : 'Failed to write to system clipboard.' };
+        return { ok: res.success, output: res.success ? 'Copied chatbox input to clipboard.' : (res.notice || 'Failed to write to system clipboard.') };
     }
     const lastTurn = extractLastAssistantTurn(ctx.loop);
     if (lastTurn) {
-        copyToClipboard(lastTurn);
+        const { copiedToClipboard, savedToKillRing } = copyTextWithFallback(lastTurn, ctx.prompt);
+        if (!copiedToClipboard && !savedToKillRing) {
+            return { ok: false, output: 'Failed to write last assistant response to system clipboard.' };
+        }
         if (ctx.prompt) {
-            ctx.prompt.notice = 'copied last assistant response to clipboard';
+            ctx.prompt.notice = copiedToClipboard
+                ? 'copied last assistant response to clipboard'
+                : 'copied last assistant response to kill-ring';
             ctx.prompt.scheduleDraw();
         }
-        return { ok: true, output: `Copied last assistant response (${lastTurn.length} characters) to clipboard.` };
+        return {
+            ok: true,
+            output: copiedToClipboard
+                ? `Copied last assistant response (${lastTurn.length} characters) to clipboard.`
+                : `Copied last assistant response (${lastTurn.length} characters) to kill-ring (system clipboard unavailable).`
+        };
     }
     return { ok: false, output: 'Nothing to copy. Chatbox input is empty and no previous responses exist.' };
 }
@@ -252,7 +291,10 @@ export function runPasteCommand(argv, ctx) {
     const explicitText = argv.length > 0 ? argv.join(' ') : undefined;
     const result = pasteIntoChatbox(ctx.prompt, explicitText);
     if (!result.success) {
-        return { ok: false, output: 'Clipboard is empty or unavailable.' };
+        const detail = result.notice && result.notice !== 'clipboard is empty'
+            ? result.notice
+            : 'Clipboard is empty or unavailable.';
+        return { ok: false, output: detail };
     }
     if (result.isImage) {
         return { ok: true, output: `Attached screenshot from clipboard (${result.text.trim()}).` };

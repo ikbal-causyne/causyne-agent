@@ -99,7 +99,7 @@ export function writeClipboardSync(value: string): boolean {
   if (typeof value !== 'string' || value.length === 0 || Buffer.byteLength(value) > 4_000_000) return false;
   
   // Emit OSC 52 to synchronize host terminal clipboard (local & SSH)
-  emitOsc52Copy(value);
+  const osc52Ok = emitOsc52Copy(value);
 
   const candidates: Array<[string, string[]]> = process.platform === 'darwin'
     ? [['pbcopy', []]]
@@ -118,6 +118,7 @@ export function writeClipboardSync(value: string): boolean {
       const result = spawnSync(command, args, {
         input: value,
         encoding: 'utf8',
+        stdio: ['pipe', 'ignore', 'ignore'],
         timeout: 1500,
         windowsHide: true,
         maxBuffer: 64 * 1024
@@ -125,6 +126,6 @@ export function writeClipboardSync(value: string): boolean {
       if (!result.error && result.status === 0) return true;
     } catch { /* Try the next available clipboard provider. */ }
   }
-  return false;
+  return osc52Ok;
 }
 
