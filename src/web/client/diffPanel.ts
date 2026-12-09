@@ -496,8 +496,11 @@ export function syncDiffControlsUi(): void {
   applyCheckpointState(checkpointState);
 }
 
+let diffLoadSeq = 0;
+
 export async function loadDiff(): Promise<void> {
   const seq = state.sessionSwitchSeq;
+  const loadSeq = ++diffLoadSeq;
   const scope: 'session' | 'workspace' = state.diffScope === 'session' && state.sessionId ? 'session' : 'workspace';
   syncDiffControlsUi();
   void loadCheckpoints();
@@ -506,9 +509,9 @@ export async function loadDiff(): Promise<void> {
   if (state.sessionId) params.set('sessionId', state.sessionId);
   if (scope === 'workspace' && state.diffStaged) params.set('staged', '1');
   const res = await fetch(apiUrl(`/api/diff?${params.toString()}`), { headers: authHeaders() }).catch(() => null);
-  if (!res || !res.ok || seq !== state.sessionSwitchSeq) return;
+  if (!res || !res.ok || seq !== state.sessionSwitchSeq || loadSeq !== diffLoadSeq) return;
   const data = await res.json().catch(() => null) as DiffResponsePayload | null;
-  if (!data || seq !== state.sessionSwitchSeq) return;
+  if (!data || seq !== state.sessionSwitchSeq || loadSeq !== diffLoadSeq) return;
 
   dom.diffListEl.textContent = '';
   const wsCount = Number(data.workspaceFileCount || 0);
@@ -658,6 +661,7 @@ export function bindDiffPanelEvents(): void {
   }
   dom.diffStagedToggle.addEventListener('click', () => {
     state.diffStaged = !state.diffStaged;
+    callbacks.saveCurrentSessionWorkspace();
     syncDiffControlsUi();
     void loadDiff();
   });

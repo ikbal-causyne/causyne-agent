@@ -433,8 +433,10 @@ export function syncDiffControlsUi() {
     }
     applyCheckpointState(checkpointState);
 }
+let diffLoadSeq = 0;
 export async function loadDiff() {
     const seq = state.sessionSwitchSeq;
+    const loadSeq = ++diffLoadSeq;
     const scope = state.diffScope === 'session' && state.sessionId ? 'session' : 'workspace';
     syncDiffControlsUi();
     void loadCheckpoints();
@@ -445,10 +447,10 @@ export async function loadDiff() {
     if (scope === 'workspace' && state.diffStaged)
         params.set('staged', '1');
     const res = await fetch(apiUrl(`/api/diff?${params.toString()}`), { headers: authHeaders() }).catch(() => null);
-    if (!res || !res.ok || seq !== state.sessionSwitchSeq)
+    if (!res || !res.ok || seq !== state.sessionSwitchSeq || loadSeq !== diffLoadSeq)
         return;
     const data = await res.json().catch(() => null);
-    if (!data || seq !== state.sessionSwitchSeq)
+    if (!data || seq !== state.sessionSwitchSeq || loadSeq !== diffLoadSeq)
         return;
     dom.diffListEl.textContent = '';
     const wsCount = Number(data.workspaceFileCount || 0);
@@ -596,6 +598,7 @@ export function bindDiffPanelEvents() {
     }
     dom.diffStagedToggle.addEventListener('click', () => {
         state.diffStaged = !state.diffStaged;
+        callbacks.saveCurrentSessionWorkspace();
         syncDiffControlsUi();
         void loadDiff();
     });
