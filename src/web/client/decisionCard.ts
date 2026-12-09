@@ -253,6 +253,7 @@ export function mountDecisionCard(
     const iconWrap = document.createElement('span');
     const isSkipped = !answer || answer.skipped === true || !String(answer.label || '').trim();
     iconWrap.className = `decision-settled-icon${isSkipped ? ' is-skipped' : ''}`;
+    iconWrap.setAttribute('aria-hidden', 'true');
     if (isSkipped) {
       iconWrap.textContent = '–';
     } else {
@@ -411,7 +412,7 @@ export function mountDecisionCard(
       cleanupKeyListener();
       return;
     }
-    if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
+    if (ev.isComposing || ev.metaKey || ev.ctrlKey || ev.altKey) return;
     if (isEditableElement(ev.target)) return;
 
     // Only respond if this is the most recent active decision card in the thread.
@@ -656,7 +657,7 @@ export function mountDecisionCard(
         });
         input.addEventListener('keydown', (e) => {
           e.stopPropagation();
-          if (e.key === 'Enter') {
+          if (e.key === 'Enter' && !e.isComposing) {
             e.preventDefault();
             submitOther(activeStep);
           } else if (e.key === 'Escape') {

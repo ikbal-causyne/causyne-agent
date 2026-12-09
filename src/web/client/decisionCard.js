@@ -176,6 +176,7 @@ export function mountDecisionCard(reqObj, onSubmit) {
         const iconWrap = document.createElement('span');
         const isSkipped = !answer || answer.skipped === true || !String(answer.label || '').trim();
         iconWrap.className = `decision-settled-icon${isSkipped ? ' is-skipped' : ''}`;
+        iconWrap.setAttribute('aria-hidden', 'true');
         if (isSkipped) {
             iconWrap.textContent = '–';
         }
@@ -328,7 +329,7 @@ export function mountDecisionCard(reqObj, onSubmit) {
             cleanupKeyListener();
             return;
         }
-        if (ev.metaKey || ev.ctrlKey || ev.altKey)
+        if (ev.isComposing || ev.metaKey || ev.ctrlKey || ev.altKey)
             return;
         if (isEditableElement(ev.target))
             return;
@@ -553,7 +554,7 @@ export function mountDecisionCard(reqObj, onSubmit) {
                 });
                 input.addEventListener('keydown', (e) => {
                     e.stopPropagation();
-                    if (e.key === 'Enter') {
+                    if (e.key === 'Enter' && !e.isComposing) {
                         e.preventDefault();
                         submitOther(activeStep);
                     }
