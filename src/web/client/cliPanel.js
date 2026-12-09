@@ -3,7 +3,7 @@ import { apiUrl, authHeaders, scrollToBottom, setStageMode, state } from './stat
 import { openStudio } from './studioShell.js';
 import { openInCanvas } from './filesAndCanvas.js';
 const QUICK_CLI_COMMANDS = [
-    '/status', '/doctor', '/map', '/personalization', '/rules', '/memory status',
+    '/status', '/doctor', '/update', '/map', '/personalization', '/rules', '/memory status',
     '/checkpoints', '/undo', '/worktree list', '/pr', '/tasks', '/mcp',
     '/skills', '/peers', '/plugins', '/slop', '/policy', '/audit', '/eval'
 ];
@@ -107,37 +107,50 @@ export async function runCliCommand(rawInput, target) {
         openStudio('diff');
     }
     if (target === 'studio') {
+        if (dom.cliRunBtn.disabled)
+            return;
+        dom.cliRunBtn.disabled = true;
         dom.cliStatusEl.textContent = `Running ${trimmed}...`;
         dom.cliConsoleEl.textContent = `Executing ${trimmed}...`;
     }
     else {
         callbacks.appendUserTurn(trimmed, []);
     }
-    const res = await fetch(apiUrl('/api/command'), {
-        method: 'POST',
-        headers: authHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ input: trimmed })
-    }).catch(() => null);
-    if (!res) {
-        if (target === 'studio')
-            dom.cliConsoleEl.textContent = 'Command request failed.';
-        else
-            appendCliTurnCard(trimmed, trimmed, 'Command request failed.', false);
-        return;
+    try {
+        const res = await fetch(apiUrl('/api/command'), {
+            method: 'POST',
+            headers: authHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify({ input: trimmed })
+        }).catch(() => null);
+        if (!res) {
+            if (target === 'studio') {
+                dom.cliConsoleEl.textContent = 'Command request failed.';
+                dom.cliStatusEl.textContent = `Failed · ${trimmed}`;
+            }
+            else {
+                appendCliTurnCard(trimmed, trimmed, 'Command request failed.', false);
+            }
+            return;
+        }
+        const data = await res.json().catch(() => ({ ok: false, output: `HTTP ${res.status}` }));
+        const outText = data.output || data.error || '(done)';
+        if (target === 'studio') {
+            dom.cliConsoleEl.textContent = outText;
+            dom.cliStatusEl.textContent = (data.ok ? 'OK · ' : 'Failed · ') + trimmed;
+            void loadCliOverview();
+        }
+        else {
+            appendCliTurnCard(trimmed, data.title || trimmed, outText, Boolean(data.ok));
+        }
+        void callbacks.loadHealth();
+        if (/^\/(?:undo|redo|fork|rewind|checkpoints|worktree)\b/i.test(trimmed)) {
+            callbacks.onWorkspaceStateChanged?.();
+        }
     }
-    const data = await res.json().catch(() => ({ ok: false, output: `HTTP ${res.status}` }));
-    const outText = data.output || data.error || '(done)';
-    if (target === 'studio') {
-        dom.cliConsoleEl.textContent = outText;
-        dom.cliStatusEl.textContent = (data.ok ? 'OK · ' : 'Failed · ') + trimmed;
-        void loadCliOverview();
-    }
-    else {
-        appendCliTurnCard(trimmed, data.title || trimmed, outText, Boolean(data.ok));
-    }
-    void callbacks.loadHealth();
-    if (/^\/(?:undo|redo|fork|rewind|checkpoints|worktree)\b/i.test(trimmed)) {
-        callbacks.onWorkspaceStateChanged?.();
+    finally {
+        if (target === 'studio') {
+            dom.cliRunBtn.disabled = false;
+        }
     }
 }
 export async function runZeroSpendProbe() {
@@ -150,11 +163,13 @@ export async function runZeroSpendProbe() {
         const res = await fetch(apiUrl('/api/doctor/probe'), { method: 'POST', headers: authHeaders() }).catch(() => null);
         if (!res || !res.ok) {
             dom.cliConsoleEl.textContent = 'Connection test failed.';
+            dom.cliStatusEl.textContent = 'Connection test failed';
             return;
         }
         const data = await res.json().catch(() => null);
         if (!data) {
             dom.cliConsoleEl.textContent = 'Connection test returned an invalid response.';
+            dom.cliStatusEl.textContent = 'Connection test failed';
             return;
         }
         dom.cliConsoleEl.textContent = data.report || 'Completed.';
