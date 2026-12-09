@@ -46,8 +46,8 @@ describe('sessionPickerView bounds', () => {
       assert.ok(Number.isFinite((layer as { cursor?: { x: number } }).cursor?.x));
     });
 
-    // Odd maxInput width would split a 2-col emoji ('🚀') under UTF-16 .slice(1)
-    layer.list.query = '🚀'.repeat(8) + 'a';
+    // Odd maxInput width would split a 2-col astral glyph under UTF-16 .slice(1)
+    layer.list.query = '\u{20000}'.repeat(8) + 'a';
     const narrowRows = layer.body(14, 10);
     const inputRow = narrowRows[1] ?? '';
     assert.equal(Buffer.from(inputRow, 'utf8').toString('utf8'), inputRow);

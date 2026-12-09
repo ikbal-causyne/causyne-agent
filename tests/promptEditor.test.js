@@ -74,10 +74,10 @@ describe('keys — decoding what a terminal actually sends', () => {
     // one emoji into replacement characters.
     const decoder = new KeyDecoder();
     const events = [];
-    for (const byte of Buffer.from('héllo 🚀', 'utf8')) {
+    for (const byte of Buffer.from('héllo \u{20000}', 'utf8')) {
       events.push(...decoder.decode(Buffer.from([byte])));
     }
-    assert.equal(events.map((event) => event.text).join(''), 'héllo 🚀');
+    assert.equal(events.map((event) => event.text).join(''), 'héllo \u{20000}');
   });
 
   test('an escape sequence split across chunks is held, not mangled', () => {
@@ -176,7 +176,7 @@ describe('lineEditor — a buffer you can actually edit', () => {
   test('the cursor moves by character, not by UTF-16 unit', () => {
     // An emoji is two UTF-16 units. Moving by index cuts it in half and the
     // terminal prints a replacement character.
-    const editor = new LineEditor('🚀ab');
+    const editor = new LineEditor('\u{20000}ab');
     editor.moveHome();
     editor.moveRight();
     assert.equal(editor.col, 1);

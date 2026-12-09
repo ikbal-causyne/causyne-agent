@@ -54,12 +54,12 @@ function isWideCodePoint(code: number): boolean {
     code === 0x25fd || code === 0x25fe ||   // Medium small squares
     code === 0x2614 || code === 0x2615 ||   // Umbrella with rain, Hot beverage
     (code >= 0x2648 && code <= 0x2653) ||   // Zodiac symbols
-    code === 0x267f || code === 0x2693 || code === 0x26a1 || // Wheelchair, Anchor, High voltage (⚡)
+    code === 0x267f || code === 0x2693 || code === 0x26a1 || // Wheelchair, Anchor, High voltage
     code === 0x26aa || code === 0x26ab || code === 0x26bd || code === 0x26be ||
     code === 0x26c4 || code === 0x26c5 || code === 0x26ce || code === 0x26d4 ||
     code === 0x26ea || code === 0x26f2 || code === 0x26f3 || code === 0x26f5 ||
     code === 0x26fa || code === 0x26fd ||
-    code === 0x2705 || code === 0x270a || code === 0x270b || code === 0x2728 || // ✅ ✊ ✋ ✨
+    code === 0x2705 || code === 0x270a || code === 0x270b || code === 0x2728 || // Dingbat symbols
     code === 0x274c || code === 0x274e || (code >= 0x2753 && code <= 0x2755) ||
     code === 0x2757 || (code >= 0x2795 && code <= 0x2797) || code === 0x27b0 || code === 0x27bf ||
     code === 0x2b1b || code === 0x2b1c || code === 0x2b50 || code === 0x2b55 ||

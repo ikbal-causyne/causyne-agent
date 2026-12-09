@@ -19,17 +19,17 @@ test('completion uses UTF-16 offsets while editor retains code-point columns', (
   try {
     fs.writeFileSync(path.join(root, 'alpha.txt'), 'x');
     const editor = prompt(root);
-    editor.editor.setText('😀 @al');
-    assert.equal(editor.cursorOffset(), '😀 @al'.length);
+    editor.editor.setText('\u{20000} @al');
+    assert.equal(editor.cursorOffset(), '\u{20000} @al'.length);
     editor.openCompletion();
     assert.ok(editor.completion);
     assert.equal(editor.completion.kind, 'file');
     assert.equal(editor.completion.items[0].value, 'alpha.txt');
     editor.acceptCompletion();
-    assert.equal(editor.editor.getText(), '😀 @alpha.txt ');
-    assert.equal(editor.cursorOffset(), '😀 @alpha.txt '.length);
-    editor.setCursorOffset('😀 '.length);
-    assert.equal(editor.editor.col, 2, 'emoji + space is two code points');
+    assert.equal(editor.editor.getText(), '\u{20000} @alpha.txt ');
+    assert.equal(editor.cursorOffset(), '\u{20000} @alpha.txt '.length);
+    editor.setCursorOffset('\u{20000} '.length);
+    assert.equal(editor.editor.col, 2, 'astral glyph + space is two code points');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

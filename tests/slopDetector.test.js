@@ -33,7 +33,7 @@ body { font-family: system-ui, -apple-system, sans-serif; }
 </style></head><body>
 <section class="hero"><h1>Elevate Your Workflow</h1>
 <a>Get Started</a><a>Learn More</a></section>
-<div class="feature">🚀 Fast</div><div class="feature">✨ Beautiful</div><div class="feature">💡 Smart</div>
+<div class="feature">\u{1f680} Fast</div><div class="feature">\u2728 Beautiful</div><div class="feature">\u{1f4a1} Smart</div>
 </body></html>`;
 
 // Deliberate, committed design — brutalism.
@@ -118,7 +118,7 @@ describe('it does NOT cry wolf', () => {
   });
 
   test('one emoji in prose is not an icon set', () => {
-    const page = '<html><body><p>Shipping today 🚀 — the release notes are below.</p></body></html>';
+    const page = '<html><body><p>Shipping today \u{1f680} — the release notes are below.</p></body></html>';
     assert.ok(!analyzeSource(page).findings.some(f => f.id === 'emoji-as-icons'));
   });
 
@@ -176,7 +176,7 @@ describe('multi-file analysis', () => {
     assert.equal(isScannableFile('README.md'), false);
     assert.equal(isScannableFile('server.py'), false);
 
-    const result = analyzeFiles([{ path: '/tmp/notes.md', content: 'Elevate your workflow 🚀✨💡' }]);
+    const result = analyzeFiles([{ path: '/tmp/notes.md', content: 'Elevate your workflow \u{1f680}\u2728\u{1f4a1}' }]);
     assert.equal(result.scanned.length, 0);
     assert.equal(result.score, 0);
   });

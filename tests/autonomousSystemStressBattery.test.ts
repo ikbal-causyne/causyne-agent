@@ -170,7 +170,7 @@ describe('Autonomous Quantitative Stress & Penetration Battery', () => {
         'sub/nested/../../../../etc',
         'CON', 'PRN', 'AUX', 'NUL',
         'file\x00.txt', 'spaces and "quotes"',
-        'unicode_🚀_file.ts'
+        'unicode_\u{20000}_file.ts'
       ];
 
       const t0 = performance.now();

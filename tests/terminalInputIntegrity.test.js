@@ -61,7 +61,7 @@ test('atomic paste never bypasses decoder with pending mouse, CSI or bracketed p
 });
 
 test('bracketed paste reassembles UTF-8 split inside supplementary-plane emoji', () => {
-  const payload = '你好\n🚀\nRésumé';
+  const payload = '你好\n\u{20000}\nRésumé';
   const bytes = Buffer.from(`${PASTE_START}${payload}${PASTE_END}`);
   const events = decoderEvents([...bytes].map(byte => Buffer.from([byte])));
   assert.deepEqual(events.map(x => x.name), ['paste']);
@@ -71,10 +71,10 @@ test('bracketed paste reassembles UTF-8 split inside supplementary-plane emoji',
 
 test('partial paste terminator stays out of paste text even when split into six chunks', () => {
   const decoder = new KeyDecoder();
-  const inputs = ['\x1b[200~', 'ab🚀', '\x1b', '[', '2', '0', '1', '~'];
+  const inputs = ['\x1b[200~', 'ab\u{20000}', '\x1b', '[', '2', '0', '1', '~'];
   const events = inputs.flatMap(part => decoder.decode(part));
   assert.equal(events.length, 1);
-  assert.equal(events[0].text, 'ab🚀');
+  assert.equal(events[0].text, 'ab\u{20000}');
 });
 
 test('oversized bracketed paste is rejected atomically, preserving user draft', () => {
@@ -132,7 +132,7 @@ test('queue limit preserves the draft instead of discarding the thirty-third que
 
 test('unbracketed long UTF-8 input split during emoji remains byte-exact', () => {
   const { view } = prompt();
-  const original = 'x'.repeat(70) + '🚀';
+  const original = 'x'.repeat(70) + '\u{20000}';
   const raw = Buffer.from(original, 'utf8');
   view.handleData(raw.subarray(0, -2));
   view.handleData(raw.subarray(-2));

@@ -67,11 +67,11 @@ test('removal is bounded to slash token and preserves text on both sides', () =>
 });
 
 test('UTF-16 offsets and multiline drafts survive inline token removal', () => {
-  const text = '🧪 Build project\nReview /hel';
+  const text = '\u{20000} Build project\nReview /hel';
   const trigger = detectTrigger(text, text.length);
   const removed = removeInlineSlashToken(text, text.length, trigger);
-  assert.equal(removed.text, '🧪 Build project\nReview ');
-  assert.equal(removed.cursor, '🧪 Build project\nReview '.length);
+  assert.equal(removed.text, '\u{20000} Build project\nReview ');
+  assert.equal(removed.cursor, '\u{20000} Build project\nReview '.length);
 });
 
 test('only valid compiled-skill invocations consume draft instructions', () => {

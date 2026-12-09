@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { windowSnapshot, MAX_SNAPSHOT_CHARS } from '../src/browser/snapshotWindow.js';
 test('snapshot windows preserve complete emoji across chunk and tail boundaries', () => {
-  const input = 'x' + '😀'.repeat(60_000);
+  const input = 'x' + '\u{20000}'.repeat(60_000);
   let offset = 2;
   let windows = 0;
   do {

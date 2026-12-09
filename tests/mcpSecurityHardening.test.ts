@@ -45,7 +45,7 @@ describe('Sector 4 — ReDoS-free iterative MCP glob matching (CWE-1333)', () =>
     assert.equal(globMatchesSafe('read_file', 'read_????'), true);
     assert.equal(globMatchesSafe('read_file', 'read_???'), false);
     assert.equal(globMatchesSafe('read_file', '****read****file****'), true);
-    assert.equal(globMatchesSafe('tool_🔥_run', 'tool_?_run'), true);
+    assert.equal(globMatchesSafe('tool_\u{20000}_run', 'tool_?_run'), true);
     assert.equal(globMatchesSafe('a.b+c(d)[e]', 'a.b+c(d)[e]'), true);
     assert.equal(globMatchesSafe('anything', '*'), true);
     assert.equal(globMatchesSafe('', ''), true);

@@ -243,13 +243,13 @@ describe('Chatbox TUI Fixes Verification', () => {
     assert.ok(presentedRows.some(r => r.includes('permission required')), 'Must contain dialog header without being severed');
   });
 
-  test('visibleWidth accounts for wide Miscellaneous Symbols and Dingbats (⚡, ✅, ❌, ✨, ⏳) so Stage rows never overflow terminal width', () => {
-    assert.equal(visibleWidth('⚡'), 2);
-    assert.equal(visibleWidth('✅'), 2);
-    assert.equal(visibleWidth('❌'), 2);
-    assert.equal(visibleWidth('✨'), 2);
-    assert.equal(visibleWidth('⏳'), 2);
-    assert.equal(visibleWidth('⚡ android/android-debugging-and-testing'), 40);
+  test('visibleWidth accounts for wide Miscellaneous Symbols and Dingbats (U+26A1, U+2705, U+274C, U+2728, U+23F3) so Stage rows never overflow terminal width', () => {
+    assert.equal(visibleWidth('\u26a1'), 2);
+    assert.equal(visibleWidth('\u2705'), 2);
+    assert.equal(visibleWidth('\u274c'), 2);
+    assert.equal(visibleWidth('\u2728'), 2);
+    assert.equal(visibleWidth('\u23f3'), 2);
+    assert.equal(visibleWidth('\u26a1 android/android-debugging-and-testing'), 40);
   });
 
   test('Stage.paint wraps row output in DECAWM reset/set (\\x1b[?7l ... \\x1b[?7h) to prevent hardware line-wrap drift', () => {

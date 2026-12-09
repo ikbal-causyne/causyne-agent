@@ -10,7 +10,7 @@ body { font-family: system-ui, sans-serif; }
 .hero { background: linear-gradient(135deg, #667eea, #764ba2); text-align: center; }
 </style></head><body><section class="hero"><h1>Elevate Your Workflow</h1>
 <a>Get Started</a><a>Learn More</a></section>
-<div class="feature">🚀 Fast</div><div class="feature">✨ Easy</div><div class="feature">💡 Smart</div>
+<div class="feature">\u{1f680} Fast</div><div class="feature">\u2728 Easy</div><div class="feature">\u{1f4a1} Smart</div>
 </body></html>`;
 
 const consideredPage = `<!doctype html><html><head><style>

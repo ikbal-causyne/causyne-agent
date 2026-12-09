@@ -40,9 +40,9 @@ test('preserves surrounding content and caret', () => {
 });
 
 test('respects UTF-16 and line boundaries', () => {
-  const s = '🧪 Build\nnext /model';
+  const s = '\u{20000} Build\nnext /model';
   const r = detectInlineSlashTrigger(s, s.length);
-  assert.equal(removeInlineSlashToken(s, s.length, r).text, '🧪 Build\nnext ');
+  assert.equal(removeInlineSlashToken(s, s.length, r).text, '\u{20000} Build\nnext ');
 });
 
 test('detects valid skill invocation without treating management as skill execution', () => {

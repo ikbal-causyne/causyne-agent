@@ -550,9 +550,9 @@ test("UTF-8 split across incoming transport buffers retains the exact user promp
     server.start();
     await server.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'session/new', params: { cwd: process.cwd(), mcpServers: [] } }));
     const sessionId = replies.find(reply => reply.id === 1).result.sessionId;
-    const original = '检查文件 🌐 café';
+    const original = '检查文件 \u{20000} café';
     const frame = Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'session/prompt', params: { sessionId, prompt: [{ type: 'text', text: original }] } }) + '\n');
-    const split = frame.indexOf(Buffer.from('🌐')) + 1;
+    const split = frame.indexOf(Buffer.from('\u{20000}')) + 1;
     input.write(frame.subarray(0, split));
     input.write(frame.subarray(split));
     for (let i = 0; i < 50 && !replies.some(reply => reply.id === 2); i++) await new Promise(resolve => setTimeout(resolve, 10));

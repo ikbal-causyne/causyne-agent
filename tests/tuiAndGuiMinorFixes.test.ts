@@ -65,10 +65,11 @@ describe('TUI and GUI minor bug regression tests', () => {
     });
     decision.selected = decision.customIndex;
     decision.customMode = true;
-    decision.editor.insert('🚀a');
-    decision.editor.moveLeft(); // cursor after '🚀' (code-point col 1, UTF-16 length 2)
+    const wideAstral = '\u{20000}';
+    decision.editor.insert(`${wideAstral}a`);
+    decision.editor.moveLeft(); // cursor after 2-column astral glyph (code-point col 1, UTF-16 length 2)
     decision.body(60, 20);
-    assert.equal(decision.cursor?.x, 4); // '▸ ' (2 cols) + '🚀' (2 cols)
+    assert.equal(decision.cursor?.x, 4); // arrow prefix (2 cols) + astral glyph (2 cols)
 
     const inputLayer = new InputLayer({ title: 'Key' });
     inputLayer.key({ name: 'paste', text: '\x1b[31msk-live-test\x1b[0m\n' });
@@ -125,9 +126,10 @@ describe('TUI and GUI minor bug regression tests', () => {
   });
 
   it('banner renderBanner and fitHints stay within column width without splitting surrogate pairs', () => {
-    const emojiHint = fitHints(['🚀 launch agent'], 5, '🚀 fallback text');
-    assert.ok(visibleWidth(emojiHint) <= 5, `expected <= 5 cols, got ${visibleWidth(emojiHint)}`);
-    assert.equal(hasLoneSurrogate(emojiHint), false);
+    const wideAstral = '\u{20000}';
+    const wideHint = fitHints([`${wideAstral} launch agent`], 5, `${wideAstral} fallback text`);
+    assert.ok(visibleWidth(wideHint) <= 5, `expected <= 5 cols, got ${visibleWidth(wideHint)}`);
+    assert.equal(hasLoneSurrogate(wideHint), false);
 
     const rendered = renderBanner({
       variant: 'compact',
@@ -137,7 +139,7 @@ describe('TUI and GUI minor bug regression tests', () => {
       unicode: true,
       provider: 'openai',
       model: 'gpt-5',
-      cwd: '/Users/dev/日本語フォルダ/🚀project'
+      cwd: `/Users/dev/日本語フォルダ/${wideAstral}project`
     });
     for (const line of rendered.split('\n')) {
       assert.equal(hasLoneSurrogate(line), false);

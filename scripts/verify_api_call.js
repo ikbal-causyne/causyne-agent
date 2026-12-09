@@ -39,7 +39,7 @@ async function main() {
     ], { maxTokens: 16 });
     const elapsed = Math.round(performance.now() - start);
 
-    console.log(`\n✅ API Call Test Succeeded!`);
+    console.log(`\n[PASS] API Call Test Succeeded!`);
     console.log(`   Provider : ${provider}`);
     console.log(`   Model    : ${providerInstance.model || model || 'default'}`);
     console.log(`   Latency  : ${elapsed} ms`);
@@ -49,7 +49,7 @@ async function main() {
     }
     process.exit(0);
   } catch (err) {
-    console.error(`\n❌ API Call Test Failed:`);
+    console.error(`\n[FAIL] API Call Test Failed:`);
     console.error(`   ${err.message || err}`);
     process.exit(1);
   }

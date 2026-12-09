@@ -97,7 +97,7 @@ function getSpaceDefense3dTemplate(title: string, _includeAudio = true): string 
     <div id="canvas-container"></div>
     <div id="hud">
         <div class="hud-box"><span class="hud-score" id="score">SCORE: 0</span></div>
-        <button id="mute-btn" title="Toggle Audio">🔊</button>
+        <button id="mute-btn" title="Toggle Audio">SFX</button>
         <div class="hud-box"><span class="hud-health" id="health">SHIELD: 100%</span></div>
     </div>
     
@@ -137,7 +137,7 @@ function getSpaceDefense3dTemplate(title: string, _includeAudio = true): string 
             toggleMute() {
                 this.muted = !this.muted;
                 const btn = document.getElementById('mute-btn');
-                if (btn) btn.innerText = this.muted ? '🔇' : '🔊';
+                if (btn) btn.innerText = this.muted ? 'MUTE' : 'SFX';
                 if (this.muted && this.bgmTimer) {
                     clearInterval(this.bgmTimer);
                     this.bgmTimer = null;
@@ -473,7 +473,7 @@ function getArcadePlatformer2dTemplate(title: string, _includeAudio = true): str
 <body>
     <div id="hud">
         <span style="color: #fff; font-size: 24px; font-weight: bold;"></span>
-        <button id="mute-btn" title="Toggle Audio">🔊</button>
+        <button id="mute-btn" title="Toggle Audio">SFX</button>
     </div>
     <canvas id="gameCanvas" width="960" height="540"></canvas>
     
@@ -510,7 +510,7 @@ function getArcadePlatformer2dTemplate(title: string, _includeAudio = true): str
             toggleMute() {
                 this.muted = !this.muted;
                 const btn = document.getElementById('mute-btn');
-                if (btn) btn.innerText = this.muted ? '🔇' : '🔊';
+                if (btn) btn.innerText = this.muted ? 'MUTE' : 'SFX';
                 if (this.muted && this.bgmTimer) {
                     clearInterval(this.bgmTimer);
                     this.bgmTimer = null;

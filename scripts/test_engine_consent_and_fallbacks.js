@@ -3,7 +3,7 @@ import { godotAutomator } from '../src/tools/godotAutomator.js';
 import { blenderAct } from '../src/tools/blenderAutomator.js';
 
 async function runTests() {
-  console.log('🧪 Starting Phase 9.3 Engine Size Consent & Fallback Cascade Verification...\n');
+  console.log('[TEST] Starting Phase 9.3 Engine Size Consent & Fallback Cascade Verification...\n');
   let passed = 0;
   let failed = 0;
 
@@ -15,10 +15,10 @@ async function runTests() {
     simulateMissing: true
   });
   if (godotRes.success && godotRes.status === 'installed') {
-    console.log('✅ TEST 1 PASSED: Godot (~135 MB <= 200 MB threshold) auto-approved cleanly.');
+    console.log('[PASS] TEST 1 PASSED: Godot (~135 MB <= 200 MB threshold) auto-approved cleanly.');
     passed++;
   } else {
-    console.error('❌ TEST 1 FAILED:', godotRes);
+    console.error('[FAIL] TEST 1 FAILED:', godotRes);
     failed++;
   }
 
@@ -30,10 +30,10 @@ async function runTests() {
     simulateMissing: true
   });
   if (!blenderNoConsent.success && blenderNoConsent.status === 'approval_required' && blenderNoConsent.sizeMB === 312) {
-    console.log('✅ TEST 2 PASSED: Blender blocked accurately with [APPROVAL_REQUIRED] (312 MB > 200 MB threshold).');
+    console.log('[PASS] TEST 2 PASSED: Blender blocked accurately with [APPROVAL_REQUIRED] (312 MB > 200 MB threshold).');
     passed++;
   } else {
-    console.error('❌ TEST 2 FAILED:', blenderNoConsent);
+    console.error('[FAIL] TEST 2 FAILED:', blenderNoConsent);
     failed++;
   }
 
@@ -46,10 +46,10 @@ async function runTests() {
     userConsent: true
   });
   if (blenderWithConsent.success && blenderWithConsent.status === 'installed') {
-    console.log('✅ TEST 3 PASSED: Blender installation allowed when userConsent: true is passed.');
+    console.log('[PASS] TEST 3 PASSED: Blender installation allowed when userConsent: true is passed.');
     passed++;
   } else {
-    console.error('❌ TEST 3 FAILED:', blenderWithConsent);
+    console.error('[FAIL] TEST 3 FAILED:', blenderWithConsent);
     failed++;
   }
 
@@ -61,10 +61,10 @@ async function runTests() {
     simulateMissing: true
   });
   if (!godotFallback.success && godotFallback.status === 'fallback_required' && godotFallback.fallback_guidance) {
-    console.log('✅ TEST 4 PASSED: Godot Automator returned structured fallback guidance routing to system.dependencies_manage or game.build_html5.');
+    console.log('[PASS] TEST 4 PASSED: Godot Automator returned structured fallback guidance routing to system.dependencies_manage or game.build_html5.');
     passed++;
   } else {
-    console.error('❌ TEST 4 FAILED:', godotFallback);
+    console.error('[FAIL] TEST 4 FAILED:', godotFallback);
     failed++;
   }
 
@@ -75,10 +75,10 @@ async function runTests() {
     actions: [{ type: 'autoFrameCamera' }]
   });
   if (!blenderFallback.success && blenderFallback.status === 'fallback_required' && blenderFallback.fallback_guidance) {
-    console.log('✅ TEST 5 PASSED: Blender Automator returned structured fallback guidance routing to system.dependencies_manage or game.asset_fetch.');
+    console.log('[PASS] TEST 5 PASSED: Blender Automator returned structured fallback guidance routing to system.dependencies_manage or game.asset_fetch.');
     passed++;
   } else {
-    console.error('❌ TEST 5 FAILED:', blenderFallback);
+    console.error('[FAIL] TEST 5 FAILED:', blenderFallback);
     failed++;
   }
 

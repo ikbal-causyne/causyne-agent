@@ -173,11 +173,11 @@ describe('Wave 5 — Cross-Platform Reliability, TUI Polish & 100% Pure TypeScri
     assert.equal(layout.rows[0]?.includes('\x1b'), false);
     assert.equal(editor.getText(), 'a\tb\x1b[31mc', 'underlying buffer stays lossless');
 
-    const layer = new InputLayer({ value: '😀a', mask: true });
-    layer.editor.moveLeft(); // cursor between 😀 (col 0) and a (col 1) -> col = 1
+    const layer = new InputLayer({ value: '\u{20000}a', mask: true });
+    layer.editor.moveLeft(); // cursor between astral glyph (col 0) and a (col 1) -> col = 1
     assert.equal(layer.editor.col, 1);
     layer.body(40);
-    // Arrow prefix is 2 cols ("› "), 1 masked bullet for 😀 -> cursor.x === 3 (never 4 from UTF-16 length 2)
+    // Arrow prefix is 2 cols, 1 masked bullet for the astral glyph -> cursor.x === 3 (never 4 from UTF-16 length 2)
     assert.equal(layer.cursor?.x, 3);
   });
 

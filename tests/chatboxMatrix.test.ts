@@ -72,7 +72,7 @@ describe('Chatbox TUI Matrix Verification across 80x24, 100x30, 155x78', () => {
 
     test(`CJK and Unicode wide characters layout at ${name}`, () => {
       const width = Math.min(cols - 6, 78);
-      const cjkSentence = 'こんにちは世界！这是中文测试。한글 테스트입니다. 🚀 Multi-byte symbols and emoji.';
+      const cjkSentence = 'こんにちは世界！这是中文测试。한글 테스트입니다. \u{20000} Multi-byte wide symbols.';
       const editor = new LineEditor(cjkSentence);
       const rendered = editor.render(width, '');
 

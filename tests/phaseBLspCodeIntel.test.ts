@@ -162,7 +162,7 @@ process.stdin.on('data', (chunk) => {
 describe('Phase B1 — Native LSP Code Intelligence', () => {
   test('LspMessageParser handles split chunks, multi-byte UTF-8, and strips prototype-pollution keys', () => {
     const parser = new LspMessageParser();
-    const frame1 = encodeLspMessage({ jsonrpc: '2.0', id: 1, result: { label: 'λ-calculus 🚀' } });
+    const frame1 = encodeLspMessage({ jsonrpc: '2.0', id: 1, result: { label: 'λ-calculus \u{20000}' } });
     const maliciousJson = '{"jsonrpc":"2.0","id":2,"result":{"__proto__":{"polluted":true},"ok":1}}';
     const frame2 = Buffer.concat([
       Buffer.from(`Content-Length: ${Buffer.byteLength(maliciousJson, 'utf8')}\r\n\r\n`, 'ascii'),
@@ -177,7 +177,7 @@ describe('Phase B1 — Native LSP Code Intelligence', () => {
     assert.equal(out2.length, 0);
     const out3 = parser.feed(combined.subarray(frame1.length - 3));
     assert.equal(out3.length, 2);
-    assert.equal((out3[0]?.result as any).label, 'λ-calculus 🚀');
+    assert.equal((out3[0]?.result as any).label, 'λ-calculus \u{20000}');
     assert.equal(({} as any).polluted, undefined);
     assert.equal(Object.hasOwn(out3[1]?.result as object, '__proto__'), false);
     assert.equal((out3[1]?.result as any).ok, 1);
