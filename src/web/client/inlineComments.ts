@@ -290,8 +290,9 @@ function renderPopover(): void {
   textarea.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       e.preventDefault();
+      e.stopPropagation();
       hideInlineCommentPopover();
-    } else if (e.key === 'Enter' && !e.shiftKey) {
+    } else if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       if (textarea.value.trim()) commitSend();
       else commitAdd();
