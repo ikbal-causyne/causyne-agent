@@ -52,19 +52,28 @@ export function startInlineSessionRename(item, titleBtn, s) {
         const next = (input.value || '').trim();
         input.remove();
         titleBtn.style.display = '';
-        if (!save || !next || next === s.title)
+        const prevTitle = s.title || '';
+        if (!save || !next || next === prevTitle)
             return;
         s.title = next;
         titleBtn.textContent = next;
-        await fetch(apiUrl(`/api/sessions/${encodeURIComponent(s.id)}`), {
+        titleBtn.title = next;
+        const res = await fetch(apiUrl(`/api/sessions/${encodeURIComponent(s.id)}`), {
             method: 'PATCH',
             headers: authHeaders({ 'Content-Type': 'application/json' }),
             body: JSON.stringify({ title: next })
-        }).catch(() => { });
+        }).catch(() => null);
+        if (!res || !res.ok) {
+            s.title = prevTitle;
+            const fallback = prevTitle || 'Untitled';
+            titleBtn.textContent = fallback;
+            titleBtn.title = fallback;
+            announceAlert('Failed to rename chat.');
+        }
     };
     input.addEventListener('click', (ev) => ev.stopPropagation());
     input.addEventListener('keydown', (ev) => {
-        if (ev.key === 'Enter') {
+        if (ev.key === 'Enter' && !ev.isComposing) {
             ev.preventDefault();
             ev.stopPropagation();
             void finish(true);
