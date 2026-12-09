@@ -20,6 +20,7 @@
   transition: border-color 0.15s ease;
 }
 .composer-pill:focus-within { border-color: rgba(255, 255, 255, 0.28); }
+:root[data-theme="light"] .composer-pill { box-shadow: 0 4px 16px rgba(20, 23, 20, 0.08); }
 :root[data-theme="light"] .composer-pill:focus-within { border-color: rgba(20, 23, 20, 0.30); }
 .composer-chips { display: none; flex-wrap: wrap; gap: 6px; padding: 2px 2px 0; }
 .composer-chips.has-items { display: flex; }
@@ -67,6 +68,13 @@
   transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
 }
 .plus-btn:hover { background: var(--surface-3); color: var(--text); border-color: var(--border-strong); }
+.plus-btn:focus-visible,
+.perm-trigger:focus-visible,
+.send-btn:focus-visible,
+.helper-pill:focus-visible {
+  outline: 2px solid var(--lime);
+  outline-offset: 2px;
+}
 .perm-trigger {
   height: 34px;
   padding: 0 11px;
