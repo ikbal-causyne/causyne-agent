@@ -37,6 +37,11 @@
   background: linear-gradient(180deg, rgba(159, 224, 67, 0.05) 0%, var(--surface) 100%);
 }
 
+:root[data-theme="light"] .cui-card-accent {
+  border-color: rgba(61, 107, 24, 0.26);
+  background: linear-gradient(180deg, rgba(96, 154, 34, 0.08) 0%, var(--surface) 100%);
+}
+
 .cui-card-launch {
   border-color: rgba(159, 224, 67, 0.24);
   background: linear-gradient(90deg, rgba(159, 224, 67, 0.06) 0%, var(--surface) 58%);
