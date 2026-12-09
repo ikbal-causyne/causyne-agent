@@ -104,7 +104,7 @@ export function resolveFullUrlFromMessage(candidate, rawMessageText) {
         .replace(/^https?:\/\//i, '')
         .replace(/^www\./i, '');
     if (rawMessageText && prefix.length >= 4) {
-        const urlRegex = /https?:\/\/[^\s<>"'`)\]]+/gi;
+        const urlRegex = /https?:\/\/[^\s<>"'`\]]+/gi;
         let match;
         while ((match = urlRegex.exec(rawMessageText)) !== null) {
             const fullUrl = stripTrailingPunctuation(match[0]).clean;
@@ -251,7 +251,7 @@ export function extractRowLinks(rawRow, rowIndex = 0, rawMessageText, prevRawRow
             isOsc8: true
         });
     }
-    const tokenRe = /(?:https?:\/\/|file:\/\/)[^\s<>"'`)\]]+|(?:localhost|127\.0\.0\.1|0\.0\.0\.0):\d{2,5}(?:\/[^\s<>"'`)\]]*)?|(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,24}(?:\/[^\s<>"'`)\]]*)?/g;
+    const tokenRe = /(?:https?:\/\/|file:\/\/)[^\s<>"'`\]]+|(?:localhost|127\.0\.0\.1|0\.0\.0\.0):\d{2,5}(?:\/[^\s<>"'`\]]*)?|(?:[a-zA-Z0-9-]{1,63}\.){1,12}[a-zA-Z]{2,24}(?::\d{2,5})?(?:\/[^\s<>"'`\]]*)?/g;
     let tokenMatch;
     while ((tokenMatch = tokenRe.exec(stripped)) !== null) {
         const rawToken = tokenMatch[0];
