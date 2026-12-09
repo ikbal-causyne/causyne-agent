@@ -634,6 +634,9 @@ export async function runInteractiveModelPicker(
     }
 
     if (existingKey) {
+      if (config['provider'] !== 'openrouter') {
+        delete config['baseUrl'];
+      }
       config['provider'] = 'openrouter';
       config['model'] = target.modelId;
       config['apiKey'] = existingKey;
@@ -683,6 +686,7 @@ export async function runInteractiveModelPicker(
         saveOpenRouterKey(apiKey, { setAsActive: true, store });
 
         const updatedConfig = store.loadConfig();
+        delete updatedConfig['baseUrl'];
         if (target.modelId && updatedConfig.model !== target.modelId) {
           updatedConfig.model = target.modelId;
         }
@@ -720,6 +724,7 @@ export async function runInteractiveModelPicker(
     await showConfiguringAnimation('OpenRouter', prompt);
     saveOpenRouterKey(cleanInput, { setAsActive: true, store });
     const updatedConfig = store.loadConfig();
+    delete updatedConfig['baseUrl'];
     if (target.modelId && updatedConfig.model !== target.modelId) {
       updatedConfig.model = target.modelId;
     }
@@ -748,6 +753,9 @@ export async function runInteractiveModelPicker(
 
   // If provider is Ollama (needs no key) or key is already present
   if (target.providerId === 'ollama' || existingKey) {
+    if (config['provider'] !== target.providerId) {
+      delete config['baseUrl'];
+    }
     config['provider'] = target.providerId;
     config['model'] = target.modelId;
     if (existingKey) {
@@ -796,6 +804,9 @@ export async function runInteractiveModelPicker(
   const cleanKey = enteredKey.trim();
   await showConfiguringAnimation(target.providerLabel, prompt);
 
+  if (config['provider'] !== target.providerId) {
+    delete config['baseUrl'];
+  }
   config['provider'] = target.providerId;
   config['model'] = target.modelId;
   config['apiKey'] = cleanKey;
