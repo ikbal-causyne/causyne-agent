@@ -39,6 +39,13 @@ const SHELL_KEYWORDS = new Set([
   'true', 'false'
 ]);
 
+const CSS_KEYWORDS = new Set([
+  'important', 'media', 'keyframes', 'import', 'layer', 'supports', 'container', 'charset',
+  'namespace', 'page', 'font', 'root', 'inherit', 'initial', 'unset', 'revert', 'none',
+  'auto', 'flex', 'grid', 'block', 'inline', 'relative', 'absolute', 'fixed', 'sticky',
+  'solid', 'dashed', 'dotted', 'transparent', 'currentColor', 'hidden', 'visible', 'scroll'
+]);
+
 type TokenKind = 'plain' | 'comment' | 'string' | 'number' | 'keyword' | 'type' | 'key' | 'tag' | 'punct';
 
 interface LangProfile {
@@ -74,7 +81,13 @@ function profileForPath(filePath: string): LangProfile {
   if (ext === 'rs' || ext === 'go' || ext === 'c' || ext === 'h' || ext === 'cpp' || ext === 'cc' || ext === 'hpp' || ext === 'java' || ext === 'kt' || ext === 'swift' || ext === 'cs') {
     return { lineComment: '//', blockComment: true, keywords: SYSTEMS_KEYWORDS };
   }
-  if (ext === 'ts' || ext === 'tsx' || ext === 'mts' || ext === 'cts' || ext === 'js' || ext === 'jsx' || ext === 'mjs' || ext === 'cjs' || ext === 'css' || ext === 'scss' || ext === 'less') {
+  if (ext === 'css') {
+    return { lineComment: null, blockComment: true, keywords: CSS_KEYWORDS };
+  }
+  if (ext === 'scss' || ext === 'less') {
+    return { lineComment: '//', blockComment: true, keywords: CSS_KEYWORDS };
+  }
+  if (ext === 'ts' || ext === 'tsx' || ext === 'mts' || ext === 'cts' || ext === 'js' || ext === 'jsx' || ext === 'mjs' || ext === 'cjs') {
     return { lineComment: '//', blockComment: true, keywords: JS_KEYWORDS };
   }
   return { lineComment: null, blockComment: false, keywords: new Set() };
