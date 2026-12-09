@@ -297,16 +297,16 @@ function bindShellAndNavigationEvents(): void {
       positionPopover(dom.plusPopover, dom.plusBtn, true);
     }
   });
-  byId('plus-attach-file').addEventListener('click', () => { closeAllPopovers(); openStudio('files'); dom.fileFilterEl.focus(); });
+  byId('plus-attach-file').addEventListener('click', () => { closeAllPopovers(); openStudio('files'); dom.fileFilterEl?.focus(); });
   byId('plus-new-idoc').addEventListener('click', () => {
     closeAllPopovers();
     openInCanvas('docs/plan.idoc.md', '# Causyne idoc\n\n## Goal\n\n- \n', false);
   });
-  byId('plus-open-browser').addEventListener('click', () => { closeAllPopovers(); openStudio('browser'); dom.browserUrlInput.focus(); });
+  byId('plus-open-browser').addEventListener('click', () => { closeAllPopovers(); openStudio('browser'); dom.browserUrlInput?.focus(); });
   byId('plus-open-diff').addEventListener('click', () => { closeAllPopovers(); openStudio('diff'); });
   byId('plus-open-doctor').addEventListener('click', () => {
     closeAllPopovers();
-    dom.settingsModal.classList.add('open');
+    openSettingsModal('diagnostics');
     void loadDoctorReport();
   });
 
@@ -363,12 +363,12 @@ function bindShellAndNavigationEvents(): void {
         togglePreviewFileNavigator(true);
       } else {
         openStudio('files');
-        dom.fileFilterEl.focus();
+        dom.fileFilterEl?.focus();
       }
     } else if (mod && e.altKey && e.key.toLowerCase() === 't') {
       e.preventDefault();
       openStudio('browser');
-      dom.browserUrlInput.focus();
+      dom.browserUrlInput?.focus();
     } else if (mod && e.altKey && e.key.toLowerCase() === 'w') {
       if (dom.appEl.classList.contains('studio-open')) {
         e.preventDefault();
