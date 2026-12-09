@@ -348,7 +348,7 @@ export function link(text: unknown, url: unknown): string {
   if (!HAS_HYPERLINKS) return String(text);
   const rawUrl = String(url ?? '');
   // eslint-disable-next-line no-control-regex
-  if (!rawUrl || rawUrl.length > 4096 || /[\x00-\x1f\x7f]/.test(rawUrl)) return String(text);
+  if (!rawUrl || rawUrl.length > 4096 || /[\x00-\x1f\x7f-\x9f]/.test(rawUrl)) return String(text);
   return `\x1b]8;;${rawUrl}\x1b\\${String(text)}\x1b]8;;\x1b\\`;
 }
 
@@ -372,9 +372,9 @@ export function safeLink(text: unknown, url: unknown): string {
   const raw = String(url || '');
   // 2048 is the practical URL ceiling; beyond it this is a payload, not a link.
   if (raw.length === 0 || raw.length > 2048) return String(text);
-  // Any control byte disqualifies the string before it is even parsed.
+  // Any C0/DEL/C1 control byte disqualifies the string before it is even parsed.
   // eslint-disable-next-line no-control-regex
-  if (/[\x00-\x1f\x7f]/.test(raw)) return String(text);
+  if (/[\x00-\x1f\x7f-\x9f]/.test(raw)) return String(text);
 
   let parsed: URL;
   try {
@@ -385,8 +385,9 @@ export function safeLink(text: unknown, url: unknown): string {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return String(text);
   if (!parsed.hostname) return String(text);
 
-  // Built from the PARSED url, not from the input.
-  const safeUrl = encodeURI(parsed.href).replace(/[\x00-\x1f\x7f]/g, '');
+  // Built from the PARSED URL (already RFC 3986 percent-encoded; never double-encode via encodeURI).
+  // eslint-disable-next-line no-control-regex
+  const safeUrl = parsed.href.replace(/[\x00-\x1f\x7f-\x9f]/g, '');
   return `\x1b]8;;${safeUrl}\x1b\\${String(text)}\x1b]8;;\x1b\\`;
 }
 
@@ -394,12 +395,16 @@ export function safeLink(text: unknown, url: unknown): string {
 export function fileLink(text: unknown, absolutePath: unknown): string {
   const pathText = typeof absolutePath === 'string' ? absolutePath : '';
   // eslint-disable-next-line no-control-regex
-  if (!HAS_HYPERLINKS || !pathText || /[\x00-\x1f\x7f]/.test(pathText)) return String(text);
+  if (!HAS_HYPERLINKS || !pathText || /[\x00-\x1f\x7f-\x9f]/.test(pathText)) return String(text);
   const normalized = pathText.replace(/\\/g, '/');
   const isAbsolutePath = normalized.startsWith('/') || /^[a-zA-Z]:\//.test(normalized);
   if (!isAbsolutePath) return String(text);
   const urlPath = normalized.startsWith('/') ? normalized : '/' + normalized;
-  return link(text, 'file://' + encodeURI(urlPath));
+  const encodedPath = urlPath
+    .split('/')
+    .map((segment, index) => (index === 1 && /^[a-zA-Z]:$/.test(segment) ? segment : encodeURIComponent(segment)))
+    .join('/');
+  return link(text, 'file://' + encodedPath);
 }
 
 /**
