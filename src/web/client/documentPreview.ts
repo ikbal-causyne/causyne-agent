@@ -11,8 +11,7 @@ import { isHtmlOrSvgPath } from './validators.js';
 import { openPreviewElementComment } from './inlineComments.js';
 import { renderMarkdownInto } from './markdown.js';
 import {
-  classifyFileKind,
-  createFileKindSvg,
+  createFileIconSvg,
   fileExtensionOf,
   isImagePreviewPath,
   isKnownUnpreviewableBinary,
@@ -586,7 +585,7 @@ export function renderActiveDocument(): void {
     if (dom.docBinaryView) dom.docBinaryView.hidden = false;
     if (dom.docBinaryIcon) {
       dom.docBinaryIcon.textContent = '';
-      dom.docBinaryIcon.appendChild(createFileKindSvg(classifyFileKind(rec.path, false), 'doc-binary-svg'));
+      dom.docBinaryIcon.appendChild(createFileIconSvg(rec.path, false, false, 'doc-binary-svg'));
     }
     if (dom.docBinaryName) dom.docBinaryName.textContent = rec.path.split('/').pop() || rec.path;
     if (dom.docBinaryMeta) {

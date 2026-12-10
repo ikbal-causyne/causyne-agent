@@ -76,6 +76,7 @@ export interface UiBadgeNode extends UiNodeBase {
   readonly tone?: 'neutral' | 'lime' | 'ok' | 'warn' | 'err' | 'code' | undefined;
   readonly dot?: boolean | undefined;
   readonly pulse?: boolean | undefined;
+  readonly filePath?: BindableValue<string> | undefined;
 }
 
 export interface UiButtonNode extends UiNodeBase {

@@ -538,7 +538,6 @@
   .stream-word-in, .turn-live-dot, .status-dot.running, .status-dot.thinking,
   .turn-live-row.is-active .turn-live-mark,
   .turn-live-row.is-active .turn-live-mark .causyne-rotor,
-  .liveness-pill.active .liveness-mark .causyne-rotor,
   .causyne-blade, .turn-live-label, .step-row.is-running .step-row-verb,
   .collapsible-card.is-active .collapsible-label {
     animation: none !important;

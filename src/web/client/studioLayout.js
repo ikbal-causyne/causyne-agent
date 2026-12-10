@@ -62,6 +62,14 @@ export function pickDistinctSecondaryTab(primaryTab, preferred, openTabs = []) {
 export function halvesFitWidth(containerWidthPx) {
     return Number.isFinite(containerWidthPx) && containerWidthPx >= MIN_SPLIT_PANE_WIDTH_PX * 2;
 }
+export function toggleExpandedPathSet(expanded, dirPath) {
+    if (expanded.has(dirPath)) {
+        expanded.delete(dirPath);
+        return false;
+    }
+    expanded.add(dirPath);
+    return true;
+}
 export function normalizeOpenTabs(rawTabs, primaryTab, splitActive, secondaryTab) {
     const out = [];
     const seen = new Set();

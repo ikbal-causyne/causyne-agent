@@ -3,7 +3,7 @@ import { apiUrl, authHeaders, buildWorkspacePreviewUrl, state, toClientWorkspace
 import { isHtmlOrSvgPath } from './validators.js';
 import { openPreviewElementComment } from './inlineComments.js';
 import { renderMarkdownInto } from './markdown.js';
-import { classifyFileKind, createFileKindSvg, fileExtensionOf, isImagePreviewPath, isKnownUnpreviewableBinary, isMarkdownPreviewPath, isPdfPreviewPath, isTablePreviewPath, languageLabelForPath } from './fileIcons.js';
+import { createFileIconSvg, fileExtensionOf, isImagePreviewPath, isKnownUnpreviewableBinary, isMarkdownPreviewPath, isPdfPreviewPath, isTablePreviewPath, languageLabelForPath } from './fileIcons.js';
 import { jumpAndHighlightCodeLine, renderHighlightedCodeInto } from './codeHighlight.js';
 import { formatShortSize, refreshWorkspaceFileTree, renderAllTrees, revealActiveFileInTree } from './fileTreePanel.js';
 import { openFileTab, openStudio, setStudioTabDynamicTitle } from './studioShell.js';
@@ -551,7 +551,7 @@ export function renderActiveDocument() {
             dom.docBinaryView.hidden = false;
         if (dom.docBinaryIcon) {
             dom.docBinaryIcon.textContent = '';
-            dom.docBinaryIcon.appendChild(createFileKindSvg(classifyFileKind(rec.path, false), 'doc-binary-svg'));
+            dom.docBinaryIcon.appendChild(createFileIconSvg(rec.path, false, false, 'doc-binary-svg'));
         }
         if (dom.docBinaryName)
             dom.docBinaryName.textContent = rec.path.split('/').pop() || rec.path;

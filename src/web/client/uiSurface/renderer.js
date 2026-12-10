@@ -1,4 +1,5 @@
 import { MAX_SURFACE_DEPTH, UiSurfaceStore } from './store.js';
+import { createFileIconSvg } from '../fileIcons.js';
 const SVG_NS = 'http://www.w3.org/2000/svg';
 function buildIconSvg(name) {
     const svg = document.createElementNS(SVG_NS, 'svg');
@@ -185,16 +186,26 @@ export function mountUiSurface(spec, onAction) {
             case 'Badge': {
                 const el = document.createElement('span');
                 const label = String(store.resolveValue(node.label, '', scopePrefix));
-                el.className = `cui-badge cui-badge-${node.tone || 'neutral'}`;
-                if (node.dot) {
-                    const dot = document.createElement('span');
-                    dot.className = `cui-badge-dot${node.pulse ? ' is-pulsing' : ''}`;
-                    dot.setAttribute('aria-hidden', 'true');
-                    el.appendChild(dot);
+                const filePath = node.filePath !== undefined
+                    ? String(store.resolveValue(node.filePath, '', scopePrefix)).trim()
+                    : '';
+                el.className = `cui-badge cui-badge-${node.tone || 'neutral'}${filePath ? ' cui-badge-has-icon' : ''}`;
+                if (filePath) {
+                    el.appendChild(createFileIconSvg(filePath, false, false, 'cui-file-icon'));
+                    if (label)
+                        el.title = label;
                 }
-                const txt = document.createElement('span');
-                txt.textContent = label;
-                el.appendChild(txt);
+                else {
+                    if (node.dot) {
+                        const dot = document.createElement('span');
+                        dot.className = `cui-badge-dot${node.pulse ? ' is-pulsing' : ''}`;
+                        dot.setAttribute('aria-hidden', 'true');
+                        el.appendChild(dot);
+                    }
+                    const txt = document.createElement('span');
+                    txt.textContent = label;
+                    el.appendChild(txt);
+                }
                 applyAccessibility(el, node.a11y);
                 return el;
             }

@@ -1,7 +1,7 @@
 import { dom } from './dom.js';
 import { DEFAULT_STUDIO_W, applyStudioWidth, state, syncExpandedStudioWidth } from './state.js';
 import { canCoexistInSplit, clampSplitRatio, filePathFromTabId, halvesFitWidth, isFileTabId, isValidStudioTab, loadPersistedStudioLayout, makeFileTabId, normalizeOpenTabs, paneHostKind, persistStudioLayout, pickDistinctSecondaryTab } from './studioLayout.js';
-import { classifyFileKind, createFileKindSvg } from './fileIcons.js';
+import { createFileIconSvg } from './fileIcons.js';
 const DEFAULT_TAB_LABELS = {
     start: 'Start',
     files: 'Files',
@@ -190,7 +190,7 @@ function createSvgElement(tag, attrs) {
 function createTabIconSvg(tab) {
     if (isFileTabId(tab)) {
         const rel = filePathFromTabId(tab) || '';
-        return createFileKindSvg(classifyFileKind(rel, false), 'studio-tab-icon');
+        return createFileIconSvg(rel, false, false, 'studio-tab-icon');
     }
     const svg = createSvgElement('svg', {
         class: 'studio-tab-icon',

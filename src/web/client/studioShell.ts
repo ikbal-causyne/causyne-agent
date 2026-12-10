@@ -19,7 +19,7 @@ import {
   persistStudioLayout,
   pickDistinctSecondaryTab
 } from './studioLayout.js';
-import { classifyFileKind, createFileKindSvg } from './fileIcons.js';
+import { createFileIconSvg } from './fileIcons.js';
 
 export interface StudioContextMenuItem {
   readonly label: string;
@@ -233,7 +233,7 @@ function createSvgElement(tag: string, attrs: Record<string, string>): SVGElemen
 function createTabIconSvg(tab: string): SVGElement {
   if (isFileTabId(tab)) {
     const rel = filePathFromTabId(tab) || '';
-    return createFileKindSvg(classifyFileKind(rel, false), 'studio-tab-icon');
+    return createFileIconSvg(rel, false, false, 'studio-tab-icon');
   }
   const svg = createSvgElement('svg', {
     class: 'studio-tab-icon',

@@ -1,6 +1,7 @@
 import { announceStatus, copyText, dom } from './dom.js';
 import { apiUrl, authHeaders, state } from './state.js';
-import { classifyFileKind, createFileKindSvg } from './fileIcons.js';
+import { createFileIconSvg } from './fileIcons.js';
+import { toggleExpandedPathSet } from './studioLayout.js';
 import { openStudioContextMenu } from './studioShell.js';
 const SEARCH_PREFS_STORAGE_KEY = 'causyne/web/filesSearchPrefs/v1';
 const DEFAULT_EXCLUDE_RULES = [
@@ -133,8 +134,8 @@ async function fetchDirectoryLevel(dir, forceRefresh = false) {
     if (existing && (existing.status === 'ready' || existing.status === 'loading') && !forceRefresh)
         return;
     const epoch = dirLoadEpoch;
-    if (!existing) {
-        dirCache.set(dir, { status: 'loading', entries: [], truncated: false, hiddenCount: 0 });
+    if (!existing || existing.status === 'error') {
+        dirCache.set(dir, { status: 'loading', entries: existing?.entries ?? [], truncated: false, hiddenCount: 0 });
         renderAllTrees();
     }
     const params = new URLSearchParams();
@@ -336,7 +337,7 @@ function buildSearchLevelMap(matches) {
     }
     return map;
 }
-function openFileRowMenu(entry, x, y, isDrawer) {
+function openFileRowMenu(entry, x, y, isDrawer, isSearchMode) {
     const items = [];
     if (entry.type === 'file') {
         items.push({
@@ -375,9 +376,10 @@ function openFileRowMenu(entry, x, y, isDrawer) {
         });
     }
     else {
+        const activeSet = isSearchMode ? searchExpandedDirs : expandedDirs;
         items.push({
-            label: expandedDirs.has(entry.path) ? 'Collapse folder' : 'Expand folder',
-            onSelect: () => { void toggleDirectory(entry.path, false); }
+            label: activeSet.has(entry.path) ? 'Collapse folder' : 'Expand folder',
+            onSelect: () => { void toggleDirectory(entry.path, isSearchMode); }
         });
         items.push({
             label: 'Copy folder path',
@@ -392,21 +394,18 @@ function openFileRowMenu(entry, x, y, isDrawer) {
 }
 async function toggleDirectory(dirPath, isSearchMode) {
     const set = isSearchMode ? searchExpandedDirs : expandedDirs;
-    if (set.has(dirPath)) {
-        set.delete(dirPath);
-        renderAllTrees();
-        return;
-    }
-    set.add(dirPath);
-    if (!isSearchMode) {
+    const nowExpanded = toggleExpandedPathSet(set, dirPath);
+    renderAllTrees();
+    if (nowExpanded && !isSearchMode) {
         await fetchDirectoryLevel(dirPath, false);
-    }
-    else {
-        renderAllTrees();
     }
 }
 function renderTreeIntoContainer(container, options) {
     const prevScroll = container.scrollTop;
+    const activeEl = document.activeElement;
+    const focusedPath = activeEl && container.contains(activeEl)
+        ? (activeEl.closest('.ft-row')?.dataset.path ?? null)
+        : null;
     container.textContent = '';
     const effectiveQuery = options.isDrawer ? (options.queryOverride || '').trim() : activeSearchQuery;
     const inSearchMode = !options.isDrawer && Boolean(effectiveQuery);
@@ -490,6 +489,10 @@ function renderTreeIntoContainer(container, options) {
     }
     container.appendChild(frag);
     container.scrollTop = prevScroll;
+    if (focusedPath) {
+        const restoreBtn = container.querySelector(`.ft-row[data-path="${CSS.escape(focusedPath)}"] > .ft-row-btn`);
+        restoreBtn?.focus({ preventScroll: true });
+    }
 }
 function buildTreeRow(entry, depth, isOpen, isSearchMode, isDrawer, highlightQuery) {
     const isDir = entry.type === 'dir';
@@ -517,7 +520,7 @@ function buildTreeRow(entry, depth, isOpen, isSearchMode, isDrawer, highlightQue
         spacer.setAttribute('aria-hidden', 'true');
         btn.appendChild(spacer);
     }
-    btn.appendChild(createFileKindSvg(classifyFileKind(entry.path, isDir, isOpen)));
+    btn.appendChild(createFileIconSvg(entry.path, isDir, isOpen));
     const nameSpan = document.createElement('span');
     nameSpan.className = 'ft-name';
     appendHighlightedName(nameSpan, entry.name, highlightQuery);
@@ -539,7 +542,7 @@ function buildTreeRow(entry, depth, isOpen, isSearchMode, isDrawer, highlightQue
     row.addEventListener('contextmenu', (e) => {
         e.preventDefault();
         e.stopPropagation();
-        openFileRowMenu(entry, e.clientX, e.clientY, isDrawer);
+        openFileRowMenu(entry, e.clientX, e.clientY, isDrawer, isSearchMode);
     });
     row.appendChild(btn);
     if (!isDir && !isDrawer) {
@@ -558,10 +561,15 @@ function buildTreeRow(entry, depth, isOpen, isSearchMode, isDrawer, highlightQue
     return row;
 }
 export function renderAllTrees() {
+    const drawerVisible = Boolean(dom.docNavTree && dom.docNavDrawer && !dom.docNavDrawer.hidden);
+    if ((dom.fileListEl || drawerVisible) && !dirCache.has('')) {
+        void fetchDirectoryLevel('', false);
+        return;
+    }
     if (dom.fileListEl) {
         renderTreeIntoContainer(dom.fileListEl, { isDrawer: false });
     }
-    if (dom.docNavTree && dom.docNavDrawer && !dom.docNavDrawer.hidden) {
+    if (drawerVisible && dom.docNavTree) {
         renderTreeIntoContainer(dom.docNavTree, { isDrawer: true, queryOverride: navDrawerQuery });
     }
 }

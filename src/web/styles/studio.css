@@ -1031,6 +1031,12 @@
   stroke-linecap: round;
   stroke-linejoin: round;
 }
+.studio-tab-icon.ft-glyph {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: none;
+}
 .studio-tab.split-secondary { box-shadow: inset 0 -2px 0 var(--border-strong); color: var(--text); }
 
 .studio-split-bar {
@@ -1531,31 +1537,162 @@
 .ft-chevron.open { transform: rotate(90deg); }
 .ft-chevron-spacer { width: 12px; flex-shrink: 0; }
 .ft-icon {
-  width: 15px;
-  height: 15px;
+  width: 16px;
+  height: 16px;
   flex-shrink: 0;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.75;
-  stroke-linecap: round;
-  stroke-linejoin: round;
 }
-.ft-folder, .ft-folder-open { color: var(--warn); }
+.ft-glyph {
+  fill: none;
+  stroke: none;
+  display: inline-block;
+  vertical-align: middle;
+}
+.ft-folder, .ft-folder-open, .ft-icon-folder, .ft-icon-folder-open { color: var(--warn); }
+
+/* Programming Languages & Frameworks (Dark Theme) */
+.ft-icon-javascript { color: #f1e05a; }
+.ft-icon-typescript { color: #4aa3f5; }
+.ft-icon-react { color: #61dafb; }
+.ft-icon-react-ts { color: #4aa3f5; }
+.ft-icon-python { color: #4b8bbe; }
+.ft-python-accent { fill: #ffd43b; }
+.ft-icon-rust { color: #dea584; }
+.ft-icon-go { color: #00add8; }
+.ft-icon-java { color: #e76f51; }
+.ft-icon-kotlin { color: #a97bff; }
+.ft-icon-swift { color: #f05138; }
+.ft-icon-c { color: #6fa8dc; }
+.ft-icon-cpp { color: #5c8fd6; }
+.ft-icon-csharp { color: #68b867; }
+.ft-icon-objc { color: #5b9dff; }
+.ft-icon-php { color: #8892bf; }
+.ft-icon-ruby { color: #e05263; }
+.ft-icon-dart { color: #40c4ff; }
+.ft-icon-lua { color: #5c7cfa; }
+.ft-icon-scala { color: #e05252; }
+.ft-icon-r { color: #5c9ce6; }
+.ft-icon-julia { color: #a76bd4; }
+.ft-icon-zig { color: #f7a41d; }
+.ft-icon-elixir { color: #a56de2; }
+.ft-icon-erlang { color: #d65a84; }
+.ft-icon-haskell { color: #8f6cc9; }
+.ft-icon-clojure { color: #7ac74f; }
+.ft-icon-perl { color: #4ea5d9; }
+.ft-icon-solidity { color: #a8b3cf; }
+.ft-icon-nim { color: #f5d742; }
+.ft-icon-sql { color: #e5a93b; }
+.ft-icon-graphql { color: #e535ab; }
+.ft-icon-protobuf { color: #4db6ac; }
+.ft-icon-html, .ft-html { color: #f08c5c; }
+.ft-icon-css, .ft-css { color: #42a5f5; }
+.ft-icon-scss { color: #cf649a; }
+.ft-icon-vue { color: #41b883; }
+.ft-icon-svelte { color: #ff5a36; }
+.ft-icon-astro { color: #ff6a2b; }
+.ft-icon-angular { color: #e63956; }
+.ft-icon-json, .ft-json, .ft-config { color: #e5c07b; }
+.ft-icon-yaml { color: #cb6ce6; }
+.ft-icon-toml { color: #e08256; }
+.ft-icon-xml { color: #e08242; }
+.ft-icon-ini { color: #94a3b8; }
+.ft-icon-env { color: #eab308; }
+.ft-icon-markdown, .ft-markdown { color: var(--lime); }
+.ft-icon-shell, .ft-shell { color: var(--ok); }
+.ft-icon-powershell { color: #5391fe; }
+.ft-icon-docker { color: #38bdf8; }
+.ft-icon-makefile { color: #f59e0b; }
+.ft-icon-cmake { color: #ef4444; }
+.ft-icon-git { color: #f05032; }
+.ft-icon-node { color: #68a063; }
+.ft-icon-lock { color: #eab308; }
+.ft-icon-notebook { color: #f37626; }
+.ft-icon-wasm { color: #8b7cff; }
+.ft-icon-terraform { color: #9d6de0; }
+.ft-icon-godot { color: #478cbf; }
+.ft-icon-shader { color: #a78bfa; }
+
+/* Office, Documents, Media, Design, Archives & System (Dark Theme) */
+.ft-icon-pdf, .ft-pdf { color: #f04438; }
+.ft-icon-word { color: #3b82f6; }
+.ft-icon-excel { color: #22c55e; }
+.ft-icon-csv, .ft-table { color: #2dd4bf; }
+.ft-icon-powerpoint { color: #f97316; }
+.ft-icon-video { color: #a78bfa; }
+.ft-icon-audio { color: #f472b6; }
+.ft-icon-image, .ft-image { color: #34d399; }
+.ft-icon-svg, .ft-svg { color: #fbbf24; }
+.ft-icon-design { color: #e879f9; }
+.ft-icon-archive { color: #f59e0b; }
+.ft-icon-font { color: #fb7185; }
+.ft-icon-database { color: #38bdf8; }
+.ft-icon-model3d { color: #fb923c; }
+.ft-icon-certificate { color: #4ade80; }
+.ft-icon-executable { color: #94a3b8; }
+.ft-icon-log { color: #cbd5e1; }
 .ft-code { color: #7cc4fa; }
-.ft-markdown { color: var(--lime); }
-.ft-html { color: #f08c5c; }
-.ft-css { color: #b794f6; }
-.ft-json, .ft-config { color: #e5c07b; }
-.ft-image, .ft-svg { color: var(--ok); }
-.ft-pdf { color: var(--err); }
-.ft-table { color: #56b6c2; }
-.ft-shell { color: var(--ok); }
-.ft-binary, .ft-text { color: var(--text-2); }
-:root[data-theme="light"] .ft-code { color: #1d64a6; }
+.ft-binary, .ft-text, .ft-icon-binary, .ft-icon-text { color: var(--text-2); }
+
+/* Light Theme High-Contrast Overrides */
+:root[data-theme="light"] .ft-icon-javascript { color: #a67c00; }
+:root[data-theme="light"] .ft-icon-typescript,
+:root[data-theme="light"] .ft-icon-react-ts { color: #1d64a6; }
+:root[data-theme="light"] .ft-icon-react { color: #087ea4; }
+:root[data-theme="light"] .ft-icon-python { color: #2b5b84; }
+:root[data-theme="light"] .ft-python-accent { fill: #c48f00; }
+:root[data-theme="light"] .ft-icon-rust { color: #a64b20; }
+:root[data-theme="light"] .ft-icon-go { color: #007d9c; }
+:root[data-theme="light"] .ft-icon-java { color: #c0392b; }
+:root[data-theme="light"] .ft-icon-kotlin { color: #6d3fd4; }
+:root[data-theme="light"] .ft-icon-swift { color: #c93b24; }
+:root[data-theme="light"] .ft-icon-c,
+:root[data-theme="light"] .ft-icon-cpp,
+:root[data-theme="light"] .ft-icon-objc,
+:root[data-theme="light"] .ft-icon-r { color: #1e56a0; }
+:root[data-theme="light"] .ft-icon-csharp { color: #1f7a1f; }
+:root[data-theme="light"] .ft-icon-php { color: #4f5b93; }
+:root[data-theme="light"] .ft-icon-ruby { color: #b82534; }
+:root[data-theme="light"] .ft-icon-dart { color: #0168ad; }
+:root[data-theme="light"] .ft-icon-lua { color: #2c4899; }
+:root[data-theme="light"] .ft-icon-zig,
+:root[data-theme="light"] .ft-icon-nim,
+:root[data-theme="light"] .ft-icon-sql,
+:root[data-theme="light"] .ft-icon-env,
+:root[data-theme="light"] .ft-icon-lock,
+:root[data-theme="light"] .ft-icon-archive,
+:root[data-theme="light"] .ft-icon-svg,
+:root[data-theme="light"] .ft-icon-makefile { color: #9a6700; }
+:root[data-theme="light"] .ft-icon-html,
 :root[data-theme="light"] .ft-html { color: #b84a14; }
-:root[data-theme="light"] .ft-css { color: #6b3eb8; }
-:root[data-theme="light"] .ft-json, :root[data-theme="light"] .ft-config { color: #8c630b; }
-:root[data-theme="light"] .ft-table { color: #12717d; }
+:root[data-theme="light"] .ft-icon-css,
+:root[data-theme="light"] .ft-css { color: #1b6ca8; }
+:root[data-theme="light"] .ft-icon-scss { color: #a83b72; }
+:root[data-theme="light"] .ft-icon-vue { color: #217a50; }
+:root[data-theme="light"] .ft-icon-json,
+:root[data-theme="light"] .ft-json,
+:root[data-theme="light"] .ft-config { color: #8c630b; }
+:root[data-theme="light"] .ft-icon-yaml { color: #882ca3; }
+:root[data-theme="light"] .ft-icon-markdown,
+:root[data-theme="light"] .ft-markdown { color: #3d6b18; }
+:root[data-theme="light"] .ft-icon-shell,
+:root[data-theme="light"] .ft-shell,
+:root[data-theme="light"] .ft-icon-excel,
+:root[data-theme="light"] .ft-icon-image,
+:root[data-theme="light"] .ft-icon-certificate { color: #157a3c; }
+:root[data-theme="light"] .ft-icon-pdf,
+:root[data-theme="light"] .ft-pdf { color: #c92a2a; }
+:root[data-theme="light"] .ft-icon-word { color: #1d4ed8; }
+:root[data-theme="light"] .ft-icon-csv,
+:root[data-theme="light"] .ft-table { color: #0f766e; }
+:root[data-theme="light"] .ft-icon-powerpoint,
+:root[data-theme="light"] .ft-icon-model3d { color: #c2410c; }
+:root[data-theme="light"] .ft-icon-video,
+:root[data-theme="light"] .ft-icon-shader { color: #6d28d9; }
+:root[data-theme="light"] .ft-icon-audio,
+:root[data-theme="light"] .ft-icon-font { color: #be185d; }
+:root[data-theme="light"] .ft-icon-design { color: #9c27b0; }
+:root[data-theme="light"] .ft-icon-docker,
+:root[data-theme="light"] .ft-icon-database { color: #0369a1; }
+:root[data-theme="light"] .ft-code { color: #1d64a6; }
 .ft-name {
   flex: 1;
   min-width: 0;
@@ -1702,6 +1839,7 @@
   place-items: center;
 }
 .doc-binary-svg { width: 24px; height: 24px; fill: none; stroke: var(--text-2); stroke-width: 1.7; }
+.doc-binary-svg.ft-glyph { width: 28px; height: 28px; fill: none; stroke: none; }
 
 /* Code Viewer with Non-Copyable Line Numbers & Syntax Colors */
 .doc-code-view {

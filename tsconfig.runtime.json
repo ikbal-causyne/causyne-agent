@@ -237,6 +237,7 @@
     "src/observer.ts",
     "src/timeMachine.ts",
     "src/acp/protocol.ts",
+    "src/acp/resilience.ts",
     "src/acp/agentCatalog.ts",
     "src/acp/peerProfiles.ts",
     "src/acp/server.ts",

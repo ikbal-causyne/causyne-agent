@@ -157,10 +157,8 @@ function cleanLivenessLabel(raw: string): string {
 
 export function setLiveness(active: boolean, label: string): void {
   const isActive = Boolean(active);
-  dom.livenessPill.classList.toggle('active', isActive);
   dom.appEl.classList.toggle('is-processing', isActive);
   const cleanLabel = label ? cleanLivenessLabel(label) : '';
-  if (cleanLabel) dom.livenessText.textContent = cleanLabel;
   if (state.activeTurn && typeof state.activeTurn.setActivity === 'function') {
     state.activeTurn.setActivity(isActive, cleanLabel || 'Thinking');
   }

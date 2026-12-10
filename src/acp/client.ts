@@ -7,6 +7,7 @@ import path from 'node:path';
 import { isPhysicalPathAllowed } from '../agent/workspaceBoundary.js';
 import { isCredentialPath } from '../sandbox.js';
 import { redactProviderSecrets } from '../providers/byokHttp.js';
+import { isAcpAuthDetail, isAcpQuotaDetail } from './resilience.js';
 import { resolveWindowsSpawnTarget } from '../utils/winSpawn.js';
 import {
   ACP_ERROR_CODES,
@@ -278,7 +279,7 @@ export class AcpClient {
     };
 
     try {
-      const result = await this.request<InitializeResult>(ACP_METHODS.INITIALIZE, params, 45_000, signal);
+      const result = await this.request<InitializeResult>(ACP_METHODS.INITIALIZE, params, 60_000, signal);
       if (!result || result.protocolVersion !== ACP_PROTOCOL_VERSION) {
         throw new Error('ACP peer negotiated an unsupported protocol version');
       }
@@ -300,7 +301,7 @@ export class AcpClient {
     const result = await this.request<{ sessionId?: unknown }>(ACP_METHODS.NEW_SESSION, {
       cwd,
       mcpServers: normalizeAcpMcpServers(mcpServers)
-    }, 45_000, signal);
+    }, 60_000, signal);
     if (!result || typeof result.sessionId !== 'string' || !result.sessionId.trim() || result.sessionId.includes('\0')) {
       throw new Error('agent did not return a session id');
     }
@@ -323,29 +324,53 @@ export class AcpClient {
       throw new Error('setSessionModel requires non-empty sessionId and modelId');
     }
     const state = this.getSessionModels(sessionId);
-    try {
-      const res = await this.request<unknown>(ACP_METHODS.SET_MODEL, {
-        sessionId,
-        modelId
-      }, 20_000, signal);
+    const applyCurrent = (res: unknown): void => {
       this.recordSessionModels(sessionId, res);
       const updated = this.sessionModels.get(sessionId);
       if (updated) {
         updated.currentModelId = modelId;
         this.latestSessionModels = updated;
       }
-      return;
-    } catch (err: unknown) {
-      if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
-        throw err;
-      }
-      if (state.usesConfigOption) {
+    };
+    if (state.usesConfigOption) {
+      try {
         const res = await this.request<unknown>(ACP_METHODS.SET_CONFIG_OPTION, {
           sessionId,
           configId: state.configOptionId || 'model',
           value: modelId
         }, 20_000, signal);
-        this.recordSessionModels(sessionId, res);
+        applyCurrent(res);
+        return;
+      } catch (err: unknown) {
+        if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+          throw err;
+        }
+        const res = await this.request<unknown>(ACP_METHODS.SET_MODEL, {
+          sessionId,
+          modelId
+        }, 20_000, signal);
+        applyCurrent(res);
+        return;
+      }
+    }
+    try {
+      const res = await this.request<unknown>(ACP_METHODS.SET_MODEL, {
+        sessionId,
+        modelId
+      }, 20_000, signal);
+      applyCurrent(res);
+      return;
+    } catch (err: unknown) {
+      if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+        throw err;
+      }
+      if (this.getSessionModels(sessionId).usesConfigOption) {
+        const res = await this.request<unknown>(ACP_METHODS.SET_CONFIG_OPTION, {
+          sessionId,
+          configId: this.getSessionModels(sessionId).configOptionId || 'model',
+          value: modelId
+        }, 20_000, signal);
+        applyCurrent(res);
         return;
       }
       throw err;
@@ -502,13 +527,12 @@ export class AcpClient {
     if (status === 'completed' || status === 'failed' || status === 'cancelled') {
       this.openToolCalls.delete(key);
     } else if (record.sessionUpdate === 'tool_call' || status === 'pending' || status === 'in_progress' || status === 'running') {
-      if (!this.openToolCalls.has(key)) {
-        if (this.openToolCalls.size >= MAX_OPEN_TOOL_CALLS) {
-          const oldest = this.openToolCalls.keys().next().value;
-          if (oldest !== undefined) this.openToolCalls.delete(oldest);
-        }
-        this.openToolCalls.set(key, Date.now());
+      if (!this.openToolCalls.has(key) && this.openToolCalls.size >= MAX_OPEN_TOOL_CALLS) {
+        const oldest = this.openToolCalls.keys().next().value;
+        if (oldest !== undefined) this.openToolCalls.delete(oldest);
       }
+      // Refresh timestamp on every live progress update so long tool calls remain tracked.
+      this.openToolCalls.set(key, Date.now());
     }
   }
 
@@ -954,10 +978,12 @@ export class AcpClient {
       return `agent process exited: ${detail}`;
     }
     if (this.stderrTail) {
-      const terminal = /free usage limit reached|insufficient_quota|quota exceeded|invalid api key|authentication failed|credit balance is too low|unauthorized/i;
-      const diagnostic = /ai_apicallerror|ai_retryerror|rate limit|cannot connect to api|socket connection was closed/i;
+      const diagnostic = /ai_apicallerror|ai_retryerror|rate limit|cannot connect to api|socket connection was closed|socket hang up|econnreset|premature close|stream closed/i;
       const lines = this.stderrTail.split('\n').reverse();
-      const match = lines.find(line => terminal.test(line) || (!terminalOnly && diagnostic.test(line)));
+      const match = lines.find((line) => {
+        const isTerminal = isAcpQuotaDetail(line) || isAcpAuthDetail(line);
+        return isTerminal || (!terminalOnly && diagnostic.test(line));
+      });
       if (match) return redactProviderSecrets(match).trim();
     }
     // A shared log may contain recoverable or stale errors. Only inspect it

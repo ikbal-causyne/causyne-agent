@@ -78,6 +78,15 @@ export function halvesFitWidth(containerWidthPx: number): boolean {
   return Number.isFinite(containerWidthPx) && containerWidthPx >= MIN_SPLIT_PANE_WIDTH_PX * 2;
 }
 
+export function toggleExpandedPathSet(expanded: Set<string>, dirPath: string): boolean {
+  if (expanded.has(dirPath)) {
+    expanded.delete(dirPath);
+    return false;
+  }
+  expanded.add(dirPath);
+  return true;
+}
+
 export function normalizeOpenTabs(
   rawTabs: unknown,
   primaryTab: string,

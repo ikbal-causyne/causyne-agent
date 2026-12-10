@@ -4,6 +4,8 @@ import { DEFAULT_MODEL_BY_PROVIDER } from '../modelCatalogue.js';
 import { saveCachedModels } from '../dynamicCatalogue.js';
 import { LLMProvider } from './base.js';
 import { AcpClient } from '../acp/client.js';
+import { classifyAcpFailure, computeAcpRetryDelayMs, formatErrorChain, summarizeAcpTurnActions } from '../acp/resilience.js';
+import { waitForAbortableDelay } from '../agent/abortableDelay.js';
 import { redactProviderSecrets } from './byokHttp.js';
 import { getPeerProfile } from '../acp/peerProfiles.js';
 import { BUILTIN_PEER_PRESETS, resolvePresetExecution } from '../acp/agentCatalog.js';
@@ -995,25 +997,48 @@ export class AcpProvider extends LLMProvider {
             let promptBlocks = this.formatPromptBlocks(promptMessages, promptTools, supportsImages, includeBridgeInstructions, toolContext);
             let promptText = promptBlocks.filter(b => b.type === 'text').map(b => b.text).join('\n\n');
             let result;
-            try {
-                result = await client.prompt(sessionId, promptBlocks, options.signal);
-            }
-            catch (promptErr) {
-                if (this.currentTurnAborted || options.signal?.aborted || promptErr?.name === 'AbortError') {
-                    throw promptErr;
+            const maxZeroProgressReconnects = 2;
+            let zeroProgressAttempt = 0;
+            while (true) {
+                try {
+                    const active = zeroProgressAttempt === 0
+                        ? { client, sessionId }
+                        : await this.getOrCreateClient(options.signal, workspaceRoot);
+                    if (zeroProgressAttempt > 0) {
+                        promptBlocks = this.formatPromptBlocks(messages, options.tools, active.client.agentCapabilities?.promptCapabilities?.image === true);
+                        promptText = promptBlocks.filter(b => b.type === 'text').map(b => b.text).join('\n\n');
+                    }
+                    result = await active.client.prompt(active.sessionId, promptBlocks, options.signal);
+                    break;
                 }
-                // Replaying after a peer executed native tools can duplicate mutations
-                // and charges. Also never respawn on deterministic auth/quota failures.
-                const errMsg = String(promptErr?.message || '');
-                const isFatalAuthOrQuota = /(?:free usage limit|insufficient_quota|quota exceeded|rate limit|unauthorized|authentication failed|invalid api key|unknown provider|credit balance)/i.test(errMsg);
-                if (this.currentTurnSawAction || this.turnText || this.turnReasoning || this.hostHandoff.length > 0 || isFatalAuthOrQuota)
-                    throw promptErr;
-                // If peer failed before any user abort, try recreating client once in case connection dropped
-                await this.close();
-                const fresh = await this.getOrCreateClient(options.signal, workspaceRoot);
-                promptBlocks = this.formatPromptBlocks(messages, options.tools, fresh.client.agentCapabilities?.promptCapabilities?.image === true);
-                promptText = promptBlocks.filter(b => b.type === 'text').map(b => b.text).join('\n\n');
-                result = await fresh.client.prompt(fresh.sessionId, promptBlocks, options.signal);
+                catch (promptErr) {
+                    if (this.currentTurnAborted || options.signal?.aborted || (promptErr instanceof Error && promptErr.name === 'AbortError')) {
+                        throw promptErr;
+                    }
+                    // Replaying after a peer executed native tools or emitted partial output can
+                    // duplicate mutations and charges. Also never respawn on deterministic
+                    // auth, quota, context-overflow, or invalid-request failures.
+                    const hasTurnProgress = Boolean(this.currentTurnSawAction || this.turnText || this.turnReasoning || this.hostHandoff.length > 0);
+                    const classified = classifyAcpFailure(promptErr);
+                    if (hasTurnProgress || !classified.transient || zeroProgressAttempt >= maxZeroProgressReconnects) {
+                        throw promptErr;
+                    }
+                    zeroProgressAttempt += 1;
+                    await this.close();
+                    const initialDelayMs = process.env.NODE_TEST_CONTEXT ? 15 : 600;
+                    const maxDelayMs = process.env.NODE_TEST_CONTEXT ? 50 : 8000;
+                    const delayMs = computeAcpRetryDelayMs(zeroProgressAttempt, {
+                        initialDelayMs,
+                        maxDelayMs,
+                        ...(classified.retryAfterMs !== undefined ? { retryAfterMs: Math.min(classified.retryAfterMs, maxDelayMs) } : {})
+                    });
+                    await waitForAbortableDelay(delayMs, options.signal);
+                    if (this.currentTurnAborted || options.signal?.aborted) {
+                        const abortErr = new Error('ACP request aborted by user');
+                        abortErr.name = 'AbortError';
+                        throw abortErr;
+                    }
+                }
             }
             if (this.currentTurnAborted || options.signal?.aborted) {
                 const abortErr = new Error('ACP request aborted by user');
@@ -1101,13 +1126,23 @@ export class AcpProvider extends LLMProvider {
                 abortErr.name = 'AbortError';
                 throw abortErr;
             }
-            const msg = err instanceof Error ? err.message : String(err);
+            const msg = formatErrorChain(err) || (err instanceof Error ? err.message : String(err));
+            const classified = classifyAcpFailure(err);
             if (this.currentTurnSawAction || this.turnText || this.turnReasoning || this.hostHandoff.length > 0) {
-                // A new peer session cannot safely replay a partially observed turn.
+                // A new peer session cannot safely replay a partially observed turn blindly;
+                // attach structured checkpoint and transience metadata so AgentLoop can decide
+                // whether checkpoint-guided continuation is safe.
+                const summaries = summarizeAcpTurnActions(this.turnActions.values());
                 throw Object.assign(new Error(`ACP Peer Agent (${this.peerId}) interrupted after partial progress: ${msg}. Existing workspace changes are preserved. Resume the saved task after checking the last completed actions; the interrupted turn was not replayed.`), {
                     code: 'ACP_PARTIAL_TURN',
+                    peerId: this.peerId,
+                    transient: classified.transient,
+                    failureCategory: classified.category,
+                    ...(classified.retryAfterMs !== undefined ? { retryAfterMs: classified.retryAfterMs } : {}),
                     completedNativeActions: [...this.turnActions.values()].filter(action => action.status === 'completed').length,
                     unfinishedNativeActions: [...this.turnActions.values()].filter(action => action.status !== 'completed').length,
+                    completedActionSummaries: summaries.completed,
+                    unfinishedActionSummaries: summaries.unfinished,
                     partialText: redactProviderSecrets(stripToolCallMarkup(this.turnText)).slice(0, 4000)
                 });
             }

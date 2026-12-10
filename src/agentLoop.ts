@@ -2302,6 +2302,8 @@ export class AgentLoop {
     let incompleteTurnContinuations = 0;
     let toolRoutingRecoveries = 0;
     let emptyResponseRecoveries = 0;
+    let acpPartialTurnConsecutive = 0;
+    let acpPartialTurnTotal = 0;
 
     // The core loop governed by Sovereign Human-in-the-Loop Checkpoints
     while (!this.stopRequested && !this.abortController?.signal?.aborted) {
@@ -3209,6 +3211,7 @@ Verify Web/UI/3D work programmatically via browser_act (DOM snapshot + runtimeEr
         // so an internal post-response exception cannot spin infinitely on retry 1 of 3.
         this.consecutiveFailures = 0;
         this.lastFailureType = null;
+        acpPartialTurnConsecutive = 0;
 
         
         //
@@ -5490,9 +5493,78 @@ Verify Web/UI/3D work programmatically via browser_act (DOM snapshot + runtimeEr
           const completed = Number.isSafeInteger(e.completedNativeActions) && e.completedNativeActions >= 0 ? e.completedNativeActions : 0;
           const unfinished = Number.isSafeInteger(e.unfinishedNativeActions) && e.unfinishedNativeActions >= 0 ? e.unfinishedNativeActions : 0;
           const partialText = typeof e.partialText === 'string' ? redactProviderSecrets(e.partialText).slice(0, 4000).trim() : '';
+          const completedList: string[] = Array.isArray(e.completedActionSummaries)
+            ? e.completedActionSummaries.filter((x: unknown): x is string => typeof x === 'string' && x.trim().length > 0).slice(0, 20)
+            : [];
+          const unfinishedList: string[] = Array.isArray(e.unfinishedActionSummaries)
+            ? e.unfinishedActionSummaries.filter((x: unknown): x is string => typeof x === 'string' && x.trim().length > 0).slice(0, 10)
+            : [];
+          const peerLabel = typeof e.peerId === 'string' && e.peerId.trim()
+            ? e.peerId.trim()
+            : String(this.config?.provider || 'acp');
+          const actionDetailParts: string[] = [];
+          if (completedList.length > 0) {
+            actionDetailParts.push(`Completed actions already applied: ${completedList.join('; ')}.`);
+          }
+          if (unfinishedList.length > 0) {
+            actionDetailParts.push(`In-flight/interrupted actions: ${unfinishedList.join('; ')}.`);
+          }
+          const actionDetails = actionDetailParts.length > 0 ? ` ${actionDetailParts.join(' ')}` : '';
           if (partialText) this.messages.push({ role: 'assistant', content: partialText });
+
+          const isTransientDrop = e.transient === true;
+          const isContextOverflowDrop = e.failureCategory === 'context_overflow';
+          const canContinueTransient = isTransientDrop
+            && acpPartialTurnConsecutive < 3
+            && acpPartialTurnTotal < 6
+            && !this.stopRequested
+            && !this.abortController?.signal?.aborted;
+          const canContinueOverflow = isContextOverflowDrop
+            && acpPartialTurnConsecutive < 2
+            && acpPartialTurnTotal < 6
+            && !this.stopRequested
+            && !this.abortController?.signal?.aborted;
+
+          if (canContinueTransient || canContinueOverflow) {
+            acpPartialTurnConsecutive += 1;
+            acpPartialTurnTotal += 1;
+            if (canContinueOverflow) {
+              const compactRes = compactSessionMessages(this.messages, {
+                keepRecentTurns: Math.max(2, 6 - acpPartialTurnConsecutive * 2),
+                taskId: this.taskId,
+                originalPrompt: this.currentTaskPrompt || this.userPrompt
+              });
+              if (compactRes.compacted) {
+                this.notice(`ACP context limit reached mid-turn — auto-compacted ${compactRes.removedCount} earlier messages (~${compactRes.reclaimedTokens} tokens reclaimed) and resuming.`);
+              }
+            }
+            const maxForMode = canContinueOverflow ? 2 : 3;
+            this.messages.push({ role: 'system', content:
+              `[Unfinished ACP task checkpoint — automatic continuation ${acpPartialTurnConsecutive}/${maxForMode}] The peer connection was interrupted by a recoverable ${String(e.failureCategory || 'transport')} error after partial progress. Observed completed native actions: ${completed}; non-completed native actions: ${unfinished}.${actionDetails} Existing workspace changes are preserved on disk. Do NOT recreate or overwrite already-completed files unless verifying or fixing them. Reinspect affected workspace files if uncertain, then resume ONLY the remaining unfinished work of the task.` });
+            this.memoryManager.saveHistory(this.messages);
+            this.emitEvent({
+              type: 'notice',
+              message: `ACP peer (${peerLabel}) hit a transient ${String(e.failureCategory || 'connection')} interruption after partial progress (${completed} completed action${completed === 1 ? '' : 's'}). Preserving workspace edits and auto-resuming remaining work (${acpPartialTurnConsecutive}/${maxForMode})…`
+            });
+            auditLog.log({
+              event: 'acp_partial_turn_auto_resume',
+              taskId: this.taskId,
+              peer: peerLabel,
+              category: String(e.failureCategory || 'transport'),
+              attempt: acpPartialTurnConsecutive,
+              totalRecoveries: acpPartialTurnTotal,
+              completedNativeActions: completed,
+              unfinishedNativeActions: unfinished
+            });
+            const retryAfterMs = typeof e.retryAfterMs === 'number' && Number.isFinite(e.retryAfterMs)
+              ? e.retryAfterMs
+              : undefined;
+            await this.backoff(acpPartialTurnConsecutive, retryAfterMs);
+            continue;
+          }
+
           this.messages.push({ role: 'system', content:
-            `[Unfinished ACP task checkpoint] The peer connection ended after partial progress. Observed completed native actions in the interrupted turn: ${completed}; non-completed native actions: ${unfinished}. Prior assistant prose is not evidence of successful execution. Workspace effects may already exist. Reinspect affected files and verify outstanding work before any further mutations. Do not replay the interrupted turn or claim completion from this checkpoint.` });
+            `[Unfinished ACP task checkpoint] The peer connection ended after partial progress. Observed completed native actions in the interrupted turn: ${completed}; non-completed native actions: ${unfinished}.${actionDetails} Prior assistant prose is not evidence of successful execution. Workspace effects may already exist. Reinspect affected files and verify outstanding work before any further mutations. Do not replay the interrupted turn or claim completion from this checkpoint.` });
           this.memoryManager.saveHistory(this.messages);
           this.emitEvent({ type: 'error', message: e.message });
           auditLog.log({ event: 'acp_partial_turn_checkpoint', taskId: this.taskId, completedNativeActions: completed, unfinishedNativeActions: unfinished, outcome: 'unverified' });

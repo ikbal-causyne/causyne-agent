@@ -138,8 +138,15 @@ export function classifyAgentError(error: unknown): AgentErrorClass {
     msg.includes('cannot connect to api') ||
     msg.includes('socket connection was closed') ||
     msg.includes('socket hang up') ||
+    msg.includes('premature close') ||
+    msg.includes('stream closed') ||
+    msg.includes('other side closed') ||
+    msg.includes('und_err_socket') ||
+    msg.includes('ai_apicallerror') ||
+    msg.includes('ai_retryerror') ||
     msg.includes('connection lost') ||
     msg.includes('overloaded_error') ||
+    msg.includes('overloaded') ||
     msg.includes('service unavailable') ||
     msg.includes('bad gateway') ||
     msg.includes('gateway timeout') ||

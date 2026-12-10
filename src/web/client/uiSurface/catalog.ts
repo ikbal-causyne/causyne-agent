@@ -64,6 +64,7 @@ export function buildArtifactDeckSurface(
       id: 'file-badge',
       component: 'Badge',
       label: { $path: 'badge' },
+      filePath: { $path: 'path' },
       tone: 'code'
     },
     {

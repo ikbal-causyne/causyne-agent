@@ -245,26 +245,6 @@
 }
 .topbar-left { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; }
 .topbar-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
-.liveness-pill {
-  display: none;
-  align-items: center;
-  gap: 7px;
-  height: 28px;
-  padding: 0 10px;
-  border-radius: 999px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  font-size: 12.5px;
-  color: var(--text-2);
-  max-width: 240px;
-}
-:root[data-theme="light"] .liveness-pill {
-  background: var(--surface);
-  border-color: var(--border);
-}
-.liveness-pill.active { display: inline-flex; }
-.liveness-mark { width: 16px; height: 16px; flex-shrink: 0; }
-.liveness-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pulse-dot {
   width: 6px;
   height: 6px;
@@ -292,12 +272,6 @@
 @keyframes causyne-blade-chase {
   0%, 100% { opacity: 0.80; }
   50%      { opacity: 1; }
-}
-.liveness-pill.active .liveness-mark .causyne-rotor {
-  animation: causyne-aperture-orbit 6s linear infinite;
-}
-.liveness-pill.active .liveness-mark .causyne-blade {
-  animation: causyne-blade-chase 2.4s ease-in-out infinite;
 }
 .causyne-blade.b1 { animation-delay: 0s; }
 .causyne-blade.b2 { animation-delay: -2.0s; }

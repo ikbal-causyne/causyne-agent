@@ -34,8 +34,6 @@ export const dom = {
   modelTriggerBtn: byId<HTMLButtonElement>('model-trigger'),
   modelTriggerName: byId<HTMLSpanElement>('model-trigger-name'),
   modelPopover: byId<HTMLDivElement>('model-popover'),
-  livenessPill: byId<HTMLDivElement>('liveness-pill'),
-  livenessText: byId<HTMLSpanElement>('liveness-text'),
   usagePill: byId<HTMLSpanElement>('usage-pill'),
   permTriggerBtn: byId<HTMLButtonElement>('perm-trigger'),
   permTriggerIcon: byId<HTMLSpanElement>('perm-trigger-icon'),
