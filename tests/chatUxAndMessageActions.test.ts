@@ -339,6 +339,10 @@ describe('Chat UX Redesign, Incremental Markdown & Session Fork/Feedback APIs', 
     assert.match(stateTs, /function scheduleThreadViewportSync/);
     assert.match(chatStreamTs, /assistant\.setText\(ev\.content, Boolean\(ev\.streaming\), ev\.streamId \?\? null\)/);
     assert.match(agentCss, /\.msg-action-icon-btn/);
+    assert.ok(!turnViewTs.includes('assistant-avatar'));
+    assert.ok(!threadCss.includes('.assistant-avatar'));
+    assert.match(threadCss, /causyne-rotor-breathe/);
+    assert.match(shellCss, /rotate\(60deg\)/);
     assert.ok(!shellCss.includes('.turn-live-mark'));
     assert.ok(!shellCss.includes('scale(1.03)'));
   });

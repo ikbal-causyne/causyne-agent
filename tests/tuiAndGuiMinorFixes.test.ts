@@ -159,15 +159,17 @@ describe('TUI and GUI minor bug regression tests', () => {
     assert.match(cmdRes.output, /exceeds 2 MiB/i);
 
     const fullEditor = new LineEditor('a'.repeat(2 * 1024 * 1024));
-    const killPrompt = {
+    const fullPrompt = {
       editor: fullEditor,
       notice: '',
       scheduleDraw() {}
     };
-    killPrompt.editor.killRing = 'extra bytes that overflow limit';
-    const pasteRes = pasteIntoChatbox(killPrompt);
+    const pasteRes = pasteIntoChatbox(fullPrompt, 'extra bytes that overflow limit');
     assert.equal(pasteRes.success, false);
     assert.match(pasteRes.notice, /exceeds 2 MiB/i);
+
+    const clipboardSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/tui/chatboxClipboard.ts'), 'utf8');
+    assert.ok(clipboardSrc.includes('if (!fits(prompt.editor.killRing))'));
   });
 
   it('modelPicker runInteractiveModelPicker clears stale baseUrl when switching providers', async () => {

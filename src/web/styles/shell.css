@@ -263,7 +263,7 @@
   border-color: var(--border);
 }
 .liveness-pill.active { display: inline-flex; }
-.liveness-mark { width: 14px; height: 14px; flex-shrink: 0; }
+.liveness-mark { width: 16px; height: 16px; flex-shrink: 0; }
 .liveness-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pulse-dot {
   width: 6px;
@@ -275,15 +275,26 @@
 }
 @keyframes pulse { 0%, 100% { opacity: 0.9; } 50% { opacity: 0.25; } }
 @keyframes causyne-aperture-orbit {
-  0%   { transform: rotate(0deg); }
-  100% { transform: rotate(360deg); }
+  0%        { transform: rotate(0deg);     animation-timing-function: cubic-bezier(0.65, 0.02, 0.22, 1); }
+  12.8%     { transform: rotate(59.4deg);  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1); }
+  16.6667%  { transform: rotate(60deg);    animation-timing-function: cubic-bezier(0.65, 0.02, 0.22, 1); }
+  29.4667%  { transform: rotate(119.4deg); animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1); }
+  33.3333%  { transform: rotate(120deg);   animation-timing-function: cubic-bezier(0.65, 0.02, 0.22, 1); }
+  46.1333%  { transform: rotate(179.4deg); animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1); }
+  50%       { transform: rotate(180deg);   animation-timing-function: cubic-bezier(0.65, 0.02, 0.22, 1); }
+  62.8%     { transform: rotate(239.4deg); animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1); }
+  66.6667%  { transform: rotate(240deg);   animation-timing-function: cubic-bezier(0.65, 0.02, 0.22, 1); }
+  79.4667%  { transform: rotate(299.4deg); animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1); }
+  83.3333%  { transform: rotate(300deg);   animation-timing-function: cubic-bezier(0.65, 0.02, 0.22, 1); }
+  96.1333%  { transform: rotate(359.4deg); animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1); }
+  100%      { transform: rotate(360deg); }
 }
 @keyframes causyne-blade-chase {
-  0%, 100% { opacity: 0.72; }
+  0%, 100% { opacity: 0.80; }
   50%      { opacity: 1; }
 }
 .liveness-pill.active .liveness-mark .causyne-rotor {
-  animation: causyne-aperture-orbit 9s linear infinite;
+  animation: causyne-aperture-orbit 6s linear infinite;
 }
 .liveness-pill.active .liveness-mark .causyne-blade {
   animation: causyne-blade-chase 2.4s ease-in-out infinite;

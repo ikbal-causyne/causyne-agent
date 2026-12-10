@@ -139,14 +139,6 @@ export function latestThoughtPreviewLine(text, running) {
     const single = (lines[0] || '').replaceAll('**', '').replace(/^[#>*\-\s]+/, '').trim();
     return single.slice(0, 140);
 }
-function createBrandAvatar() {
-    const wrap = document.createElement('div');
-    wrap.className = 'assistant-avatar';
-    const mark = cloneCausyneMark('');
-    if (mark)
-        wrap.appendChild(mark);
-    return wrap;
-}
 function summarizeToolTarget(args) {
     if (!args || typeof args !== 'object')
         return '';
@@ -636,7 +628,6 @@ export function createAssistantTurn(promptForRetry, opts) {
     turn.className = `turn assistant${isRestored ? '' : ' turn-enter'}`;
     const row = document.createElement('div');
     row.className = `assistant-row${isRestored ? '' : ' is-streaming is-awaiting'}`;
-    row.appendChild(createBrandAvatar());
     const col = document.createElement('div');
     col.className = 'assistant-col';
     const eventsSlot = document.createElement('div');

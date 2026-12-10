@@ -215,14 +215,6 @@ export function latestThoughtPreviewLine(text: string, running: boolean): string
   return single.slice(0, 140);
 }
 
-function createBrandAvatar(): HTMLDivElement {
-  const wrap = document.createElement('div');
-  wrap.className = 'assistant-avatar';
-  const mark = cloneCausyneMark('');
-  if (mark) wrap.appendChild(mark);
-  return wrap;
-}
-
 function summarizeToolTarget(args?: Record<string, unknown>): string {
   if (!args || typeof args !== 'object') return '';
   const pathRaw = args.path || args.Path || args.filePath || args.FilePath || args.file_path || args.TargetFile || args.destination || args.file || '';
@@ -760,7 +752,6 @@ export function createAssistantTurn(
   turn.className = `turn assistant${isRestored ? '' : ' turn-enter'}`;
   const row = document.createElement('div');
   row.className = `assistant-row${isRestored ? '' : ' is-streaming is-awaiting'}`;
-  row.appendChild(createBrandAvatar());
 
   const col = document.createElement('div');
   col.className = 'assistant-col';
