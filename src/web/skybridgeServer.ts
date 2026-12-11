@@ -344,16 +344,21 @@ export async function startSkybridgeServer(options: StartSkybridgeOptions = {}):
         status,
         detail: rawDetail
       });
-      const isBrowserRoute = pathname.startsWith('/api/browser');
-      const safeError = status === 404
-        ? 'Requested workspace resource was not found.'
-        : (isBrowserRoute && rawDetail
-          ? rawDetail
-          : 'Skybridge request could not be processed.');
-      const extra = err instanceof BrowserCapabilityError
-        ? { requiresConsent: err.requiresConsent === true, code: 'BROWSER_CAPABILITY_UNAVAILABLE' }
-        : {};
-      if (!res.headersSent) sendJson(res, status, { error: safeError, ...extra });
+      let response: { error: string; requiresConsent?: boolean; code?: string } = {
+        error: status === 404
+          ? 'Requested workspace resource was not found.'
+          : 'Skybridge request could not be processed.'
+      };
+      if (err instanceof BrowserCapabilityError) {
+        response = {
+          error: err.requiresConsent
+            ? 'Browser access requires your approval.'
+            : 'Browser capability is currently unavailable.',
+          requiresConsent: err.requiresConsent,
+          code: 'BROWSER_CAPABILITY_UNAVAILABLE'
+        };
+      }
+      if (!res.headersSent) sendJson(res, status, response);
       else if (!res.writableEnded) res.end();
     }
   });

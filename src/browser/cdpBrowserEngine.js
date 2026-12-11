@@ -514,10 +514,23 @@ export async function clearCausyneInteractionHighlight(page) {
  * solves, clicks through, or bypasses any verification challenge.
  */
 export function detectVerificationGate(input) {
-    const url = String(input.url ?? '').toLowerCase();
+    const url = String(input.url ?? '');
+    let hostname = '';
+    let pathname = '';
+    try {
+        const parsed = new URL(url);
+        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+            hostname = parsed.hostname;
+            pathname = parsed.pathname;
+        }
+    }
+    catch {
+        // Text and title checks still apply when there is no valid page URL.
+    }
     const title = String(input.title ?? '').toLowerCase();
     const text = String(input.visibleText ?? '').toLowerCase().slice(0, 3000);
-    if (url.includes('google.com/sorry')
+    if (((hostname === 'google.com' || hostname.endsWith('.google.com'))
+        && (pathname === '/sorry' || pathname.startsWith('/sorry/')))
         || (text.includes('unusual traffic from your computer network') && (text.includes('not a robot') || text.includes('recaptcha')))) {
         return {
             detected: true,
@@ -526,14 +539,15 @@ export function detectVerificationGate(input) {
         };
     }
     if (text.includes('unfortunately, bots use duckduckgo too')
-        || (url.includes('duckduckgo.com') && text.includes('select all squares containing'))) {
+        || ((hostname === 'duckduckgo.com' || hostname.endsWith('.duckduckgo.com'))
+            && text.includes('select all squares containing'))) {
         return {
             detected: true,
             provider: 'DuckDuckGo challenge',
             reason: 'DuckDuckGo requested human verification before showing results.'
         };
     }
-    if (url.includes('__cf_chl_')
+    if (url.toLowerCase().includes('__cf_chl_')
         || title.includes('just a moment')
         || title.includes('attention required')
         || (text.includes('verify you are human') && text.includes('cloudflare'))

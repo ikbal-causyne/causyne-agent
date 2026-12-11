@@ -10,6 +10,7 @@ import { codeProgressFromAction, NativeCodeObserver } from '../src/tui/codeProgr
 import { packLocalHtmlPreview, resolveWorkspaceRelativePath } from '../src/web/server/workspaceFiles.js';
 import { extractSessionDisplayMessages, normalizeWorkspaceRelCandidate } from '../src/web/server/sessionTranscript.js';
 import { UiSurfaceStore } from '../src/web/client/uiSurface/store.js';
+import { startsWithSvgDocument } from '../src/web/client/validators.js';
 import { buildArtifactDeckSurface, buildServerLaunchSurface } from '../src/web/client/uiSurface/catalog.js';
 import {
   canCoexistInSplit,
@@ -409,8 +410,15 @@ describe('Causyne Studio Right Panel: Multi-Tab Dock, Workspace Files, Preview &
     assert.equal(html.includes('<script>alert(1)</script>'), false);
     assert.equal(html.includes('127.0.0.1'), false);
     assert.equal(html.includes('javascript:alert'), false);
-    assert.equal(html.includes('https://example.org/seafood'), true);
+    const hrefs = Array.from(html.matchAll(/\bhref="([^"]+)"/g), ([, href]) => href);
+    assert.ok(hrefs.includes('https://example.org/seafood'));
     assert.equal(html.includes('—'), false);
+  });
+
+  test('artifact previews recognize SVG roots after XML and comments', () => {
+    assert.equal(startsWithSvgDocument('<?xml version="1.0"?>\n<!-- First --><!-- Second -->\n<svg/>'), true);
+    assert.equal(startsWithSvgDocument('<!-- Preview --><html><svg/></html>'), false);
+    assert.equal(startsWithSvgDocument('<!-- Incomplete comment <svg/>'), false);
   });
 
   test('Fleet-wide ACP presets avoid 180s mid-task timeout traps and browse tasks never trigger fake Scaffold plans', () => {

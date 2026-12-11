@@ -1,5 +1,22 @@
 import type { WorkspaceFileHrefInfo } from './types.js';
 
+export function startsWithSvgDocument(content: string): boolean {
+  let offset = content.length - content.trimStart().length;
+  if (content.slice(offset, offset + 5).toLowerCase() === '<?xml') {
+    const end = content.indexOf('?>', offset + 5);
+    if (end === -1) return false;
+    offset = end + 2;
+  }
+  for (;;) {
+    while (offset < content.length && /\s/.test(content.charAt(offset))) offset += 1;
+    if (!content.startsWith('<!--', offset)) break;
+    const end = content.indexOf('-->', offset + 4);
+    if (end === -1) return false;
+    offset = end + 3;
+  }
+  return /^<svg(?=[\s/>])/i.test(content.slice(offset, offset + 5));
+}
+
 export function isSafeHttpUrl(raw: string): boolean {
   try {
     const u = new URL(raw);

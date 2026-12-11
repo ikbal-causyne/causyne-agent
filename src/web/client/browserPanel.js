@@ -1,6 +1,6 @@
 import { announceAlert, dom } from './dom.js';
 import { apiUrl, authHeaders, buildWorkspacePreviewUrl, state, toClientWorkspaceRelativePath } from './state.js';
-import { isHtmlOrSvgPath } from './validators.js';
+import { isHtmlOrSvgPath, startsWithSvgDocument } from './validators.js';
 import { getActiveOpenDocument } from './filesAndCanvas.js';
 import { closeAllPopovers, closeStudioTab, isStudioTabVisible, openStudio, positionPopover, setStudioTabDynamicTitle } from './studioShell.js';
 const FRAME_HISTORY_KEY = 'causyne/web/frameLastUrl/v2';
@@ -8,7 +8,6 @@ const MAX_FRAME_HISTORY = 100;
 const MAX_BROWSER_URL_LENGTH = 16384;
 const WEB_BROWSER_SANDBOX = 'allow-scripts allow-forms allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-pointer-lock allow-modals allow-downloads';
 const WEB_BROWSER_ALLOW = 'autoplay; fullscreen; gamepad; clipboard-read; clipboard-write';
-const SVG_START_RE = /^(?:<\?xml[\s\S]*?\?>\s*)?(?:<!--[\s\S]*?-->\s*)*<svg\b/i;
 export function parseBrowserAddress(rawInput, appOrigin = window.location.origin) {
     const trimmed = String(rawInput || '').trim();
     if (!trimmed) {
@@ -1088,7 +1087,7 @@ export function refreshWorkspaceBrowserPreview(rawRelPath) {
 export function openBrowserArtifact(title, htmlOrSvg) {
     const cleanLabel = (toClientWorkspaceRelativePath(title) || String(title || 'preview.html')).split('/').pop() || 'preview.html';
     const trimmed = String(htmlOrSvg || '').trim();
-    const isSvg = SVG_START_RE.test(trimmed);
+    const isSvg = startsWithSvgDocument(trimmed);
     const isLight = document.documentElement.getAttribute('data-theme') === 'light';
     const bg = isLight ? '#f4f6f2' : '#141714';
     const wrapped = isSvg

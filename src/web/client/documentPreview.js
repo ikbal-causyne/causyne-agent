@@ -1,6 +1,6 @@
 import { announceStatus, copyText, dom } from './dom.js';
 import { apiUrl, authHeaders, buildWorkspacePreviewUrl, state, toClientWorkspaceRelativePath, updateComposerMetrics } from './state.js';
-import { isHtmlOrSvgPath } from './validators.js';
+import { isHtmlOrSvgPath, startsWithSvgDocument } from './validators.js';
 import { openPreviewElementComment } from './inlineComments.js';
 import { renderMarkdownInto } from './markdown.js';
 import { createFileIconSvg, fileExtensionOf, isImagePreviewPath, isKnownUnpreviewableBinary, isMarkdownPreviewPath, isPdfPreviewPath, isTablePreviewPath, languageLabelForPath } from './fileIcons.js';
@@ -438,7 +438,6 @@ function syncHeaderControls(rec) {
 }
 const HTML_PREVIEW_SANDBOX = 'allow-scripts allow-same-origin allow-forms allow-pointer-lock allow-modals allow-downloads';
 const HTML_PREVIEW_ALLOW = 'autoplay; fullscreen; gamepad; clipboard-read; clipboard-write';
-const SVG_START_RE = /^(?:<\?xml[\s\S]*?\?>\s*)?(?:<!--[\s\S]*?-->\s*)*<svg\b/i;
 function renderHtmlPreviewIntoFrame(rec) {
     const seq = ++htmlPreviewSeq;
     if (dom.docHtmlStage)
@@ -446,7 +445,7 @@ function renderHtmlPreviewIntoFrame(rec) {
     applyDocPreviewDevice(state.docPreviewDevice, state.docPreviewRotated);
     dom.canvasHtmlFrame.style.display = 'block';
     const trimmed = rec.content.trim();
-    if (SVG_START_RE.test(trimmed)) {
+    if (startsWithSvgDocument(trimmed)) {
         const isLight = document.documentElement.getAttribute('data-theme') === 'light';
         const bg = isLight ? '#f4f6f2' : '#141714';
         dom.canvasHtmlFrame.removeAttribute('src');
