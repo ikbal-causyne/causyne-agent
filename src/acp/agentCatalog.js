@@ -23,6 +23,7 @@ export const BUILTIN_PEER_PRESETS = {
         args: ['acp'],
         binaryName: 'agy',
         authType: 'none',
+        authenticate: false,
         setupInstruction: 'Install Antigravity IDE or CLI to enable Google AGY models',
         timeoutSeconds: 900
     },
@@ -36,6 +37,7 @@ export const BUILTIN_PEER_PRESETS = {
         fallbackCommand: 'npx',
         fallbackArgs: ['-y', 'opencode-ai', 'acp'],
         authType: 'none',
+        authenticate: false,
         setupInstruction: 'Run "opencode auth login" or configure a model in ~/.config/opencode',
         timeoutSeconds: 900
     },
@@ -68,6 +70,7 @@ export const BUILTIN_PEER_PRESETS = {
         fallbackCommand: 'npx',
         fallbackArgs: ['-y', '@agentclientprotocol/codex-acp'],
         authType: 'subscription',
+        authenticate: false,
         authProbe: {
             type: 'output_match',
             command: 'codex',

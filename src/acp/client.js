@@ -8,7 +8,48 @@ import { isCredentialPath } from '../sandbox.js';
 import { redactProviderSecrets } from '../providers/byokHttp.js';
 import { isAcpAuthDetail, isAcpQuotaDetail } from './resilience.js';
 import { resolveWindowsSpawnTarget } from '../utils/winSpawn.js';
+import { scrubGatewayEnv } from './transport.js';
 import { ACP_ERROR_CODES, ACP_METHODS, ACP_PROTOCOL_VERSION, extractAcpSessionModels, extractAcpSessionVariants, isJsonRpcRequest, isJsonRpcResponse, isJsonRpcNotification, normalizeAcpMcpServers } from './protocol.js';
+/**
+ * Narrow echo filter that suppresses duplicate `user_message_chunk` updates
+ * immediately after sending a prompt or steering message, while preserving
+ * legitimate historical transcript replays during `session/load`.
+ */
+export class AcpPromptEchoFilter {
+    expected = null;
+    matchedPrefix = 0;
+    expect(text) {
+        const normalized = text.trim();
+        this.expected = normalized.length > 0 ? normalized : null;
+        this.matchedPrefix = 0;
+    }
+    clear() {
+        this.expected = null;
+        this.matchedPrefix = 0;
+    }
+    shouldSuppress(update) {
+        if (!this.expected || update.sessionUpdate !== 'user_message_chunk') {
+            if (update.sessionUpdate !== 'user_message_chunk')
+                this.clear();
+            return false;
+        }
+        const content = update.content;
+        if (!content || content.type !== 'text' || typeof content.text !== 'string')
+            return false;
+        const chunk = content.text;
+        const remaining = this.expected.slice(this.matchedPrefix);
+        const trimmedChunk = this.matchedPrefix === 0 ? chunk.trimStart() : chunk;
+        if (remaining.startsWith(trimmedChunk)) {
+            this.matchedPrefix += trimmedChunk.length;
+            if (this.matchedPrefix >= this.expected.length) {
+                this.clear();
+            }
+            return true;
+        }
+        this.clear();
+        return false;
+    }
+}
 function createAbortError(message = 'ACP operation aborted by user') {
     const err = new Error(message);
     err.name = 'AbortError';
@@ -20,14 +61,22 @@ const MAX_HOST_FILE_BYTES = 4 * 1024 * 1024;
 const MAX_JSONRPC_BUFFER_BYTES = 16 * 1024 * 1024;
 const MAX_TRACKED_SESSIONS = 128;
 const MAX_OPEN_TOOL_CALLS = 512;
+const MAX_ABANDONED_RPCS = 64;
+const ACTIVE_TOOL_TIMEOUT_MS = 2 * 60 * 60 * 1000;
 export class AcpClient {
     options;
     child = null;
+    transport = null;
+    transportUnsubs = [];
     buffer = '';
     draining = false;
     stderrTail = '';
     pending = new Map();
+    abandonedRpcIds = new Map();
+    lateResponseWaiters = new Set();
+    pendingPermissions = new Map();
     openToolCalls = new Map();
+    activePrompts = new Map();
     activePermissionRequests = 0;
     nextId = 1;
     closed = false;
@@ -45,7 +94,17 @@ export class AcpClient {
         this.options = options;
     }
     get command() {
-        return this.options.command;
+        return this.options.command || 'remote-acp';
+    }
+    get isConnected() {
+        if (this.closed || this.exitError)
+            return false;
+        if (this.transport)
+            return this.transport.connected;
+        return Boolean(this.child && this.child.exitCode === null && this.child.signalCode === null);
+    }
+    get abandonedCount() {
+        return this.abandonedRpcIds.size;
     }
     get agentInfo() {
         return this.initResult?.agentInfo;
@@ -148,58 +207,95 @@ export class AcpClient {
             throw createAbortError();
         if (this.closed)
             throw new Error('ACP client is closed');
-        if (this.child)
+        if (this.child || this.transport)
             throw new Error('client already started');
-        const args = this.options.args ?? [];
-        const childEnv = this.options.env ? { ...this.options.env } : { ...process.env };
-        delete childEnv.CAUSYNE_VAULT_KEY;
-        delete childEnv.CAUSYNE_DEV_SECRET;
-        delete childEnv.CAUSYNE_DEV_TOKEN;
-        const isPosix = process.platform !== 'win32';
-        const spawnTarget = resolveWindowsSpawnTarget(this.options.command, args, { env: childEnv });
-        const child = spawn(spawnTarget.command, spawnTarget.args, {
-            cwd: this.options.cwd,
-            env: childEnv,
-            stdio: ['pipe', 'pipe', 'pipe'],
-            detached: isPosix,
-            windowsHide: true
-        });
-        this.child = child;
-        child.stdin.on('error', (error) => {
-            if (!this.closed)
-                this.failAll(error);
-        });
-        child.stdout.setEncoding('utf8');
-        child.stdout.on('data', (chunk) => {
-            if (this.closed || this.exitError)
-                return;
-            this.buffer += chunk;
-            this.notifyPendingActivity();
-            void this.drain();
-            if (Buffer.byteLength(this.buffer, 'utf8') > MAX_JSONRPC_BUFFER_BYTES) {
-                this.buffer = '';
-                this.failAll(new Error('agent output frame exceeded maximum size'));
+        if (this.options.transport) {
+            const transport = this.options.transport;
+            this.transport = transport;
+            const unsubMsg = transport.onMessage((message) => {
+                if (this.closed || this.exitError)
+                    return;
+                this.notifyPendingActivity();
+                try {
+                    this.handleParsedMessage(message);
+                }
+                catch (error) {
+                    this.failAll(error instanceof Error ? error : new Error(String(error)));
+                }
+            });
+            const unsubClose = transport.onClose((error) => {
+                const err = error ?? new Error('ACP transport closed');
+                this.failAll(err);
+            });
+            this.transportUnsubs.push(unsubMsg, unsubClose);
+            if (transport.onStderr) {
+                const unsubStderr = transport.onStderr((chunk) => {
+                    this.stderrTail = `${this.stderrTail}${chunk}`.slice(-MAX_STDERR_CHARS);
+                    this.notifyPendingActivity();
+                });
+                this.transportUnsubs.push(unsubStderr);
             }
-        });
-        child.stderr.setEncoding('utf8');
-        child.stderr.on('data', (chunk) => {
-            this.stderrTail = `${this.stderrTail}${chunk}`.slice(-MAX_STDERR_CHARS);
-            this.notifyPendingActivity();
-        });
-        child.on('error', (error) => this.failAll(new Error(`agent process failed: ${error.message}`)));
-        child.on('close', (code, exitSignal) => {
-            const cleanTail = redactProviderSecrets(this.stderrTail).trim();
-            const detail = cleanTail || `exit code ${code ?? 'null'}${exitSignal ? ` signal ${exitSignal}` : ''}`;
-            this.failAll(new Error(`agent process exited: ${detail}`));
-        });
+            if (transport.start) {
+                await transport.start();
+            }
+        }
+        else {
+            const command = this.options.command;
+            if (!command || typeof command !== 'string' || !command.trim()) {
+                throw new Error('ACP client requires either command or transport');
+            }
+            const args = this.options.args ?? [];
+            const childEnv = scrubGatewayEnv(this.options.env ? { ...this.options.env } : { ...process.env });
+            const isPosix = process.platform !== 'win32';
+            const spawnTarget = resolveWindowsSpawnTarget(command, args, { env: childEnv });
+            const child = spawn(spawnTarget.command, spawnTarget.args, {
+                cwd: this.options.cwd,
+                env: childEnv,
+                stdio: ['pipe', 'pipe', 'pipe'],
+                detached: isPosix,
+                windowsHide: true
+            });
+            this.child = child;
+            child.stdin.on('error', (error) => {
+                if (!this.closed)
+                    this.failAll(error);
+            });
+            child.stdout.setEncoding('utf8');
+            child.stdout.on('data', (chunk) => {
+                if (this.closed || this.exitError)
+                    return;
+                this.buffer += chunk;
+                this.notifyPendingActivity();
+                void this.drain();
+                if (Buffer.byteLength(this.buffer, 'utf8') > MAX_JSONRPC_BUFFER_BYTES) {
+                    this.buffer = '';
+                    this.failAll(new Error('agent output frame exceeded maximum size'));
+                }
+            });
+            child.stderr.setEncoding('utf8');
+            child.stderr.on('data', (chunk) => {
+                this.stderrTail = `${this.stderrTail}${chunk}`.slice(-MAX_STDERR_CHARS);
+                this.notifyPendingActivity();
+            });
+            child.on('error', (error) => this.failAll(new Error(`agent process failed: ${error.message}`)));
+            child.on('close', (code, exitSignal) => {
+                const cleanTail = redactProviderSecrets(this.stderrTail).trim();
+                const detail = cleanTail || `exit code ${code ?? 'null'}${exitSignal ? ` signal ${exitSignal}` : ''}`;
+                this.failAll(new Error(`agent process exited: ${detail}`));
+            });
+        }
         const hasFsRead = this.options.allowHostTools !== false && Boolean(this.options.fsReadHandler || this.options.cwd);
         const hasFsWrite = this.options.allowHostTools !== false && Boolean(this.options.fsWriteHandler || this.options.cwd);
+        const meta = { session: { notices: true } };
+        if (this.options.decisionHandler) {
+            meta.causyne = { decisions: true };
+        }
         const params = {
             protocolVersion: ACP_PROTOCOL_VERSION,
             clientCapabilities: {
                 fs: { readTextFile: hasFsRead, writeTextFile: hasFsWrite },
                 terminal: false,
-                _meta: { session: { notices: true } }
+                _meta: meta
             },
             clientInfo: { name: 'Causyne Agent', version: this.options.clientVersion ?? '0.0.0' }
         };
@@ -328,29 +424,215 @@ export class AcpClient {
             modeId
         }, 30_000, signal);
     }
-    async loadSession(sessionId, cwd, signal) {
+    async loadSession(sessionId, cwd, signal, mcpServers) {
         if (typeof sessionId !== 'string' || !sessionId.trim() || sessionId.includes('\0')) {
             throw new Error('loadSession requires a non-empty sessionId');
         }
         if (cwd !== undefined && (typeof cwd !== 'string' || !cwd.trim() || cwd.includes('\0'))) {
             throw new Error('loadSession requires a valid cwd');
         }
-        const res = await this.request(ACP_METHODS.LOAD, {
+        const payload = {
             sessionId,
             cwd: cwd || this.options.cwd
-        }, 30_000, signal);
+        };
+        if (mcpServers !== undefined) {
+            payload.mcpServers = normalizeAcpMcpServers(mcpServers);
+        }
+        const res = await this.request(ACP_METHODS.LOAD, payload, 30_000, signal);
         this.recordSessionModels(sessionId, res);
         return res;
+    }
+    async resumeSession(sessionId, cwd, mcpServers, signal) {
+        if (typeof sessionId !== 'string' || !sessionId.trim() || sessionId.includes('\0')) {
+            throw new Error('resumeSession requires a non-empty sessionId');
+        }
+        if (cwd !== undefined && (typeof cwd !== 'string' || !cwd.trim() || cwd.includes('\0'))) {
+            throw new Error('resumeSession requires a valid cwd');
+        }
+        const payload = {
+            sessionId,
+            cwd: cwd || this.options.cwd
+        };
+        if (mcpServers !== undefined) {
+            payload.mcpServers = normalizeAcpMcpServers(mcpServers);
+        }
+        const res = await this.request(ACP_METHODS.RESUME, payload, 30_000, signal);
+        this.recordSessionModels(sessionId, res);
+        return res;
+    }
+    /**
+     * Prefer `session/resume` when advertised by the peer (avoids full transcript
+     * replay on reconnect and supports live attach), falling back to `session/load`.
+     */
+    async loadOrResumeSession(sessionId, cwd, mcpServers, signal) {
+        const supportsResume = Boolean(this.initResult?.agentCapabilities?.sessionCapabilities?.resume);
+        if (supportsResume) {
+            try {
+                return await this.resumeSession(sessionId, cwd, mcpServers, signal);
+            }
+            catch (err) {
+                const code = typeof err === 'object' && err !== null && 'code' in err ? err.code : undefined;
+                if (code !== ACP_ERROR_CODES.METHOD_NOT_FOUND)
+                    throw err;
+            }
+        }
+        return this.loadSession(sessionId, cwd, signal, mcpServers);
+    }
+    async listSessions(params = {}, signal) {
+        if (params.cwd !== undefined && (typeof params.cwd !== 'string' || !params.cwd.trim() || params.cwd.includes('\0'))) {
+            throw new Error('listSessions requires a valid cwd');
+        }
+        const payload = {};
+        if (params.cwd !== undefined)
+            payload.cwd = params.cwd;
+        if (params.cursor !== undefined)
+            payload.cursor = params.cursor;
+        if (params.includePersisted !== undefined)
+            payload.includePersisted = params.includePersisted;
+        return this.request(ACP_METHODS.LIST, payload, 30_000, signal);
+    }
+    async forkSession(sessionId, cwd, signal) {
+        if (typeof sessionId !== 'string' || !sessionId.trim() || sessionId.includes('\0')) {
+            throw new Error('forkSession requires a non-empty sessionId');
+        }
+        if (cwd !== undefined && (typeof cwd !== 'string' || !cwd.trim() || cwd.includes('\0'))) {
+            throw new Error('forkSession requires a valid cwd');
+        }
+        const payload = { sessionId };
+        if (cwd !== undefined)
+            payload.cwd = cwd;
+        const res = await this.request(ACP_METHODS.FORK, payload, 30_000, signal);
+        if (res && typeof res.sessionId === 'string' && res.sessionId.trim()) {
+            this.recordSessionModels(res.sessionId, res);
+        }
+        return res;
+    }
+    async closeSession(sessionId, signal) {
+        if (typeof sessionId !== 'string' || !sessionId.trim() || sessionId.includes('\0')) {
+            throw new Error('closeSession requires a non-empty sessionId');
+        }
+        await this.request(ACP_METHODS.CLOSE, { sessionId }, 30_000, signal);
+        this.sessionModels.delete(sessionId);
+        this.sessionVariants.delete(sessionId);
+        this.clearOpenToolCalls(sessionId);
+    }
+    async deleteSession(sessionId, signal) {
+        if (typeof sessionId !== 'string' || !sessionId.trim() || sessionId.includes('\0')) {
+            throw new Error('deleteSession requires a non-empty sessionId');
+        }
+        const res = await this.request(ACP_METHODS.DELETE, { sessionId }, 30_000, signal);
+        this.sessionModels.delete(sessionId);
+        this.sessionVariants.delete(sessionId);
+        this.clearOpenToolCalls(sessionId);
+        return res;
+    }
+    async steerSession(sessionId, text, signal) {
+        if (typeof sessionId !== 'string' || !sessionId.trim() || sessionId.includes('\0')) {
+            throw new Error('steerSession requires a non-empty sessionId');
+        }
+        if (typeof text !== 'string' || !text.trim()) {
+            throw new Error('steerSession requires non-empty text');
+        }
+        return this.request(ACP_METHODS.STEERING, {
+            sessionId,
+            text: text.trim()
+        }, 15_000, signal);
+    }
+    /**
+     * Wait briefly for any timed-out abandoned RPC response to arrive before
+     * dispatching a subsequent prompt on the same connection.
+     */
+    async waitForAbandonedDrain(timeoutMs = 250) {
+        if (this.abandonedRpcIds.size === 0)
+            return true;
+        const boundedMs = Math.max(0, Math.min(5_000, Math.round(timeoutMs)));
+        if (boundedMs === 0)
+            return this.abandonedRpcIds.size === 0;
+        return new Promise((resolve) => {
+            let done = false;
+            const finish = () => {
+                if (done)
+                    return;
+                done = true;
+                clearTimeout(timer);
+                this.lateResponseWaiters.delete(onDrained);
+                resolve(this.abandonedRpcIds.size === 0);
+            };
+            const onDrained = () => {
+                if (this.abandonedRpcIds.size === 0)
+                    finish();
+            };
+            const timer = setTimeout(finish, boundedMs);
+            if (typeof timer.unref === 'function')
+                timer.unref();
+            this.lateResponseWaiters.add(onDrained);
+        });
+    }
+    /**
+     * Synthesize terminal failed updates for any open tool calls belonging to
+     * `sessionId` when a prompt aborts or fails mid-flight, clearing open trackers.
+     */
+    settleUnfinishedActivity(sessionId, reason = 'Turn interrupted before tool completed') {
+        const prefix = `${sessionId}\u0000`;
+        const settled = [];
+        for (const key of [...this.openToolCalls.keys()]) {
+            if (!key.startsWith(prefix))
+                continue;
+            const toolCallId = key.slice(prefix.length);
+            this.openToolCalls.delete(key);
+            const update = {
+                sessionUpdate: 'tool_call_update',
+                toolCallId,
+                status: 'failed',
+                content: [{ type: 'content', content: { type: 'text', text: reason } }]
+            };
+            settled.push(update);
+            for (const listener of [...this.updateListeners]) {
+                try {
+                    listener(sessionId, update);
+                }
+                catch { /* isolate listener error */ }
+            }
+            try {
+                this.options.onUpdate?.(sessionId, update);
+            }
+            catch { /* isolate consumer error */ }
+        }
+        return settled;
+    }
+    cancelPendingPermissions(sessionId) {
+        for (const [rpcId, entry] of [...this.pendingPermissions.entries()]) {
+            if (sessionId && entry.sessionId !== sessionId)
+                continue;
+            this.pendingPermissions.delete(rpcId);
+            entry.cancel();
+        }
+    }
+    isSessionPromptActive(sessionId) {
+        return this.activePrompts.has(sessionId);
+    }
+    getSessionPromptGeneration(sessionId) {
+        const gen = this.activePrompts.get(sessionId);
+        return typeof gen === 'number' ? gen : null;
     }
     async prompt(sessionId, input, signal) {
         if (signal?.aborted)
             throw createAbortError();
         if (typeof sessionId !== 'string' || !sessionId.trim() || sessionId.includes('\0'))
             throw new Error('ACP prompt requires a valid session ID');
-        if (this.promptActive)
+        if (this.options.allowConcurrentPrompts) {
+            if (this.activePrompts.has(sessionId)) {
+                throw new Error('ACP session already has an active prompt');
+            }
+        }
+        else if (this.activePrompts.size > 0) {
             throw new Error('ACP client already has an active prompt');
-        this.promptActive = sessionId;
-        this.promptGeneration++;
+        }
+        if (this.abandonedRpcIds.size > 0) {
+            await this.waitForAbandonedDrain(250);
+        }
+        const generation = ++this.promptGeneration;
+        this.activePrompts.set(sessionId, generation);
         // Diagnostic text from an earlier turn must not cancel this prompt.
         this.stderrTail = '';
         const blocks = typeof input === 'string' ? [{ type: 'text', text: input }] : input;
@@ -359,8 +641,7 @@ export class AcpClient {
             if (signal?.aborted)
                 return;
             this.notifyPendingActivity();
-            // handleLine already notifies options.onUpdate for this session. Calling
-            // it again here duplicated every live chunk and file-action frame.
+            // handleParsedMessage already notifies options.onUpdate for this session.
             if (update.sessionUpdate === 'agent_message_chunk' &&
                 update.content !== null &&
                 typeof update.content === 'object' &&
@@ -378,6 +659,7 @@ export class AcpClient {
         };
         this.updateListeners.add(listener);
         const onAbort = () => {
+            this.cancelPendingPermissions(sessionId);
             try {
                 this.notifyCancel(sessionId);
             }
@@ -386,6 +668,7 @@ export class AcpClient {
             }
         };
         signal?.addEventListener('abort', onAbort, { once: true });
+        let completedCleanly = false;
         try {
             const rawPromptTimeout = this.options.promptTimeoutMs;
             const promptTimeoutMs = typeof rawPromptTimeout === 'number' && Number.isFinite(rawPromptTimeout) && rawPromptTimeout > 0
@@ -420,6 +703,7 @@ export class AcpClient {
             if (!response || !normalizedStopReason) {
                 throw new Error('ACP peer returned an invalid prompt stop reason');
             }
+            completedCleanly = true;
             return {
                 stopReason: normalizedStopReason,
                 ...(response?.usage ? { usage: response.usage } : {}),
@@ -429,8 +713,16 @@ export class AcpClient {
         finally {
             signal?.removeEventListener('abort', onAbort);
             this.updateListeners.delete(listener);
-            this.promptActive = null;
-            this.clearOpenToolCalls(sessionId);
+            this.cancelPendingPermissions(sessionId);
+            if (this.activePrompts.get(sessionId) === generation) {
+                this.activePrompts.delete(sessionId);
+            }
+            if (!completedCleanly && this.options.settleOnAbort === true) {
+                this.settleUnfinishedActivity(sessionId);
+            }
+            else {
+                this.clearOpenToolCalls(sessionId);
+            }
         }
     }
     /**
@@ -469,9 +761,16 @@ export class AcpClient {
                 this.openToolCalls.delete(key);
         }
     }
-    hasOpenToolCall(sessionId, maxSilenceMs = 10 * 60 * 1000) {
-        if (!sessionId || !this.child || this.child.exitCode !== null || this.closed)
+    hasOpenToolCall(sessionId, maxSilenceMs = ACTIVE_TOOL_TIMEOUT_MS) {
+        if (!sessionId || this.closed)
             return false;
+        if (this.transport) {
+            if (!this.transport.connected)
+                return false;
+        }
+        else if (!this.child || this.child.exitCode !== null) {
+            return false;
+        }
         const prefix = `${sessionId}\u0000`;
         const now = Date.now();
         for (const [key, startedAt] of this.openToolCalls.entries()) {
@@ -490,13 +789,31 @@ export class AcpClient {
     async close() {
         if (this.closed)
             return;
+        this.cancelPendingPermissions();
         this.closed = true;
         const child = this.child;
+        const transport = this.transport;
         this.child = null;
+        this.transport = null;
+        for (const unsub of this.transportUnsubs) {
+            try {
+                unsub();
+            }
+            catch { /* ignore */ }
+        }
+        this.transportUnsubs = [];
         this.buffer = '';
         this.openToolCalls.clear();
+        this.activePrompts.clear();
+        this.abandonedRpcIds.clear();
+        for (const waiter of [...this.lateResponseWaiters])
+            waiter();
+        this.lateResponseWaiters.clear();
         this.updateListeners.clear();
         this.failAll(new Error('client closed'));
+        if (transport) {
+            await transport.close().catch(() => { });
+        }
         if (!child)
             return;
         if (child.exitCode !== null || child.signalCode !== null)
@@ -554,11 +871,42 @@ export class AcpClient {
             }
         });
     }
-    promptActive = null;
-    promptGeneration = 0;
+    _promptGeneration = 0;
+    get promptGeneration() {
+        return this._promptGeneration;
+    }
+    set promptGeneration(val) {
+        this._promptGeneration = val;
+        if (this.activePrompts.size === 1) {
+            const onlyKey = this.activePrompts.keys().next().value;
+            if (onlyKey !== undefined)
+                this.activePrompts.set(onlyKey, val);
+        }
+    }
+    get promptActive() {
+        const first = this.activePrompts.keys().next().value;
+        return first ?? null;
+    }
+    set promptActive(val) {
+        this.activePrompts.clear();
+        if (typeof val === 'string' && val.length > 0) {
+            this.activePrompts.set(val, this._promptGeneration);
+        }
+    }
     updateListeners = new Set();
     write(message) {
-        if (!this.child || this.closed || this.exitError)
+        if (this.closed || this.exitError)
+            return;
+        if (this.transport) {
+            try {
+                this.transport.send(message);
+            }
+            catch (error) {
+                this.failAll(error instanceof Error ? error : new Error(String(error)));
+            }
+            return;
+        }
+        if (!this.child)
             return;
         try {
             this.child.stdin.write(`${JSON.stringify(message)}\n`);
@@ -605,6 +953,9 @@ export class AcpClient {
         catch {
             return;
         }
+        this.handleParsedMessage(parsed);
+    }
+    handleParsedMessage(parsed) {
         if (isJsonRpcResponse(parsed)) {
             this.settle(parsed);
             return;
@@ -625,7 +976,7 @@ export class AcpClient {
                 params.update !== null &&
                 typeof params.update === 'object' &&
                 !Array.isArray(params.update)) {
-                if (this.promptActive && params.sessionId !== this.promptActive)
+                if (this.activePrompts.size > 0 && !this.activePrompts.has(params.sessionId))
                     return;
                 this.recordSessionModels(params.sessionId, params.update);
                 this.trackToolCall(params.sessionId, params.update);
@@ -637,8 +988,11 @@ export class AcpClient {
         }
     }
     async handleServerRequest(request) {
+        const reqSessionId = typeof request.params?.sessionId === 'string'
+            ? request.params.sessionId
+            : '';
         if ((request.method === ACP_METHODS.READ_TEXT_FILE || request.method === ACP_METHODS.WRITE_TEXT_FILE)
-            && (!this.promptActive || request.params?.sessionId !== this.promptActive)) {
+            && (!reqSessionId || !this.isSessionPromptActive(reqSessionId))) {
             this.write({ jsonrpc: '2.0', id: request.id, error: { code: ACP_ERROR_CODES.INVALID_REQUEST, message: 'Host file request does not belong to the active session' } });
             return;
         }
@@ -648,9 +1002,59 @@ export class AcpClient {
                 error: { code: ACP_ERROR_CODES.INVALID_REQUEST, message: 'Use the advertised Causyne tools for host file access.' } });
             return;
         }
+        if (request.method === ACP_METHODS.REQUEST_DECISION) {
+            const handler = this.options.decisionHandler;
+            const generation = reqSessionId ? this.getSessionPromptGeneration(reqSessionId) : null;
+            if (!handler || !reqSessionId || generation === null) {
+                this.write({
+                    jsonrpc: '2.0',
+                    id: request.id,
+                    result: { cancelled: true }
+                });
+                return;
+            }
+            this.activePermissionRequests++;
+            let responded = false;
+            const replyDecision = (result) => {
+                if (responded)
+                    return;
+                responded = true;
+                this.pendingPermissions.delete(request.id);
+                this.write({ jsonrpc: '2.0', id: request.id, result });
+            };
+            this.pendingPermissions.set(request.id, {
+                sessionId: reqSessionId,
+                generation,
+                cancel: () => replyDecision({ cancelled: true })
+            });
+            try {
+                const decision = request.params;
+                const rawResult = await handler(decision);
+                const stillValid = !this.closed && !this.exitError && this.getSessionPromptGeneration(reqSessionId) === generation;
+                if (stillValid && rawResult && typeof rawResult === 'object' && !rawResult.cancelled && typeof rawResult.optionId === 'string') {
+                    replyDecision({
+                        optionId: rawResult.optionId,
+                        ...(typeof rawResult.label === 'string' ? { label: rawResult.label } : {})
+                    });
+                }
+                else {
+                    replyDecision({ cancelled: true });
+                }
+            }
+            catch {
+                replyDecision({ cancelled: true });
+            }
+            finally {
+                this.pendingPermissions.delete(request.id);
+                this.activePermissionRequests = Math.max(0, this.activePermissionRequests - 1);
+                this.notifyPendingActivity();
+            }
+            return;
+        }
         if (request.method === ACP_METHODS.REQUEST_PERMISSION) {
             const handler = this.options.permissionHandler;
-            if (!handler || !this.promptActive || request.params?.sessionId !== this.promptActive) {
+            const generation = reqSessionId ? this.getSessionPromptGeneration(reqSessionId) : null;
+            if (!handler || !reqSessionId || generation === null) {
                 this.write({
                     jsonrpc: '2.0',
                     id: request.id,
@@ -659,10 +1063,21 @@ export class AcpClient {
                 return;
             }
             this.activePermissionRequests++;
+            let responded = false;
+            const replyPermission = (outcome) => {
+                if (responded)
+                    return;
+                responded = true;
+                this.pendingPermissions.delete(request.id);
+                this.write({ jsonrpc: '2.0', id: request.id, result: { outcome } });
+            };
+            this.pendingPermissions.set(request.id, {
+                sessionId: reqSessionId,
+                generation,
+                cancel: () => replyPermission({ outcome: 'cancelled' })
+            });
             try {
                 const permission = request.params;
-                const activePrompt = this.promptActive;
-                const generation = this.promptGeneration;
                 const rawOptions = Array.isArray(permission.options) ? permission.options : [];
                 if (!permission.toolCall || typeof permission.toolCall.toolCallId !== 'string' || !permission.toolCall.toolCallId.trim() || !rawOptions.length) {
                     throw new Error('Invalid peer permission request');
@@ -693,15 +1108,16 @@ export class AcpClient {
                     options: normalizedOptions.filter((o) => Boolean(o))
                 };
                 const rawOutcome = await handler(normalizedPermission);
-                const validOutcome = activePrompt !== null && this.promptActive === activePrompt && this.promptGeneration === generation && !this.closed && !this.exitError && rawOutcome && typeof rawOutcome === 'object' && rawOutcome.outcome === 'selected' && typeof rawOutcome.optionId === 'string' && optionIds.has(rawOutcome.optionId)
+                const validOutcome = this.getSessionPromptGeneration(reqSessionId) === generation && !this.closed && !this.exitError && rawOutcome && typeof rawOutcome === 'object' && rawOutcome.outcome === 'selected' && typeof rawOutcome.optionId === 'string' && optionIds.has(rawOutcome.optionId)
                     ? { outcome: 'selected', optionId: rawOutcome.optionId }
                     : { outcome: 'cancelled' };
-                this.write({ jsonrpc: '2.0', id: request.id, result: { outcome: validOutcome } });
+                replyPermission(validOutcome);
             }
             catch {
-                this.write({ jsonrpc: '2.0', id: request.id, result: { outcome: { outcome: 'cancelled' } } });
+                replyPermission({ outcome: 'cancelled' });
             }
             finally {
+                this.pendingPermissions.delete(request.id);
                 this.activePermissionRequests = Math.max(0, this.activePermissionRequests - 1);
                 this.notifyPendingActivity();
             }
@@ -710,8 +1126,7 @@ export class AcpClient {
         if (request.method === ACP_METHODS.READ_TEXT_FILE) {
             const params = request.params;
             const targetPath = params?.path;
-            const generation = this.promptGeneration;
-            const activePrompt = this.promptActive;
+            const generation = this.getSessionPromptGeneration(reqSessionId);
             if (!targetPath || typeof targetPath !== 'string' || !targetPath.trim() || targetPath.includes('\0')) {
                 this.write({
                     jsonrpc: '2.0',
@@ -773,7 +1188,7 @@ export class AcpClient {
                 if (Buffer.byteLength(content, 'utf8') > MAX_HOST_FILE_BYTES) {
                     throw new Error(`File exceeds maximum readable size (${MAX_HOST_FILE_BYTES} bytes)`);
                 }
-                if (this.closed || this.exitError || this.promptActive !== activePrompt || this.promptGeneration !== generation) {
+                if (this.closed || this.exitError || generation === null || this.getSessionPromptGeneration(reqSessionId) !== generation) {
                     throw new Error('Host file read belongs to a retired prompt');
                 }
                 this.write({
@@ -796,10 +1211,9 @@ export class AcpClient {
             const params = request.params;
             const targetPath = params?.path;
             const content = params?.content;
-            const generation = this.promptGeneration;
-            const activePrompt = this.promptActive;
+            const generation = this.getSessionPromptGeneration(reqSessionId);
             const assertActive = () => {
-                if (this.closed || this.exitError || this.promptActive !== activePrompt || this.promptGeneration !== generation) {
+                if (this.closed || this.exitError || generation === null || this.getSessionPromptGeneration(reqSessionId) !== generation) {
                     throw new Error('Host file write belongs to a retired prompt');
                 }
             };
@@ -868,9 +1282,23 @@ export class AcpClient {
             error: { code: ACP_ERROR_CODES.METHOD_NOT_FOUND, message: `Unsupported client method: ${request.method}` }
         });
     }
+    recordAbandonedRpc(id) {
+        if (this.abandonedRpcIds.size >= MAX_ABANDONED_RPCS) {
+            const oldest = this.abandonedRpcIds.keys().next().value;
+            if (oldest !== undefined)
+                this.abandonedRpcIds.delete(oldest);
+        }
+        this.abandonedRpcIds.set(id, Date.now());
+    }
     settle(response) {
         if (response.id === null || response.id === undefined)
             return;
+        if (this.abandonedRpcIds.has(response.id)) {
+            this.abandonedRpcIds.delete(response.id);
+            for (const waiter of [...this.lateResponseWaiters])
+                waiter();
+            return;
+        }
         const pending = this.pending.get(response.id);
         if (!pending)
             return;
@@ -1029,7 +1457,7 @@ export class AcpClient {
     request(method, params, timeoutMs, signal, options) {
         if (signal?.aborted)
             return Promise.reject(createAbortError());
-        if (!this.child || this.closed)
+        if ((!this.child && !this.transport) || this.closed)
             return Promise.reject(new Error('agent process is not running'));
         if (this.exitError)
             return Promise.reject(this.exitError);
@@ -1041,7 +1469,7 @@ export class AcpClient {
             : timeoutMs >= 30_000;
         const isLongRunningPrompt = Boolean(options?.sessionId && options?.inactivityTimeoutMs && shouldExtend);
         const hardWallCapMs = isLongRunningPrompt
-            ? (timeoutMs >= 30_000 ? Math.max(timeoutMs * 4, 30 * 60 * 1000) : Math.max(timeoutMs * 4, timeoutMs))
+            ? (timeoutMs >= 30_000 ? Math.max(timeoutMs * 4, ACTIVE_TOOL_TIMEOUT_MS) : Math.max(timeoutMs * 4, timeoutMs))
             : timeoutMs;
         return new Promise((resolve, reject) => {
             let settled = false;
@@ -1080,7 +1508,8 @@ export class AcpClient {
                 reject(error);
             };
             const onAbort = () => {
-                if (options?.sessionId)
+                this.recordAbandonedRpc(id);
+                if (options?.sessionId && !this.options.allowConcurrentPrompts)
                     this.exitError ??= createAbortError();
                 settleReject(createAbortError());
             };
@@ -1094,7 +1523,7 @@ export class AcpClient {
                     const hasRecentActivity = (now - lastActivityMs) < inactWindow;
                     const stillMakingProgress = isLongRunningPrompt
                         && elapsedMs < hardWallCapMs
-                        && (hasRecentActivity || this.activePermissionRequests > 0 || this.hasOpenToolCall(options?.sessionId))
+                        && (hasRecentActivity || this.activePermissionRequests > 0 || this.hasOpenToolCall(options?.sessionId, ACTIVE_TOOL_TIMEOUT_MS))
                         && !this.inspectPeerDiagnostics(options?.sessionId, requestStartMs, true);
                     if (stillMakingProgress) {
                         const minStep = timeoutMs >= 30_000 ? 5_000 : 25;
@@ -1105,13 +1534,14 @@ export class AcpClient {
                             entry.timer = timer;
                         return;
                     }
+                    this.recordAbandonedRpc(id);
                     if (options?.sessionId)
                         this.notifyCancel(options.sessionId);
                     const diag = this.inspectPeerDiagnostics(options?.sessionId, requestStartMs);
-                    if (options?.sessionId)
+                    if (options?.sessionId && !this.options.allowConcurrentPrompts)
                         this.exitError ??= new Error(`${method} timed out; peer must reconnect`);
                     if (diag) {
-                        settleReject(new Error(`ACP Peer Agent (${this.options.command}) Error: ${diag}`));
+                        settleReject(new Error(`ACP Peer Agent (${this.command}) Error: ${diag}`));
                     }
                     else {
                         settleReject(new Error(`${method} timed out after ${Math.round(elapsedMs)}ms`));
@@ -1139,17 +1569,18 @@ export class AcpClient {
                         resetInactivity();
                         return;
                     }
-                    const maxToolSilenceMs = Math.min(10 * 60 * 1000, Math.max(timeoutMsInact * 3, 300_000));
-                    if (this.hasOpenToolCall(options?.sessionId, maxToolSilenceMs) && !this.inspectPeerDiagnostics(options?.sessionId, requestStartMs, true)) {
+                    if (this.hasOpenToolCall(options?.sessionId, ACTIVE_TOOL_TIMEOUT_MS) && !this.inspectPeerDiagnostics(options?.sessionId, requestStartMs, true)) {
                         resetInactivity();
                         return;
                     }
+                    this.recordAbandonedRpc(id);
                     if (options?.sessionId)
                         this.notifyCancel(options.sessionId);
                     const diag = this.inspectPeerDiagnostics(options?.sessionId, requestStartMs);
-                    this.exitError ??= new Error(`${method} stalled; peer must reconnect`);
+                    if (!this.options.allowConcurrentPrompts)
+                        this.exitError ??= new Error(`${method} stalled; peer must reconnect`);
                     if (diag) {
-                        settleReject(new Error(`ACP Peer Agent (${this.options.command}) Error: ${diag}`));
+                        settleReject(new Error(`ACP Peer Agent (${this.command}) Error: ${diag}`));
                     }
                     else {
                         settleReject(new Error(`${method} stalled: no activity from peer in ${Math.round(timeoutMsInact / 1000)}s`));
@@ -1172,7 +1603,7 @@ export class AcpClient {
                             this.notifyCancel(sid);
                         }
                         catch { /* ignore */ }
-                        this.failAll(new Error(`ACP Peer Agent (${this.options.command}) Error: ${fatalDiag}`));
+                        this.failAll(new Error(`ACP Peer Agent (${this.command}) Error: ${fatalDiag}`));
                     }
                 }, 1500);
                 if (typeof snifferInterval.unref === 'function')

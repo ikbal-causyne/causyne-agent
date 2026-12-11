@@ -28,6 +28,8 @@ export interface BuiltinPeerPreset {
   fallbackCommand?: string;
   fallbackArgs?: string[];
   authType: 'subscription' | 'oauth' | 'api_key' | 'none';
+  /** When false, skip proactive ACP `authenticate` RPC because the CLI uses cached local login. */
+  authenticate?: boolean;
   authProbe?: {
     type: 'json' | 'output_match' | 'file_exists';
     command?: string;
@@ -64,6 +66,7 @@ export const BUILTIN_PEER_PRESETS: Record<string, BuiltinPeerPreset> = {
     args: ['acp'],
     binaryName: 'agy',
     authType: 'none',
+    authenticate: false,
     setupInstruction: 'Install Antigravity IDE or CLI to enable Google AGY models',
     timeoutSeconds: 900
   },
@@ -77,6 +80,7 @@ export const BUILTIN_PEER_PRESETS: Record<string, BuiltinPeerPreset> = {
     fallbackCommand: 'npx',
     fallbackArgs: ['-y', 'opencode-ai', 'acp'],
     authType: 'none',
+    authenticate: false,
     setupInstruction: 'Run "opencode auth login" or configure a model in ~/.config/opencode',
     timeoutSeconds: 900
   },
@@ -109,6 +113,7 @@ export const BUILTIN_PEER_PRESETS: Record<string, BuiltinPeerPreset> = {
     fallbackCommand: 'npx',
     fallbackArgs: ['-y', '@agentclientprotocol/codex-acp'],
     authType: 'subscription',
+    authenticate: false,
     authProbe: {
       type: 'output_match',
       command: 'codex',
