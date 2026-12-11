@@ -300,7 +300,8 @@
   max-width: min(320px, 100%);
   min-width: 0;
 }
-.model-trigger:hover { background: var(--surface-2); }
+.model-trigger:hover,
+.model-trigger[aria-expanded="true"] { background: var(--surface-2); }
 .model-trigger-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-chevron {
   width: 14px;
@@ -311,6 +312,11 @@
   stroke-linecap: round;
   stroke-linejoin: round;
   flex-shrink: 0;
+  transition: transform 0.14s cubic-bezier(0.2, 0.8, 0.2, 1), stroke 0.12s ease;
+}
+.model-trigger[aria-expanded="true"] .model-chevron {
+  transform: rotate(180deg);
+  stroke: var(--text-2);
 }
 .topbar-select {
   height: 32px;
