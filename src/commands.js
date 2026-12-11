@@ -356,9 +356,15 @@ export const COMMANDS = [
             }
         },
         run: async (argv, ctx) => {
+            const activeDir = typeof ctx.workspaceRoot === 'string' && ctx.workspaceRoot
+                ? ctx.workspaceRoot
+                : (typeof ctx.cwd === 'string' && ctx.cwd ? ctx.cwd : process.cwd());
             const target = argv.join(' ').trim().replace(/^["']|["']$/g, '');
             if (!target) {
-                return ok(`Current working directory: ${safeDisplay(process.cwd())}`);
+                return ok(`Current working directory: ${safeDisplay(activeDir)}`);
+            }
+            if (ctx.allowChdir === false) {
+                return fail('Changing the server working directory via /cd is disabled in Web Studio and remote sessions. Switch workspaces from the workspace selector instead.');
             }
             if (target.includes('\0')) {
                 return fail('Invalid directory path.');
@@ -366,7 +372,7 @@ export const COMMANDS = [
             const expanded = target === '~'
                 ? os.homedir()
                 : (target.startsWith('~/') || target.startsWith('~\\') ? path.join(os.homedir(), target.slice(2)) : target);
-            const resolved = path.resolve(process.cwd(), expanded);
+            const resolved = path.resolve(activeDir, expanded);
             let stat;
             try {
                 stat = fs.statSync(resolved);

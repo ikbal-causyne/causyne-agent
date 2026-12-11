@@ -18,6 +18,7 @@ import { DAILY_LIMIT_SUPPORT_MESSAGE, EntitlementAccessError, EntitlementClient 
 import { LICENSE_ENFORCEMENT_ENABLED, isValidLicensePlan } from '../../licensing/policy.js';
 import { PERMISSION_PRESET_CATALOG, getDefaultPermissionPreset, getSessionPermissionPreset, normalizePermissionPreset, presetToAutonomyMode, setDefaultPermissionPreset, setSessionPermissionPreset } from '../../permissionPresets.js';
 import { SAFE_MODEL_RE, SAFE_PROVIDER_RE, SAFE_SESSION_ID_RE, readJsonBody, sendJson } from './security.js';
+import { parseAfterSeq, parseEventScopes } from './eventBus.js';
 const PROVIDER_KEY_FOR_CATALOG_LABEL = {
     'DeepSeek': 'deepseek',
     'Qwen': 'qwen',
@@ -71,6 +72,56 @@ export async function handleCoreRoutes(req, res, parsedUrl, ctx) {
             windowBound: ctx.windowBound,
             guiClientCount: ctx.getGuiClientCount()
         });
+        return true;
+    }
+    if (req.method === 'GET' && pathname === '/api/v2/info') {
+        const config = loadConfig();
+        sendJson(res, 200, {
+            ok: true,
+            apiVersion: 2,
+            version: ctx.version,
+            defaultProjectId: ctx.workspaceRegistry.defaultProjectId,
+            workspaces: ctx.workspaceRegistry.listWorkspaces().map((w) => ({
+                id: w.id,
+                name: w.name,
+                isDefault: w.isDefault
+            })),
+            provider: config.provider || 'unconfigured',
+            model: config.model || DEFAULT_MODEL_BY_PROVIDER[String(config.provider || '')] || 'default',
+            defaultPermissionPreset: getDefaultPermissionPreset(),
+            latestEventSeq: ctx.eventBus.latestSeq,
+            capabilities: {
+                multiplexedEvents: true,
+                seqResume: true,
+                idempotencyLedger: true,
+                perSessionApprovals: true,
+                atomicApprovalSettlement: true,
+                interactiveTerminal: true
+            }
+        });
+        return true;
+    }
+    if (req.method === 'GET' && pathname === '/api/v2/workspaces') {
+        sendJson(res, 200, {
+            ok: true,
+            defaultProjectId: ctx.workspaceRegistry.defaultProjectId,
+            workspaces: ctx.workspaceRegistry.listWorkspaces().map((w) => ({
+                id: w.id,
+                name: w.name,
+                isDefault: w.isDefault
+            }))
+        });
+        return true;
+    }
+    if (req.method === 'GET' && pathname === '/api/v2/events') {
+        const afterSeq = parseAfterSeq(parsedUrl.searchParams.get('afterSeq'), req.headers['last-event-id']);
+        const scopes = parseEventScopes(parsedUrl.searchParams.get('scopes'));
+        const accept = typeof req.headers.accept === 'string' ? req.headers.accept : '';
+        const formatParam = (parsedUrl.searchParams.get('format') || '').trim().toLowerCase();
+        const format = formatParam === 'sse' || (!formatParam && accept.includes('text/event-stream'))
+            ? 'sse'
+            : 'ndjson';
+        ctx.eventBus.attachStream(req, res, { afterSeq, scopes, format });
         return true;
     }
     if (req.method === 'GET' && pathname === '/api/gui/presence') {

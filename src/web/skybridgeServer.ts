@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 
-import { createApprovalScope } from '../approvalGrants.js';
+import { createApprovalScope, type ApprovalScope } from '../approvalGrants.js';
 import { physicalPath } from '../agent/workspaceBoundary.js';
 import { auditLog } from '../auditLog.js';
 import { getPackageVersion } from '../version.js';
@@ -33,8 +33,11 @@ import {
 import {
   attachRunStream,
   createDefaultLoopFactory,
-  pushRunFrame
+  createRunFramePusher
 } from './server/activeRuns.js';
+import { SkybridgeEventBus } from './server/eventBus.js';
+import { IdempotencyLedger } from './server/idempotencyLedger.js';
+import { WorkspaceRegistry } from './server/workspaceRegistry.js';
 import { handleCoreRoutes } from './server/routesCore.js';
 import { handleSettingsRoutes } from './server/routesSettings.js';
 import { handleWorkspaceRoutes } from './server/routesWorkspace.js';
@@ -48,6 +51,8 @@ import type {
   SessionDisplayMessage,
   SessionDisplayStep,
   SessionFileEvidence,
+  SettledApprovalRecord,
+  SettledDecisionRecord,
   SkybridgeContext,
   SkybridgeDecisionAnswer,
   SkybridgeEntitlementClientLike,
@@ -83,7 +88,8 @@ export async function startSkybridgeServer(options: StartSkybridgeOptions = {}):
   if (!resolvedRoot || !fs.existsSync(resolvedRoot) || !fs.statSync(resolvedRoot).isDirectory()) {
     throw new Error(`Invalid Skybridge workspace directory: ${rawRoot}`);
   }
-  const workspaceRoot = resolvedRoot;
+  const workspaceRegistry = new WorkspaceRegistry(resolvedRoot, options.allowedWorkspaces ?? []);
+  const workspaceRoot = workspaceRegistry.defaultWorkspaceRoot;
   const token = options.token || crypto.randomBytes(32).toString('base64url');
   const requestedPort = typeof options.port === 'number'
     && Number.isInteger(options.port)
@@ -97,11 +103,38 @@ export async function startSkybridgeServer(options: StartSkybridgeOptions = {}):
   let boundPort = requestedPort;
   let taskCounter = 0;
 
-  const serverApprovalScope = createApprovalScope();
+  // Per-session standing approval scopes (in-memory only; never shared across chats or inherited by forks).
+  const sessionApprovalScopes = new Map<string, ApprovalScope>();
+  const getSessionApprovalScope = (sessionId?: string | null): ApprovalScope => {
+    const key = sessionId && SAFE_SESSION_ID_RE.test(sessionId) ? sessionId : '';
+    if (!key) return createApprovalScope();
+    let scope = sessionApprovalScopes.get(key);
+    if (!scope) {
+      scope = createApprovalScope();
+      sessionApprovalScopes.set(key, scope);
+    }
+    return scope;
+  };
+  const clearSessionApprovalScope = (sessionId: string): number => {
+    const scope = sessionApprovalScopes.get(sessionId);
+    if (!scope) return 0;
+    const count = scope.revokeAllAlways();
+    sessionApprovalScopes.delete(sessionId);
+    return count;
+  };
+
+  const eventBus = new SkybridgeEventBus();
+  const idempotencyLedger = new IdempotencyLedger({
+    persistPath: options.idempotencyLedgerPath ?? null
+  });
+  const pushRunFrame = createRunFramePusher(eventBus);
+
   const loopFactory: SkybridgeLoopFactory = options.loopFactory
-    ?? createDefaultLoopFactory(serverApprovalScope, () => boundPort, token);
+    ?? createDefaultLoopFactory(getSessionApprovalScope, () => boundPort, token);
 
   const activeRuns = new Map<string, SessionActiveRun>();
+  const recentSettledApprovals = new Map<string, SettledApprovalRecord>();
+  const recentSettledDecisions = new Map<string, SettledDecisionRecord>();
   const sessionTouchedFilesMap = new Map<string, Set<string>>();
   const browserStreamClients = new Set<(payload: Record<string, unknown>) => void>();
 
@@ -171,14 +204,20 @@ export async function startSkybridgeServer(options: StartSkybridgeOptions = {}):
 
   const ctx: SkybridgeContext = {
     workspaceRoot,
+    workspaceRegistry,
     version,
     token,
     previewBaseUrl: previewServer.baseUrl,
     hasCustomFactory,
     entitlementClient: options.entitlementClient,
     loopFactory,
-    serverApprovalScope,
+    eventBus,
+    idempotencyLedger,
+    getSessionApprovalScope,
+    clearSessionApprovalScope,
     activeRuns,
+    recentSettledApprovals,
+    recentSettledDecisions,
     sessionTouchedFilesMap,
     browserStreamClients,
     getBoundPort: () => boundPort,
@@ -206,6 +245,7 @@ export async function startSkybridgeServer(options: StartSkybridgeOptions = {}):
     getBrowserAgentActivity: () => browserAgentActivity,
     setBrowserAgentActivity: (activity) => { browserAgentActivity = activity; },
     broadcastBrowserNotice: (payload) => {
+      eventBus.publish('browser', 'shared', payload);
       for (const send of browserStreamClients) {
         try { send(payload); } catch { /* isolate client write errors */ }
       }
@@ -406,6 +446,8 @@ export async function startSkybridgeServer(options: StartSkybridgeOptions = {}):
         }
       }
       activeRuns.clear();
+      sessionApprovalScopes.clear();
+      eventBus.closeAll();
       await Promise.race([
         Promise.allSettled([
           ...providerCloseTasks,

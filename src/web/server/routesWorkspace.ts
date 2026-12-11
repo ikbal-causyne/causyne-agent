@@ -33,6 +33,8 @@ import { listWorktrees } from '../../worktreeManager.js';
 import { backgroundTaskManager } from '../../backgroundTasks.js';
 import { causyneBrowser } from '../../browser/causyneBrowser.js';
 import { SAFE_SESSION_ID_RE, readJsonBody, sendJson } from './security.js';
+import { parseAfterSeq } from './eventBus.js';
+import { extractIdempotencyKey, hashIdempotencyPayload } from './idempotencyLedger.js';
 import {
   DEFAULT_SEARCH_EXCLUDES,
   MAX_FILE_READ_BYTES,
@@ -109,15 +111,83 @@ export async function handleWorkspaceRoutes(
       res.end(`${JSON.stringify({ type: 'idle', sessionId: sessionStreamId })}\n`);
       return true;
     }
-    ctx.attachRunStream(req, res, run, true);
+    const afterSeq = parseAfterSeq(
+      parsedUrl.searchParams.get('afterSeq'),
+      req.headers['last-event-id']
+    );
+    ctx.attachRunStream(req, res, run, true, afterSeq);
+    return true;
+  }
+
+  const approvalsSessionId = parseSessionSubRoute(pathname, 'approvals');
+  if (approvalsSessionId && (req.method === 'GET' || req.method === 'DELETE')) {
+    const existing = getSession(approvalsSessionId);
+    if (!existing || !workspaceMatchesSession(existing.workspace, workspaceRoot)) {
+      sendJson(res, 404, { error: 'Session not found in this workspace.' });
+      return true;
+    }
+    const scope = ctx.getSessionApprovalScope(existing.id);
+    if (req.method === 'GET') {
+      const activeRun = ctx.activeRuns.get(existing.id);
+      sendJson(res, 200, {
+        ok: true,
+        sessionId: existing.id,
+        standingApprovals: scope.listAlwaysAllowed(),
+        pendingApprovals: activeRun ? [...activeRun.pendingApprovals.values()] : [],
+        pendingDecisions: activeRun ? [...activeRun.pendingDecisions.values()] : []
+      });
+      return true;
+    }
+    const toolParam = (parsedUrl.searchParams.get('tool') || '').trim();
+    let revokedCount = 0;
+    if (toolParam) {
+      revokedCount = scope.revokeAlways(toolParam) ? 1 : 0;
+    } else {
+      revokedCount = scope.revokeAllAlways();
+    }
+    auditLog.log({
+      event: 'skybridge_approval_revoked',
+      sessionId: existing.id,
+      tool: toolParam || '*',
+      revokedCount
+    });
+    ctx.eventBus.publish('approval', existing.id, {
+      type: 'standing_approvals_changed',
+      sessionId: existing.id,
+      standingApprovals: scope.listAlwaysAllowed(),
+      revokedCount
+    });
+    sendJson(res, 200, {
+      ok: true,
+      sessionId: existing.id,
+      revokedCount,
+      standingApprovals: scope.listAlwaysAllowed()
+    });
     return true;
   }
 
   if (req.method === 'POST' && pathname === '/api/sessions') {
     const body = await readJsonBody(req);
     const rawTitle = typeof body.title === 'string' ? body.title.trim().slice(0, 80) : '';
+    const idemKey = extractIdempotencyKey(req.headers['idempotency-key'], body.clientRequestId);
+    const idemHash = idemKey ? hashIdempotencyPayload({ title: rawTitle || 'Untitled' }) : '';
+    if (idemKey) {
+      const lookup = ctx.idempotencyLedger.begin('POST /api/sessions', idemKey, idemHash);
+      if (lookup.kind === 'conflict') {
+        sendJson(res, 409, { ok: false, code: 'IDEMPOTENCY_KEY_CONFLICT', error: 'Idempotency key conflict.' });
+        return true;
+      }
+      if (lookup.kind === 'in_flight') {
+        sendJson(res, 409, { ok: false, code: 'REQUEST_IN_FLIGHT', error: 'Duplicate request in flight.' });
+        return true;
+      }
+      if (lookup.kind === 'replay') {
+        sendJson(res, lookup.status, { ...lookup.body, replayed: true });
+        return true;
+      }
+    }
     const created = createSession(workspaceRoot, rawTitle || 'Untitled', false);
-    sendJson(res, 201, {
+    const responseBody = {
       ok: true,
       session: {
         id: created.id,
@@ -127,7 +197,14 @@ export async function handleWorkspaceRoutes(
         messageCount: 0,
         messages: []
       }
+    };
+    if (idemKey) ctx.idempotencyLedger.commit('POST /api/sessions', idemKey, idemHash, 201, responseBody);
+    ctx.eventBus.publish('workspace', created.id, {
+      type: 'session_created',
+      sessionId: created.id,
+      title: created.title
     });
+    sendJson(res, 201, responseBody);
     return true;
   }
 
@@ -150,6 +227,25 @@ export async function handleWorkspaceRoutes(
       }
     }
     const rawTitle = typeof body.title === 'string' ? body.title.trim().slice(0, 80) : '';
+    const idemKey = extractIdempotencyKey(req.headers['idempotency-key'], body.clientRequestId);
+    const idemHash = idemKey
+      ? hashIdempotencyPayload({ sourceId: existing.id, title: rawTitle, upToMessageIndex: upToMessageIndex ?? null })
+      : '';
+    if (idemKey) {
+      const lookup = ctx.idempotencyLedger.begin(`POST /api/sessions/${existing.id}/fork`, idemKey, idemHash);
+      if (lookup.kind === 'conflict') {
+        sendJson(res, 409, { ok: false, code: 'IDEMPOTENCY_KEY_CONFLICT', error: 'Idempotency key conflict.' });
+        return true;
+      }
+      if (lookup.kind === 'in_flight') {
+        sendJson(res, 409, { ok: false, code: 'REQUEST_IN_FLIGHT', error: 'Duplicate fork request in flight.' });
+        return true;
+      }
+      if (lookup.kind === 'replay') {
+        sendJson(res, lookup.status, { ...lookup.body, replayed: true });
+        return true;
+      }
+    }
     const forked = forkSession(existing.id, {
       workspace: workspaceRoot,
       makeActive: false,
@@ -157,6 +253,7 @@ export async function handleWorkspaceRoutes(
       ...(upToMessageIndex !== undefined ? { upToMessageIndex } : {})
     });
     if (!forked) {
+      if (idemKey) ctx.idempotencyLedger.abort(`POST /api/sessions/${existing.id}/fork`, idemKey);
       sendJson(res, 500, { error: 'Could not fork session.' });
       return true;
     }
@@ -166,7 +263,7 @@ export async function handleWorkspaceRoutes(
       sourceSessionId: existing.id,
       messageCount: forked.messages.length
     });
-    sendJson(res, 201, {
+    const responseBody = {
       ok: true,
       forkedFrom: existing.id,
       session: {
@@ -178,7 +275,17 @@ export async function handleWorkspaceRoutes(
         messages: extractSessionDisplayMessages(forked.messages, workspaceRoot),
         touchedFiles: extractSessionTouchedFiles(forked.messages, workspaceRoot)
       }
+    };
+    if (idemKey) {
+      ctx.idempotencyLedger.commit(`POST /api/sessions/${existing.id}/fork`, idemKey, idemHash, 201, responseBody);
+    }
+    ctx.eventBus.publish('workspace', forked.id, {
+      type: 'session_forked',
+      sessionId: forked.id,
+      forkedFrom: existing.id,
+      title: forked.title
     });
+    sendJson(res, 201, responseBody);
     return true;
   }
 
@@ -421,13 +528,18 @@ export async function handleWorkspaceRoutes(
           messageCount: existing.messages.length,
           messages,
           touchedFiles,
+          standingApprovals: ctx.getSessionApprovalScope(existing.id).listAlwaysAllowed(),
           running: isRunning,
           awaitingClient: Boolean(activeRun && activeRun.status === 'awaiting_client'),
           activeRun: isRunning && activeRun ? {
             taskId: activeRun.taskId,
             status: activeRun.status,
             prompt: activeRun.prompt,
-            startedAt: activeRun.startedAt
+            startedAt: activeRun.startedAt,
+            latestSeq: activeRun.nextSeq - 1,
+            oldestAvailableSeq: activeRun.oldestBufferedSeq,
+            pendingApprovals: [...activeRun.pendingApprovals.values()],
+            pendingDecisions: [...activeRun.pendingDecisions.values()]
           } : null
         }
       });
@@ -445,12 +557,24 @@ export async function handleWorkspaceRoutes(
         sendJson(res, 400, { error: 'Could not rename session.' });
         return true;
       }
+      ctx.eventBus.publish('workspace', existing.id, {
+        type: 'session_renamed',
+        sessionId: existing.id,
+        title: nextTitle
+      });
       sendJson(res, 200, { ok: true, id: existing.id, title: nextTitle });
       return true;
     }
     if (req.method === 'DELETE') {
       const removed = deleteSession(existing.id);
-      if (removed) deleteSessionFeedback(existing.id);
+      if (removed) {
+        deleteSessionFeedback(existing.id);
+        ctx.clearSessionApprovalScope(existing.id);
+        ctx.eventBus.publish('workspace', existing.id, {
+          type: 'session_deleted',
+          sessionId: existing.id
+        });
+      }
       sendJson(res, removed ? 200 : 404, { ok: removed, id: existing.id });
       return true;
     }
@@ -747,18 +871,14 @@ export async function handleWorkspaceRoutes(
       });
       return true;
     }
-    const prevCwd = process.cwd();
-    let result: Awaited<ReturnType<typeof runCommand>>;
-    try {
-      if (prevCwd !== workspaceRoot) process.chdir(workspaceRoot);
-      result = await runCommand(cmdName, cmdArgv, {
-        surface: 'terminal',
-        workspaceRoot,
-        cwd: workspaceRoot
-      });
-    } finally {
-      try { if (process.cwd() !== prevCwd) process.chdir(prevCwd); } catch { /* ignore */ }
-    }
+    // Never mutate process-global process.chdir() inside multi-client HTTP request handlers.
+    const result = await runCommand(cmdName, cmdArgv, {
+      surface: 'terminal',
+      workspaceRoot,
+      cwd: workspaceRoot,
+      allowChdir: false,
+      loop: { workspaceRoot }
+    });
     auditLog.log({ event: 'skybridge_cli_command', command: cmdName, ok: Boolean(result.ok) });
     sendJson(res, 200, {
       ok: Boolean(result.ok),

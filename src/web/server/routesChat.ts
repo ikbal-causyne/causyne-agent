@@ -24,6 +24,7 @@ import {
   readJsonBody,
   sendJson
 } from './security.js';
+import { extractIdempotencyKey, hashIdempotencyPayload } from './idempotencyLedger.js';
 import {
   buildWorkspacePromptWithAttachments,
   workspaceMatchesSession
@@ -49,18 +50,75 @@ export async function handleChatRoutes(
     const approved = body.approved === true;
     const remember = body.remember === true;
     const toolName = typeof body.tool === 'string' ? body.tool.trim().slice(0, 80) : '';
+    const actorDeviceId = typeof body.actorDeviceId === 'string' && body.actorDeviceId.trim()
+      ? body.actorDeviceId.trim().slice(0, 64)
+      : 'local-web';
     const targetRun = ctx.findActiveRun(sessionId || null);
+    const alreadySettled = targetRun?.settledApprovals.get(toolCallId)
+      ?? ctx.recentSettledApprovals.get(toolCallId);
+    if (alreadySettled) {
+      sendJson(res, 409, {
+        ok: false,
+        alreadySettled: true,
+        error: 'Approval request was already settled.',
+        outcome: alreadySettled
+      });
+      return true;
+    }
     if (!toolCallId || !targetRun?.loop.resolveApproval) {
       sendJson(res, 400, { error: 'No active pending approval matches that toolCallId.' });
       return true;
     }
-    if (approved && remember && toolName && targetRun.loop.grantAlways) {
-      targetRun.loop.grantAlways(toolName);
-      auditLog.log({ event: 'skybridge_approval_grant_always', tool: toolName });
+    const pendingSnapshot = targetRun.pendingApprovals.get(toolCallId);
+    targetRun.pendingApprovals.delete(toolCallId);
+    const effectiveTool = toolName || pendingSnapshot?.tool || '';
+    const remembered = Boolean(approved && remember && effectiveTool);
+    if (remembered) {
+      if (targetRun.loop.grantAlways) {
+        targetRun.loop.grantAlways(effectiveTool);
+      } else if (targetRun.sessionId) {
+        ctx.getSessionApprovalScope(targetRun.sessionId).grantAlways(effectiveTool);
+      }
+      auditLog.log({
+        event: 'skybridge_approval_grant_always',
+        sessionId: targetRun.sessionId,
+        tool: effectiveTool,
+        actorDeviceId
+      });
     }
-    targetRun.status = 'running';
+    const settledRecord = {
+      toolCallId,
+      approved,
+      remembered,
+      tool: effectiveTool,
+      actorDeviceId,
+      settledAt: Date.now()
+    };
+    if (targetRun.settledApprovals.size >= 64) {
+      const oldest = targetRun.settledApprovals.keys().next().value;
+      if (oldest) targetRun.settledApprovals.delete(oldest);
+    }
+    targetRun.settledApprovals.set(toolCallId, settledRecord);
+    if (ctx.recentSettledApprovals.size >= 256) {
+      const oldestRecent = ctx.recentSettledApprovals.keys().next().value;
+      if (oldestRecent) ctx.recentSettledApprovals.delete(oldestRecent);
+    }
+    ctx.recentSettledApprovals.set(toolCallId, settledRecord);
+    if (targetRun.pendingApprovals.size === 0 && targetRun.pendingDecisions.size === 0) {
+      targetRun.status = 'running';
+    }
     targetRun.loop.resolveApproval(toolCallId, approved);
-    sendJson(res, 200, { ok: true, toolCallId, approved, remembered: Boolean(approved && remember && toolName) });
+    ctx.pushRunFrame(targetRun, JSON.stringify({
+      type: 'approval_resolved',
+      sessionId: targetRun.sessionId,
+      toolCallId,
+      approved,
+      remembered,
+      tool: effectiveTool,
+      actorDeviceId,
+      ts: settledRecord.settledAt
+    }));
+    sendJson(res, 200, { ok: true, toolCallId, approved, remembered, actorDeviceId });
     return true;
   }
 
@@ -70,6 +128,9 @@ export async function handleChatRoutes(
     const sessionId = typeof body.sessionId === 'string' && SAFE_SESSION_ID_RE.test(body.sessionId.trim())
       ? body.sessionId.trim()
       : '';
+    const actorDeviceId = typeof body.actorDeviceId === 'string' && body.actorDeviceId.trim()
+      ? body.actorDeviceId.trim().slice(0, 64)
+      : 'local-web';
     const label = typeof body.label === 'string' ? body.label.trim().slice(0, 600) : '';
     const optionId = typeof body.optionId === 'string' ? body.optionId.trim().slice(0, 120) : null;
     const selectedOptionIds = Array.isArray(body.selectedOptionIds)
@@ -97,14 +158,46 @@ export async function handleChatRoutes(
         }))
       : undefined;
     const targetRun = ctx.findActiveRun(sessionId || null);
+    const alreadySettled = targetRun?.settledDecisions.get(requestId)
+      ?? ctx.recentSettledDecisions.get(requestId);
+    if (alreadySettled) {
+      sendJson(res, 409, {
+        ok: false,
+        alreadySettled: true,
+        error: 'Decision request was already settled.',
+        outcome: alreadySettled
+      });
+      return true;
+    }
     if (!requestId || !targetRun?.loop.resolveDecision) {
       sendJson(res, 400, { error: 'No active pending decision matches that requestId.' });
       return true;
     }
-    targetRun.status = 'running';
+    targetRun.pendingDecisions.delete(requestId);
+    const isSkipped = skipped || !label;
+    const settledRecord = {
+      requestId,
+      label,
+      skipped: isSkipped,
+      actorDeviceId,
+      settledAt: Date.now()
+    };
+    if (targetRun.settledDecisions.size >= 64) {
+      const oldest = targetRun.settledDecisions.keys().next().value;
+      if (oldest) targetRun.settledDecisions.delete(oldest);
+    }
+    targetRun.settledDecisions.set(requestId, settledRecord);
+    if (ctx.recentSettledDecisions.size >= 256) {
+      const oldestRecent = ctx.recentSettledDecisions.keys().next().value;
+      if (oldestRecent) ctx.recentSettledDecisions.delete(oldestRecent);
+    }
+    ctx.recentSettledDecisions.set(requestId, settledRecord);
+    if (targetRun.pendingApprovals.size === 0 && targetRun.pendingDecisions.size === 0) {
+      targetRun.status = 'running';
+    }
     targetRun.loop.resolveDecision(
       requestId,
-      !skipped && label
+      !isSkipped
         ? {
           optionId,
           ...(selectedOptionIds ? { selectedOptionIds } : {}),
@@ -114,7 +207,16 @@ export async function handleChatRoutes(
         }
         : null
     );
-    sendJson(res, 200, { ok: true, requestId, label, skipped: skipped || !label });
+    ctx.pushRunFrame(targetRun, JSON.stringify({
+      type: 'decision_resolved',
+      sessionId: targetRun.sessionId,
+      requestId,
+      label,
+      skipped: isSkipped,
+      actorDeviceId,
+      ts: settledRecord.settledAt
+    }));
+    sendJson(res, 200, { ok: true, requestId, label, skipped: isSkipped, actorDeviceId });
     return true;
   }
 
@@ -165,6 +267,45 @@ export async function handleChatRoutes(
       return true;
     }
 
+    const idemKey = extractIdempotencyKey(req.headers['idempotency-key'], body.clientRequestId);
+    const idemHash = idemKey
+      ? hashIdempotencyPayload({
+        sessionId: requestedSessionId,
+        prompt,
+        provider: providerOverride ?? '',
+        model: modelOverride ?? ''
+      })
+      : '';
+    if (idemKey) {
+      const lookup = ctx.idempotencyLedger.begin('POST /api/chat', idemKey, idemHash);
+      if (lookup.kind === 'conflict') {
+        sendJson(res, 409, {
+          ok: false,
+          code: 'IDEMPOTENCY_KEY_CONFLICT',
+          error: 'Idempotency key was already used with a different chat payload.'
+        });
+        return true;
+      }
+      if (lookup.kind === 'replay') {
+        const replaySessionId = typeof lookup.body.sessionId === 'string' ? lookup.body.sessionId : '';
+        const liveRun = replaySessionId ? ctx.activeRuns.get(replaySessionId) : null;
+        if (liveRun && (liveRun.status === 'running' || liveRun.status === 'awaiting_client')) {
+          ctx.attachRunStream(req, res, liveRun, true);
+          return true;
+        }
+        sendJson(res, lookup.status, { ...lookup.body, replayed: true });
+        return true;
+      }
+      if (lookup.kind === 'in_flight') {
+        sendJson(res, 409, {
+          ok: false,
+          code: 'REQUEST_IN_FLIGHT',
+          error: 'Matching chat request is currently starting.'
+        });
+        return true;
+      }
+    }
+
     let boundSession = requestedSessionId ? getSession(requestedSessionId) : null;
     if (boundSession && !workspaceMatchesSession(boundSession.workspace, workspaceRoot)) {
       boundSession = null;
@@ -179,6 +320,7 @@ export async function handleChatRoutes(
     const runKey = boundSession?.id || '__ephemeral__';
     const existingRun = ctx.activeRuns.get(runKey);
     if (existingRun && (existingRun.status === 'running' || existingRun.status === 'awaiting_client')) {
+      if (idemKey) ctx.idempotencyLedger.abort('POST /api/chat', idemKey);
       sendJson(res, 409, {
         error: 'This conversation already has a task running. Stop it or wait for completion.'
       });
@@ -297,8 +439,44 @@ export async function handleChatRoutes(
         } else if (parsed.type === 'agent_message' && typeof parsed.content === 'string' && !collectedAssistantText) {
           collectedAssistantText = parsed.content;
         }
-        if (runRef && (parsed.type === 'approval_request' || parsed.type === 'decision_request')) {
+        if (runRef && parsed.type === 'approval_request') {
           runRef.status = 'awaiting_client';
+          const rawObj = parsed as Record<string, unknown>;
+          const toolCallId = typeof rawObj.toolCallId === 'string' && rawObj.toolCallId.trim()
+            ? rawObj.toolCallId.trim()
+            : (typeof rawObj.id === 'string' ? rawObj.id.trim() : '');
+          if (toolCallId) {
+            runRef.pendingApprovals.set(toolCallId, {
+              toolCallId,
+              sessionId: runRef.sessionId,
+              tool: typeof rawObj.tool === 'string' ? rawObj.tool : (typeof rawObj.toolName === 'string' ? rawObj.toolName : 'tool'),
+              ...(rawObj.args && typeof rawObj.args === 'object' && !Array.isArray(rawObj.args)
+                ? { args: rawObj.args as Record<string, unknown> }
+                : {}),
+              ...(typeof rawObj.detail === 'string' ? { detail: rawObj.detail } : {}),
+              ...(typeof rawObj.risk === 'string' ? { risk: rawObj.risk } : {}),
+              createdAt: Date.now()
+            });
+          }
+        } else if (runRef && parsed.type === 'decision_request') {
+          runRef.status = 'awaiting_client';
+          const rawObj = parsed as Record<string, unknown>;
+          const reqObj = rawObj.request && typeof rawObj.request === 'object' && !Array.isArray(rawObj.request)
+            ? rawObj.request as Record<string, unknown>
+            : rawObj;
+          const requestId = typeof reqObj.id === 'string' && reqObj.id.trim()
+            ? reqObj.id.trim()
+            : (typeof rawObj.requestId === 'string' ? rawObj.requestId.trim() : '');
+          if (requestId) {
+            runRef.pendingDecisions.set(requestId, {
+              requestId,
+              sessionId: runRef.sessionId,
+              ...(typeof reqObj.title === 'string' ? { title: reqObj.title } : {}),
+              ...(typeof reqObj.prompt === 'string' ? { prompt: reqObj.prompt } : {}),
+              payload: reqObj,
+              createdAt: Date.now()
+            });
+          }
         }
         const toolLower = typeof parsed.tool === 'string' ? parsed.tool.toLowerCase() : '';
         const actionLower = typeof parsed.actionName === 'string' ? parsed.actionName.toLowerCase() : '';
@@ -360,6 +538,7 @@ export async function handleChatRoutes(
       if (runRef) ctx.pushRunFrame(runRef, clean);
     };
 
+    const sessionApprovalScope = ctx.getSessionApprovalScope(boundSession?.id);
     const wrappedSink = { readyState: 1, send: emitFrame };
     const loop = ctx.loopFactory(wrappedSink, taskId, effectivePrompt, {
       workspaceRoot,
@@ -367,7 +546,8 @@ export async function handleChatRoutes(
       permissionPreset: resolvedPreset,
       sessionId: boundSession?.id,
       provider: providerOverride,
-      model: modelOverride
+      model: modelOverride,
+      approvalScope: sessionApprovalScope
     });
 
     const run: SessionActiveRun = {
@@ -379,13 +559,28 @@ export async function handleChatRoutes(
       status: 'running',
       userStopped: false,
       loop,
+      nextSeq: 1,
+      oldestBufferedSeq: 0,
       frames: [],
       bufferedBytes: 0,
+      pendingApprovals: new Map(),
+      settledApprovals: new Map(),
+      pendingDecisions: new Map(),
+      settledDecisions: new Map(),
       subscribers: new Set(),
       doneSubscribers: new Set()
     };
     runRef = run;
     ctx.activeRuns.set(runKey, run);
+
+    if (idemKey) {
+      ctx.idempotencyLedger.commit('POST /api/chat', idemKey, idemHash, 200, {
+        ok: true,
+        duplicate: true,
+        sessionId: boundSession?.id || null,
+        taskId
+      });
+    }
 
     if (boundSession) {
       ctx.pushRunFrame(run, JSON.stringify({

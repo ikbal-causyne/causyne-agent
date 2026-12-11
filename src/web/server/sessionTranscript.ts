@@ -637,7 +637,7 @@ export function parseSessionIdRoute(pathname: string): string | null {
 
 export function parseSessionSubRoute(
   pathname: string,
-  action: 'stream' | 'fork' | 'feedback' | 'rewind'
+  action: 'stream' | 'fork' | 'feedback' | 'rewind' | 'approvals'
 ): string | null {
   const prefix = '/api/sessions/';
   const suffix = `/${action}`;

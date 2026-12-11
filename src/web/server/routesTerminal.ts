@@ -6,6 +6,8 @@ import {
   type TerminalSignalName
 } from '../../tools/ptyTerminal.js';
 import { readJsonBody, sendJson } from './security.js';
+import { parseAfterSeq } from './eventBus.js';
+import { createBoundedStreamWriter } from './streamBackpressure.js';
 import type { SkybridgeContext } from './types.js';
 
 const SAFE_TERMINAL_ID_RE = /^term_[0-9]+_[a-f0-9]{8}$/;
@@ -56,6 +58,12 @@ export async function handleTerminalRoutes(
       shell: session.shellLabel,
       transport: session.transport
     });
+    ctx.eventBus.publish('terminal', session.id, {
+      type: 'terminal_opened',
+      terminalId: session.id,
+      name: session.name,
+      shell: session.shellLabel
+    });
     sendJson(res, 201, { ok: true, session });
     return true;
   }
@@ -68,6 +76,12 @@ export async function handleTerminalRoutes(
       return true;
     }
     const closed = ptyTerminalManager.closeSession(deleteId);
+    if (closed) {
+      ctx.eventBus.publish('terminal', deleteId, {
+        type: 'terminal_closed',
+        terminalId: deleteId
+      });
+    }
     sendJson(res, closed ? 200 : 404, { ok: closed, id: deleteId });
     return true;
   }
@@ -83,31 +97,62 @@ export async function handleTerminalRoutes(
       sendJson(res, 404, { error: 'Terminal session not found in this workspace.' });
       return true;
     }
+    const afterSeq = parseAfterSeq(
+      parsedUrl.searchParams.get('afterSeq'),
+      req.headers['last-event-id']
+    );
+    req.setTimeout(0);
+    res.setTimeout(0);
     res.statusCode = 200;
     res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
     res.setHeader('Transfer-Encoding', 'chunked');
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
 
-    const writeLine = (payload: unknown): void => {
-      if (res.writableEnded || res.destroyed) return;
-      try {
-        res.write(`${JSON.stringify(payload)}\n`);
-      } catch {
-        // Stream closed mid-write
+    let cleaned = false;
+    let keepAlive: NodeJS.Timeout | null = null;
+    let unsub: (() => void) | null = null;
+    const cleanup = (): void => {
+      if (cleaned) return;
+      cleaned = true;
+      if (keepAlive) {
+        clearInterval(keepAlive);
+        keepAlive = null;
       }
+      unsub?.();
+      writer.dispose();
     };
 
-    const unsub = ptyTerminalManager.subscribe(id, (ev) => writeLine(ev), true);
-    const keepAlive = setInterval(() => {
-      writeLine({ type: 'ping', ts: Date.now() });
+    const writer = createBoundedStreamWriter(res, {
+      onStallDestroy: cleanup
+    });
+
+    let localSeq = 0;
+    const writeLine = (payload: Record<string, unknown>, includeSeq = true): void => {
+      if (!writer.isAlive()) {
+        cleanup();
+        return;
+      }
+      if (includeSeq) {
+        localSeq += 1;
+        if (typeof afterSeq === 'number' && localSeq <= afterSeq) return;
+        if (!writer.writeLine(JSON.stringify({ ...payload, seq: localSeq }))) cleanup();
+        return;
+      }
+      if (!writer.writeLine(JSON.stringify(payload))) cleanup();
+    };
+
+    unsub = ptyTerminalManager.subscribe(
+      id,
+      (ev) => writeLine(ev as unknown as Record<string, unknown>, true),
+      afterSeq === undefined
+    );
+    keepAlive = setInterval(() => {
+      writeLine({ type: 'ping', latestSeq: localSeq, ts: Date.now() }, false);
     }, 15_000);
     keepAlive.unref?.();
 
-    const cleanup = (): void => {
-      clearInterval(keepAlive);
-      unsub();
-    };
     req.on('close', cleanup);
     res.on('close', cleanup);
     return true;

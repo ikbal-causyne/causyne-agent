@@ -1,5 +1,8 @@
 import type http from 'node:http';
-import type { createApprovalScope } from '../../approvalGrants.js';
+import type { ApprovalScope } from '../../approvalGrants.js';
+import type { SkybridgeEventBus } from './eventBus.js';
+import type { IdempotencyLedger } from './idempotencyLedger.js';
+import type { WorkspaceRegistry } from './workspaceRegistry.js';
 
 export interface SkybridgeDecisionAnswer {
   optionId?: string | null | undefined;
@@ -37,6 +40,7 @@ export type SkybridgeLoopFactory = (
     sessionId?: string | undefined;
     provider?: string | undefined;
     model?: string | undefined;
+    approvalScope?: ApprovalScope | undefined;
   }
 ) => SkybridgeLoopLike;
 
@@ -49,6 +53,8 @@ export interface SkybridgeEntitlementClientLike {
 
 export interface StartSkybridgeOptions {
   workspaceRoot?: string | undefined;
+  allowedWorkspaces?: readonly string[] | undefined;
+  idempotencyLedgerPath?: string | null | undefined;
   port?: number | undefined;
   token?: string | undefined;
   allowedOrigins?: readonly string[] | undefined;
@@ -111,6 +117,48 @@ export interface SessionDisplayMessage {
   feedback?: 'up' | 'down' | undefined;
 }
 
+export interface BufferedRunFrame {
+  readonly seq: number;
+  readonly raw: string;
+  readonly bytes: number;
+}
+
+export interface PendingApprovalSnapshot {
+  readonly toolCallId: string;
+  readonly sessionId: string | null;
+  readonly tool: string;
+  readonly args?: Record<string, unknown> | undefined;
+  readonly detail?: string | undefined;
+  readonly risk?: string | undefined;
+  readonly createdAt: number;
+}
+
+export interface SettledApprovalRecord {
+  readonly toolCallId: string;
+  readonly approved: boolean;
+  readonly remembered: boolean;
+  readonly tool: string;
+  readonly actorDeviceId: string;
+  readonly settledAt: number;
+}
+
+export interface PendingDecisionSnapshot {
+  readonly requestId: string;
+  readonly sessionId: string | null;
+  readonly title?: string | undefined;
+  readonly prompt?: string | undefined;
+  readonly payload: Record<string, unknown>;
+  readonly createdAt: number;
+}
+
+export interface SettledDecisionRecord {
+  readonly requestId: string;
+  readonly label: string;
+  readonly skipped: boolean;
+  readonly actorDeviceId: string;
+  readonly settledAt: number;
+}
+
 export interface SessionActiveRun {
   key: string;
   sessionId: string | null;
@@ -120,9 +168,15 @@ export interface SessionActiveRun {
   status: 'running' | 'awaiting_client' | 'completed' | 'stopped' | 'errored';
   userStopped: boolean;
   loop: SkybridgeLoopLike;
-  frames: string[];
+  nextSeq: number;
+  oldestBufferedSeq: number;
+  frames: BufferedRunFrame[];
   bufferedBytes: number;
-  subscribers: Set<(frame: string) => void>;
+  pendingApprovals: Map<string, PendingApprovalSnapshot>;
+  settledApprovals: Map<string, SettledApprovalRecord>;
+  pendingDecisions: Map<string, PendingDecisionSnapshot>;
+  settledDecisions: Map<string, SettledDecisionRecord>;
+  subscribers: Set<(frame: BufferedRunFrame) => void>;
   doneSubscribers: Set<() => void>;
 }
 
@@ -135,25 +189,32 @@ export interface BrowserAgentActivity {
 
 export interface SkybridgeContext {
   readonly workspaceRoot: string;
+  readonly workspaceRegistry: WorkspaceRegistry;
   readonly version: string;
   readonly token: string;
   readonly previewBaseUrl: string;
   readonly hasCustomFactory: boolean;
   readonly entitlementClient?: SkybridgeEntitlementClientLike | undefined;
   readonly loopFactory: SkybridgeLoopFactory;
-  readonly serverApprovalScope: ReturnType<typeof createApprovalScope>;
+  readonly eventBus: SkybridgeEventBus;
+  readonly idempotencyLedger: IdempotencyLedger;
+  getSessionApprovalScope(sessionId?: string | null): ApprovalScope;
+  clearSessionApprovalScope(sessionId: string): number;
   readonly activeRuns: Map<string, SessionActiveRun>;
+  readonly recentSettledApprovals: Map<string, SettledApprovalRecord>;
+  readonly recentSettledDecisions: Map<string, SettledDecisionRecord>;
   readonly sessionTouchedFilesMap: Map<string, Set<string>>;
   readonly browserStreamClients: Set<(payload: Record<string, unknown>) => void>;
   getBoundPort(): number;
   nextTaskId(): string;
   findActiveRun(sessionId?: string | null): SessionActiveRun | null;
-  pushRunFrame(run: SessionActiveRun, raw: string): void;
+  pushRunFrame(run: SessionActiveRun, raw: string): BufferedRunFrame;
   attachRunStream(
     req: http.IncomingMessage,
     res: http.ServerResponse,
     run: SessionActiveRun,
-    replayBuffered: boolean
+    replayBuffered: boolean,
+    afterSeq?: number
   ): void;
   recordSessionTouchedFile(sessionId: string | null | undefined, rawPath: unknown): void;
   getBrowserControlOwner(): 'human' | 'agent';

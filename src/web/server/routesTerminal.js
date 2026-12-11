@@ -1,6 +1,8 @@
 import { auditLog } from '../../auditLog.js';
 import { listAvailableShells, ptyTerminalManager } from '../../tools/ptyTerminal.js';
 import { readJsonBody, sendJson } from './security.js';
+import { parseAfterSeq } from './eventBus.js';
+import { createBoundedStreamWriter } from './streamBackpressure.js';
 const SAFE_TERMINAL_ID_RE = /^term_[0-9]+_[a-f0-9]{8}$/;
 const ALLOWED_WEB_SIGNALS = new Set(['SIGINT', 'SIGTERM', 'SIGTSTP', 'SIGHUP']);
 function parseTerminalSessionRoute(pathname) {
@@ -42,6 +44,12 @@ export async function handleTerminalRoutes(req, res, parsedUrl, ctx) {
             shell: session.shellLabel,
             transport: session.transport
         });
+        ctx.eventBus.publish('terminal', session.id, {
+            type: 'terminal_opened',
+            terminalId: session.id,
+            name: session.name,
+            shell: session.shellLabel
+        });
         sendJson(res, 201, { ok: true, session });
         return true;
     }
@@ -53,6 +61,12 @@ export async function handleTerminalRoutes(req, res, parsedUrl, ctx) {
             return true;
         }
         const closed = ptyTerminalManager.closeSession(deleteId);
+        if (closed) {
+            ctx.eventBus.publish('terminal', deleteId, {
+                type: 'terminal_closed',
+                terminalId: deleteId
+            });
+        }
         sendJson(res, closed ? 200 : 404, { ok: closed, id: deleteId });
         return true;
     }
@@ -67,30 +81,54 @@ export async function handleTerminalRoutes(req, res, parsedUrl, ctx) {
             sendJson(res, 404, { error: 'Terminal session not found in this workspace.' });
             return true;
         }
+        const afterSeq = parseAfterSeq(parsedUrl.searchParams.get('afterSeq'), req.headers['last-event-id']);
+        req.setTimeout(0);
+        res.setTimeout(0);
         res.statusCode = 200;
         res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
         res.setHeader('Transfer-Encoding', 'chunked');
         res.setHeader('Cache-Control', 'no-store');
         res.setHeader('X-Accel-Buffering', 'no');
-        const writeLine = (payload) => {
-            if (res.writableEnded || res.destroyed)
+        res.flushHeaders?.();
+        let cleaned = false;
+        let keepAlive = null;
+        let unsub = null;
+        const cleanup = () => {
+            if (cleaned)
                 return;
-            try {
-                res.write(`${JSON.stringify(payload)}\n`);
+            cleaned = true;
+            if (keepAlive) {
+                clearInterval(keepAlive);
+                keepAlive = null;
             }
-            catch {
-                // Stream closed mid-write
-            }
+            unsub?.();
+            writer.dispose();
         };
-        const unsub = ptyTerminalManager.subscribe(id, (ev) => writeLine(ev), true);
-        const keepAlive = setInterval(() => {
-            writeLine({ type: 'ping', ts: Date.now() });
+        const writer = createBoundedStreamWriter(res, {
+            onStallDestroy: cleanup
+        });
+        let localSeq = 0;
+        const writeLine = (payload, includeSeq = true) => {
+            if (!writer.isAlive()) {
+                cleanup();
+                return;
+            }
+            if (includeSeq) {
+                localSeq += 1;
+                if (typeof afterSeq === 'number' && localSeq <= afterSeq)
+                    return;
+                if (!writer.writeLine(JSON.stringify({ ...payload, seq: localSeq })))
+                    cleanup();
+                return;
+            }
+            if (!writer.writeLine(JSON.stringify(payload)))
+                cleanup();
+        };
+        unsub = ptyTerminalManager.subscribe(id, (ev) => writeLine(ev, true), afterSeq === undefined);
+        keepAlive = setInterval(() => {
+            writeLine({ type: 'ping', latestSeq: localSeq, ts: Date.now() }, false);
         }, 15_000);
         keepAlive.unref?.();
-        const cleanup = () => {
-            clearInterval(keepAlive);
-            unsub();
-        };
         req.on('close', cleanup);
         res.on('close', cleanup);
         return true;
