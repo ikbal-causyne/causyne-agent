@@ -468,16 +468,17 @@
   color: var(--text-2);
   white-space: pre-wrap;
 }
-.vault-row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.vault-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .vault-row select, .vault-row input {
   height: 32px;
-  padding: 0 9px;
+  padding: 0 10px;
   border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--bg);
   font-size: 13px;
 }
 .vault-row input { flex: 1; min-width: 160px; }
+.vault-row input:focus { border-color: var(--border-strong); outline: none; }
 
 .mention-popover {
   position: absolute;
