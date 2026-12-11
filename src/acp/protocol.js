@@ -13,14 +13,18 @@ export const ACP_METHODS = {
     CANCEL: 'session/cancel',
     UPDATE: 'session/update',
     LOAD: 'session/load',
+    RESUME: 'session/resume',
     FORK: 'session/fork',
     LIST: 'session/list',
     CLOSE: 'session/close',
+    DELETE: 'session/delete',
     SET_MODE: 'session/set_mode',
     SET_MODEL: 'session/set_model',
     SET_CONFIG_OPTION: 'session/set_config_option',
     AUTHENTICATE: 'authenticate',
     REQUEST_PERMISSION: 'session/request_permission',
+    STEERING: '_session/steering',
+    REQUEST_DECISION: '_causyne/request_decision',
     READ_TEXT_FILE: 'fs/read_text_file',
     WRITE_TEXT_FILE: 'fs/write_text_file'
 };

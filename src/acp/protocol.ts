@@ -15,14 +15,18 @@ export const ACP_METHODS = {
   CANCEL: 'session/cancel',
   UPDATE: 'session/update',
   LOAD: 'session/load',
+  RESUME: 'session/resume',
   FORK: 'session/fork',
   LIST: 'session/list',
   CLOSE: 'session/close',
+  DELETE: 'session/delete',
   SET_MODE: 'session/set_mode',
   SET_MODEL: 'session/set_model',
   SET_CONFIG_OPTION: 'session/set_config_option',
   AUTHENTICATE: 'authenticate',
   REQUEST_PERMISSION: 'session/request_permission',
+  STEERING: '_session/steering',
+  REQUEST_DECISION: '_causyne/request_decision',
   READ_TEXT_FILE: 'fs/read_text_file',
   WRITE_TEXT_FILE: 'fs/write_text_file'
 } as const;
@@ -153,6 +157,7 @@ export interface McpCapabilities {
 export interface SessionCapabilities {
   list?: Record<string, never>;
   delete?: Record<string, never>;
+  resume?: Record<string, never>;
   additionalDirectories?: Record<string, never>;
   close?: Record<string, never>;
   fork?: Record<string, never>;
@@ -404,6 +409,7 @@ export interface CancelNotification {
 export interface ListSessionsRequest {
   cwd?: string;
   cursor?: string;
+  includePersisted?: boolean;
 }
 
 export interface SessionInfo {
@@ -424,6 +430,14 @@ export interface CloseSessionRequest {
 
 export type CloseSessionResponse = Record<string, never>;
 
+export interface DeleteSessionRequest {
+  sessionId: string;
+}
+
+export interface DeleteSessionResponse {
+  deleted: boolean;
+}
+
 export interface LoadSessionRequest {
   sessionId: string;
   cwd?: string;
@@ -432,6 +446,21 @@ export interface LoadSessionRequest {
 
 export interface LoadSessionResponse {
   modes?: SessionModeState;
+  models?: SessionModelState;
+  configOptions?: SessionConfigOption[];
+}
+
+export interface ResumeSessionRequest {
+  sessionId: string;
+  cwd?: string;
+  mcpServers?: McpServer[];
+}
+
+export interface ResumeSessionResponse {
+  modes?: SessionModeState;
+  models?: SessionModelState;
+  configOptions?: SessionConfigOption[];
+  resumed?: boolean;
 }
 
 export interface ForkSessionRequest {
@@ -442,6 +471,39 @@ export interface ForkSessionRequest {
 export interface ForkSessionResponse {
   sessionId: string;
   modes?: SessionModeState;
+  models?: SessionModelState;
+  configOptions?: SessionConfigOption[];
+}
+
+export interface SteeringRequest {
+  sessionId: string;
+  text: string;
+}
+
+export interface SteeringResponse {
+  accepted: boolean;
+  queued?: boolean;
+}
+
+export interface DecisionOption {
+  id: string;
+  label: string;
+  description?: string;
+}
+
+export interface RequestDecisionRequest {
+  sessionId: string;
+  id: string;
+  question: string;
+  context?: string;
+  options: DecisionOption[];
+  allowFreeText?: boolean;
+}
+
+export interface RequestDecisionResponse {
+  optionId?: string;
+  label?: string;
+  cancelled?: boolean;
 }
 
 export type ToolCallStatus = 'pending' | 'in_progress' | 'completed' | 'failed';
@@ -527,6 +589,7 @@ export interface ToolCallStatusUpdateNotification {
   kind?: ToolKind;
   status?: ToolCallStatus;
   content?: ToolCallContent[];
+  locations?: ToolCallLocation[];
   rawOutput?: unknown;
 }
 
