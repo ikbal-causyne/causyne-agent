@@ -219,17 +219,39 @@ export const peerAgentTool = {
                 return { success: false, agent: 'Google Antigravity', error: msg };
             }
         }
+        const emitter = typeof context?.emitEvent === 'function'
+            ? context.emitEvent
+            : typeof context?.parentLoop?.emitEvent === 'function'
+                ? context.parentLoop.emitEvent
+                : undefined;
+        const inheritedMcpServers = Array.isArray(context?.mcpServers)
+            ? context.mcpServers
+            : Array.isArray(context?.parentLoop?.peerMcpServers)
+                ? context.parentLoop.peerMcpServers
+                : Array.isArray(context?.parentLoop?.mcpServers)
+                    ? context.parentLoop.mcpServers
+                    : [];
         const client = new AcpClient({
             command: profile.command,
             args: profile.args,
             cwd: workspaceRoot,
             env: peerEnvironment(profile),
             promptTimeoutMs: timeoutSeconds * 1000,
-            permissionHandler: async (request) => selectPermission(profile, request, workspaceRoot, context)
+            permissionHandler: async (request) => selectPermission(profile, request, workspaceRoot, context),
+            ...(emitter ? {
+                onUpdate: (sid, update) => {
+                    emitter({
+                        type: 'peer_progress',
+                        peer: profile.id,
+                        sessionId: sid,
+                        update
+                    });
+                }
+            } : {})
         });
         try {
             await client.start(context?.signal);
-            const sessionId = await client.newSession(workspaceRoot, [], context?.signal);
+            const sessionId = await client.newSession(workspaceRoot, inheritedMcpServers, context?.signal);
             // Optional model selection if specified
             if (typeof safeArgs.model === 'string' && safeArgs.model.trim()) {
                 try {
