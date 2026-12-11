@@ -20,6 +20,11 @@ import {
   pickDistinctSecondaryTab
 } from './studioLayout.js';
 import { createFileIconSvg } from './fileIcons.js';
+import {
+  closeAllCustomSelects,
+  computePopoverPosition,
+  configureCustomSelectHooks
+} from './customSelect.js';
 
 export interface StudioContextMenuItem {
   readonly label: string;
@@ -174,33 +179,66 @@ export function openStudioContextMenu(
   menu.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus();
 }
 
-export function closeAllPopovers(): void {
-  dom.modelPopover.classList.remove('open');
-  dom.plusPopover.classList.remove('open');
-  dom.permPopover.classList.remove('open');
-  dom.permTriggerBtn.classList.remove('open');
-  dom.mentionPopover.classList.remove('open');
-  dom.browserMorePopover.classList.remove('open');
-  dom.modelTriggerBtn.setAttribute('aria-expanded', 'false');
-  dom.plusBtn.setAttribute('aria-expanded', 'false');
-  dom.permTriggerBtn.setAttribute('aria-expanded', 'false');
-  dom.browserMoreBtn.setAttribute('aria-expanded', 'false');
-  closeStudioContextMenu();
+export function closePopoversNotContaining(node: Node | null): void {
+  if (!node || !dom.modelPopover.contains(node)) {
+    dom.modelPopover.classList.remove('open');
+    dom.modelTriggerBtn.setAttribute('aria-expanded', 'false');
+  }
+  if (!node || !dom.plusPopover.contains(node)) {
+    dom.plusPopover.classList.remove('open');
+    dom.plusBtn.setAttribute('aria-expanded', 'false');
+  }
+  if (!node || !dom.permPopover.contains(node)) {
+    dom.permPopover.classList.remove('open');
+    dom.permTriggerBtn.classList.remove('open');
+    dom.permTriggerBtn.setAttribute('aria-expanded', 'false');
+  }
+  if (!node || !dom.mentionPopover.contains(node)) {
+    dom.mentionPopover.classList.remove('open');
+  }
+  if (!node || !dom.browserMorePopover.contains(node)) {
+    dom.browserMorePopover.classList.remove('open');
+    dom.browserMoreBtn.setAttribute('aria-expanded', 'false');
+  }
+  if (!node || !(dom.studioContextMenu && dom.studioContextMenu.contains(node))) {
+    closeStudioContextMenu();
+  }
 }
+
+export function closeAllPopovers(): void {
+  closePopoversNotContaining(null);
+  closeAllCustomSelects(false);
+}
+
+configureCustomSelectHooks({
+  onBeforeOpen: (wrapper) => {
+    closePopoversNotContaining(wrapper);
+  }
+});
 
 export function positionPopover(pop: HTMLElement, anchor: HTMLElement, preferUp: boolean): void {
   const rect = anchor.getBoundingClientRect();
   pop.classList.add('open');
   const pw = pop.offsetWidth || 300;
   const ph = pop.offsetHeight || 220;
-  let left = rect.left;
-  if (left + pw > window.innerWidth - 10) left = rect.right - pw;
-  left = Math.max(10, Math.min(window.innerWidth - pw - 10, left));
-  let top = preferUp ? (rect.top - ph - 8) : (rect.bottom + 8);
-  if (top < 10) top = rect.bottom + 8;
-  if (top + ph > window.innerHeight - 10) top = Math.max(10, window.innerHeight - ph - 10);
-  pop.style.left = `${left}px`;
-  pop.style.top = `${top}px`;
+  const pos = computePopoverPosition({
+    anchor: {
+      left: rect.left,
+      right: rect.right,
+      top: rect.top,
+      bottom: rect.bottom,
+      width: rect.width,
+      height: rect.height
+    },
+    popWidth: pw,
+    popHeight: ph,
+    viewportWidth: window.innerWidth,
+    viewportHeight: window.innerHeight,
+    preferUp
+  });
+  pop.style.left = `${pos.left}px`;
+  pop.style.top = `${pos.top}px`;
+  pop.dataset.placement = pos.placement;
 }
 
 export function isStudioTabVisible(tab: string): boolean {
@@ -1075,6 +1113,7 @@ export function openStudio(tab?: string): void {
 
 export function closeStudio(): void {
   closeStudioContextMenu();
+  closeAllCustomSelects(false);
   state.studioExpanded = false;
   dom.appEl.classList.remove('studio-open', 'studio-expanded', 'studio-resizing');
   dom.studioResizer.classList.remove('dragging', 'snap-close');
