@@ -1,6 +1,7 @@
 import { dom } from './dom.js';
 import { apiUrl, applyAutoScrollPref, applyDensity, applyTheme, authHeaders, isAutoScrollEnabled } from './state.js';
 import { isSafeBillingUrl } from './validators.js';
+import { closeAllCustomSelects } from './customSelect.js';
 const SECTION_LABELS = {
     general: 'General',
     configuration: 'Configuration',
@@ -72,6 +73,7 @@ function syncDeleteConfirmVisibility(confirming) {
         dom.personalizationMemoryCancelBtn.hidden = !confirming;
 }
 export function selectSettingsSection(section) {
+    closeAllCustomSelects(false);
     activeSection = section;
     const navButtons = dom.settingsModal.querySelectorAll('[data-settings-section]');
     navButtons.forEach((btn) => {
@@ -792,10 +794,15 @@ export function openSettingsModal(initialSection) {
 }
 export function bindSettingsModalEvents() {
     dom.navSettingsBtn.addEventListener('click', () => openSettingsModal());
-    dom.settingsCloseBtn.addEventListener('click', () => dom.settingsModal.classList.remove('open'));
+    dom.settingsCloseBtn.addEventListener('click', () => {
+        closeAllCustomSelects(false);
+        dom.settingsModal.classList.remove('open');
+    });
     dom.settingsModal.addEventListener('click', (e) => {
-        if (e.target === dom.settingsModal)
+        if (e.target === dom.settingsModal) {
+            closeAllCustomSelects(false);
             dom.settingsModal.classList.remove('open');
+        }
     });
     const navButtons = dom.settingsModal.querySelectorAll('[data-settings-section]');
     navButtons.forEach((btn) => {

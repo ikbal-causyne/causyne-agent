@@ -8,6 +8,7 @@ import {
   isAutoScrollEnabled
 } from './state.js';
 import { isSafeBillingUrl } from './validators.js';
+import { closeAllCustomSelects } from './customSelect.js';
 
 export type SettingsSectionId =
   | 'general'
@@ -238,6 +239,7 @@ function syncDeleteConfirmVisibility(confirming: boolean): void {
 }
 
 export function selectSettingsSection(section: SettingsSectionId): void {
+  closeAllCustomSelects(false);
   activeSection = section;
   const navButtons = dom.settingsModal.querySelectorAll<HTMLButtonElement>('[data-settings-section]');
   navButtons.forEach((btn) => {
@@ -916,9 +918,15 @@ export function openSettingsModal(initialSection?: SettingsSectionId): void {
 
 export function bindSettingsModalEvents(): void {
   dom.navSettingsBtn.addEventListener('click', () => openSettingsModal());
-  dom.settingsCloseBtn.addEventListener('click', () => dom.settingsModal.classList.remove('open'));
+  dom.settingsCloseBtn.addEventListener('click', () => {
+    closeAllCustomSelects(false);
+    dom.settingsModal.classList.remove('open');
+  });
   dom.settingsModal.addEventListener('click', (e) => {
-    if (e.target === dom.settingsModal) dom.settingsModal.classList.remove('open');
+    if (e.target === dom.settingsModal) {
+      closeAllCustomSelects(false);
+      dom.settingsModal.classList.remove('open');
+    }
   });
 
   const navButtons = dom.settingsModal.querySelectorAll<HTMLButtonElement>('[data-settings-section]');
