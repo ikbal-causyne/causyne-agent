@@ -393,6 +393,8 @@
     "src/web/ui/modalsTemplate.ts",
     "src/web/server/types.ts",
     "src/web/server/security.ts",
+    "src/web/server/streamBackpressure.ts",
+    "src/web/server/eventBus.ts",
     "src/web/server/staticAssets.ts",
     "src/web/server/workspaceFiles.ts",
     "src/web/server/workspacePreviewServer.ts",
