@@ -46,7 +46,7 @@ test('initialize advertises only implemented capabilities', async () => {
   assert.equal(capabilities.loadSession, true);
   assert.equal(capabilities.promptCapabilities.image, false);
   assert.equal(capabilities.mcpCapabilities.http, false);
-  assert.deepEqual(Object.keys(capabilities.sessionCapabilities).sort(), ['close', 'fork', 'list']);
+  assert.deepEqual(Object.keys(capabilities.sessionCapabilities).sort(), ['close', 'delete', 'fork', 'list', 'resume']);
   assert.equal(capabilities.sessions, undefined);
   assert.equal(capabilities.fork, undefined);
 });

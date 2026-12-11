@@ -9,7 +9,7 @@ import { DEFAULT_MODEL_BY_PROVIDER, MODEL_CATALOGUE, PEER_MODEL_CATALOGUE } from
 import { resolveModelVariants } from '../modelVariants.js';
 import { McpClient } from '../mcp/mcpClient.js';
 import { registerSessionMcpServers, unregisterSessionMcpServers } from '../mcp/mcpRegistry.js';
-import { createSession, getSession, saveSessionMessages, forkSession } from '../sessionJournal.js';
+import { createSession, deleteSession as deletePersistedSession, getSession, listSessions as listPersistedSessions, saveSessionMessages, forkSession } from '../sessionJournal.js';
 import { isBlockedWorkspaceRoot } from '../sandboxPolicy.js';
 import { safeDisplay } from '../tui/text.js';
 import { ACP_ERROR_CODES, ACP_METHODS, ACP_PROTOCOL_VERSION, isJsonRpcNotification, isJsonRpcRequest, isJsonRpcResponse } from './protocol.js';
@@ -67,6 +67,69 @@ const MAX_JSONRPC_BUFFER_BYTES = 8 * 1024 * 1024;
 const MAX_SESSIONS = 128;
 const MAX_PENDING_PROMPTS_PER_SESSION = 32;
 const MAX_PENDING_PROMPTS = 128;
+const LIST_PAGE_SIZE = 50;
+function extractLocations(args) {
+    const rawPath = args.path ?? args.file_path ?? args.targetPath ?? args.file;
+    if (typeof rawPath !== 'string' || !rawPath.trim())
+        return undefined;
+    const line = typeof args.line === 'number' && Number.isSafeInteger(args.line) && args.line >= 1
+        ? args.line
+        : (typeof args.startLine === 'number' && Number.isSafeInteger(args.startLine) && args.startLine >= 1 ? args.startLine : undefined);
+    return [{ path: rawPath.trim(), ...(line !== undefined ? { line } : {}) }];
+}
+function extractDiffContent(result, fallbackPath) {
+    if (!result || typeof result !== 'object' || Array.isArray(result))
+        return null;
+    const rec = result;
+    const diffPath = typeof rec.path === 'string' && rec.path.trim()
+        ? rec.path.trim()
+        : (typeof rec.filePath === 'string' && rec.filePath.trim() ? rec.filePath.trim() : fallbackPath);
+    if (!diffPath)
+        return null;
+    const newText = typeof rec.newText === 'string'
+        ? rec.newText
+        : (typeof rec.after === 'string' ? rec.after : (typeof rec.newContent === 'string' ? rec.newContent : null));
+    if (newText === null)
+        return null;
+    const oldText = typeof rec.oldText === 'string'
+        ? rec.oldText
+        : (typeof rec.before === 'string' ? rec.before : (typeof rec.oldContent === 'string' ? rec.oldContent : null));
+    return {
+        type: 'diff',
+        path: diffPath,
+        oldText,
+        newText: newText.length > 64_000 ? `${newText.slice(0, 64_000)}\n…[truncated]` : newText
+    };
+}
+function parseUsageMetrics(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+        return null;
+    const rec = raw;
+    const inputTokens = typeof rec.inputTokens === 'number'
+        ? rec.inputTokens
+        : (typeof rec.input_tokens === 'number' ? rec.input_tokens : (typeof rec.prompt_tokens === 'number' ? rec.prompt_tokens : 0));
+    const outputTokens = typeof rec.outputTokens === 'number'
+        ? rec.outputTokens
+        : (typeof rec.output_tokens === 'number' ? rec.output_tokens : (typeof rec.completion_tokens === 'number' ? rec.completion_tokens : 0));
+    const cachedReadTokens = typeof rec.cachedReadTokens === 'number'
+        ? rec.cachedReadTokens
+        : (typeof rec.cache_read_input_tokens === 'number' ? rec.cache_read_input_tokens : undefined);
+    const cachedWriteTokens = typeof rec.cachedWriteTokens === 'number'
+        ? rec.cachedWriteTokens
+        : (typeof rec.cache_creation_input_tokens === 'number' ? rec.cache_creation_input_tokens : undefined);
+    const thoughtTokens = typeof rec.thoughtTokens === 'number'
+        ? rec.thoughtTokens
+        : (typeof rec.reasoning_tokens === 'number' ? rec.reasoning_tokens : undefined);
+    if (inputTokens <= 0 && outputTokens <= 0 && !cachedReadTokens && !thoughtTokens)
+        return null;
+    return {
+        inputTokens: Math.max(0, Math.round(inputTokens)),
+        outputTokens: Math.max(0, Math.round(outputTokens)),
+        ...(cachedReadTokens !== undefined ? { cachedReadTokens: Math.max(0, Math.round(cachedReadTokens)) } : {}),
+        ...(cachedWriteTokens !== undefined ? { cachedWriteTokens: Math.max(0, Math.round(cachedWriteTokens)) } : {}),
+        ...(thoughtTokens !== undefined ? { thoughtTokens: Math.max(0, Math.round(thoughtTokens)) } : {})
+    };
+}
 function textFromPrompt(prompt) {
     const parts = [];
     let length = 0;
@@ -134,13 +197,24 @@ function toolTitle(name, args) {
 export class AcpServer {
     input;
     output;
+    transport;
+    transportUnsubs = [];
     loopFactory;
     agentName;
     agentVersion;
     permissionTimeoutMs;
+    allowMultiWorkspace;
+    allowedWorkspaces;
+    includePersistedSessions;
+    authMethods;
+    authVerifier;
+    authenticated = false;
+    clientCapabilities = null;
     sessions = new Map();
     assistantStreams = new WeakMap();
     reasoningStreams = new WeakMap();
+    turnUsages = new WeakMap();
+    toolCallPaths = new WeakMap();
     failedTurns = new WeakSet();
     pending = new Map();
     nextClientRequestId = 1;
@@ -156,16 +230,42 @@ export class AcpServer {
     constructor(options = {}) {
         this.input = options.input ?? null;
         this.output = options.output ?? null;
+        this.transport = options.transport ?? null;
         this.loopFactory = options.loopFactory ?? null;
         this.agentName = options.agentName ?? 'Causyne Agent';
         this.agentVersion = options.agentVersion ?? '0.0.0';
+        this.allowMultiWorkspace = options.allowMultiWorkspace === true;
+        this.allowedWorkspaces = Array.isArray(options.allowedWorkspaces)
+            ? options.allowedWorkspaces.map((dir) => this.canonicalizePath(dir))
+            : [];
+        this.includePersistedSessions = options.includePersistedSessions === true;
+        this.authMethods = options.authMethods;
+        this.authVerifier = options.authVerifier ?? null;
         const rawTimeout = options.permissionTimeoutMs;
         this.permissionTimeoutMs = typeof rawTimeout === 'number' && Number.isFinite(rawTimeout)
             ? Math.max(1_000, Math.min(3_600_000, Math.round(rawTimeout)))
             : 10 * 60 * 1000;
     }
+    getClientCapabilities() {
+        return this.clientCapabilities;
+    }
     start() {
-        if (this.closed || !this.input || this.dataListener)
+        if (this.closed)
+            return;
+        if (this.transport) {
+            if (this.transportUnsubs.length > 0)
+                return;
+            const unsubMsg = this.transport.onMessage((message) => {
+                void this.handleParsedMessage(message).catch(() => { });
+            });
+            const unsubClose = this.transport.onClose(() => {
+                void this.stop();
+            });
+            this.transportUnsubs.push(unsubMsg, unsubClose);
+            void this.transport.start?.();
+            return;
+        }
+        if (!this.input || this.dataListener)
             return;
         this.dataListener = (chunk) => {
             let text = typeof chunk === 'string' ? chunk : this.decoder.write(chunk);
@@ -198,6 +298,13 @@ export class AcpServer {
         if (this.closed)
             return;
         this.closed = true;
+        for (const unsub of this.transportUnsubs) {
+            try {
+                unsub();
+            }
+            catch { /* ignore */ }
+        }
+        this.transportUnsubs = [];
         if (this.input && this.dataListener)
             this.input.off('data', this.dataListener);
         if (this.input && this.endListener)
@@ -258,6 +365,11 @@ export class AcpServer {
             this.write({ jsonrpc: '2.0', id: null, error: { code: ACP_ERROR_CODES.PARSE_ERROR, message: 'Parse error' } });
             return;
         }
+        await this.handleParsedMessage(parsed);
+    }
+    async handleParsedMessage(parsed) {
+        if (this.closed)
+            return;
         if (isJsonRpcResponse(parsed)) {
             this.resolveClientRequest(parsed);
             return;
@@ -300,9 +412,17 @@ export class AcpServer {
             if (!this.isPlainParams(request.params)) {
                 throw this.paramsError('params must be a JSON object');
             }
+            if (this.authVerifier && !this.authenticated
+                && request.method !== ACP_METHODS.INITIALIZE && request.method !== ACP_METHODS.AUTHENTICATE) {
+                this.writeError(request.id, ACP_ERROR_CODES.AUTH_REQUIRED, 'Authentication required');
+                return;
+            }
             switch (request.method) {
                 case ACP_METHODS.INITIALIZE:
                     this.writeResult(request.id, this.initialize(request.params));
+                    return;
+                case ACP_METHODS.AUTHENTICATE:
+                    this.writeResult(request.id, await this.authenticate(request.params));
                     return;
                 case ACP_METHODS.NEW_SESSION:
                     this.writeResult(request.id, this.newSession(request.params));
@@ -325,11 +445,20 @@ export class AcpServer {
                 case ACP_METHODS.CLOSE:
                     this.writeResult(request.id, this.closeSession(request.params));
                     return;
+                case ACP_METHODS.DELETE:
+                    this.writeResult(request.id, this.deleteSession(request.params));
+                    return;
                 case ACP_METHODS.LOAD:
                     this.writeResult(request.id, this.loadSession(request.params));
                     return;
+                case ACP_METHODS.RESUME:
+                    this.writeResult(request.id, this.resumeSession(request.params));
+                    return;
                 case ACP_METHODS.FORK:
                     this.writeResult(request.id, this.forkSession(request.params));
+                    return;
+                case ACP_METHODS.STEERING:
+                    this.writeResult(request.id, this.steerSession(request.params));
                     return;
                 default:
                     this.writeError(request.id, ACP_ERROR_CODES.METHOD_NOT_FOUND, `Unknown method: ${request.method}`);
@@ -347,17 +476,37 @@ export class AcpServer {
             params.protocolVersion < 1) {
             throw this.paramsError('initialize requires a valid positive integer protocolVersion');
         }
+        this.clientCapabilities = params.clientCapabilities && typeof params.clientCapabilities === 'object'
+            ? params.clientCapabilities
+            : null;
         const capabilities = {
             loadSession: true,
             promptCapabilities: { image: false, audio: false, embeddedContext: false },
             mcpCapabilities: { http: false, sse: false },
-            sessionCapabilities: { list: {}, close: {}, fork: {} }
+            sessionCapabilities: { list: {}, close: {}, fork: {}, delete: {}, resume: {} }
         };
         return {
             protocolVersion: ACP_PROTOCOL_VERSION,
             agentCapabilities: capabilities,
-            agentInfo: { name: this.agentName, version: this.agentVersion }
+            agentInfo: { name: this.agentName, version: this.agentVersion },
+            ...(this.authMethods ? { authMethods: this.authMethods } : {})
         };
+    }
+    async authenticate(params) {
+        if (!params || typeof params.methodId !== 'string' || !params.methodId.trim()) {
+            throw this.paramsError('authenticate requires a non-empty methodId');
+        }
+        if (!this.authVerifier) {
+            return { authenticated: true, message: 'No additional authentication required' };
+        }
+        const ok = await this.authVerifier(params);
+        if (!ok) {
+            const err = new Error('Authentication rejected');
+            err.acpCode = ACP_ERROR_CODES.AUTH_REQUIRED;
+            throw err;
+        }
+        this.authenticated = true;
+        return { authenticated: true };
     }
     paramsError(message) {
         const error = new Error(message);
@@ -476,7 +625,29 @@ export class AcpServer {
         }
         return resolved;
     }
+    isWorkspaceAllowed(cwd) {
+        return this.allowedWorkspaces.length === 0 || this.allowedWorkspaces.some((root) => {
+            const rel = path.relative(root, cwd);
+            return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+        });
+    }
+    canAccessPersistedWorkspace(cwd) {
+        if (!this.isWorkspaceAllowed(cwd))
+            return false;
+        if (!this.allowMultiWorkspace && this.workspaceRoot !== null)
+            return cwd === this.workspaceRoot;
+        if (this.allowedWorkspaces.length > 0 || cwd === this.workspaceRoot)
+            return true;
+        return [...this.sessions.values()].some((session) => session.cwd === cwd);
+    }
     bindWorkspace(cwd) {
+        if (!this.isWorkspaceAllowed(cwd)) {
+            throw this.paramsError(`cwd is outside allowed workspaces: ${cwd}`);
+        }
+        if (this.allowMultiWorkspace) {
+            this.workspaceRoot ??= cwd;
+            return;
+        }
         if (this.workspaceRoot === null) {
             this.workspaceRoot = cwd;
             process.chdir(cwd);
@@ -502,6 +673,7 @@ export class AcpServer {
             queue: Promise.resolve(),
             generation: 0,
             pendingPrompts: 0,
+            steeringQueue: [],
             approvalScope: createApprovalScope()
         };
         this.sessions.set(id, session);
@@ -633,11 +805,12 @@ export class AcpServer {
         session.pendingPrompts++;
         this.pendingPrompts++;
         const generation = session.generation;
-        const execute = () => generation === session.generation ? this.runTurn(session, text) : Promise.resolve('cancelled');
+        const execute = () => generation === session.generation
+            ? this.runTurn(session, text)
+            : Promise.resolve({ stopReason: 'cancelled' });
         session.queue = session.queue.then(execute, execute);
         try {
-            const stopReason = await session.queue;
-            return { stopReason };
+            return await session.queue;
         }
         finally {
             session.pendingPrompts--;
@@ -646,13 +819,19 @@ export class AcpServer {
     }
     async runTurn(session, text) {
         if (this.closed || this.sessions.get(session.id) !== session) {
-            return 'cancelled';
+            return { stopReason: 'cancelled' };
         }
         session.updatedAt = Date.now();
         session.cancelled = false;
         this.assistantStreams.delete(session);
         this.reasoningStreams.delete(session);
+        this.turnUsages.delete(session);
+        this.toolCallPaths.set(session, new Map());
         this.failedTurns.delete(session);
+        const steeringPrefix = session.steeringQueue.length > 0
+            ? `[Steering Update]\n${session.steeringQueue.splice(0).join('\n')}\n\n`
+            : '';
+        const effectivePrompt = steeringPrefix ? `${steeringPrefix}${text}` : text;
         session.busy = true;
         const taskId = `acp-${crypto.randomUUID()}`;
         let acceptingEvents = true;
@@ -686,18 +865,18 @@ export class AcpServer {
                     sessionId: session.id,
                     memorySessionId: session.memorySessionId,
                     taskId,
-                    userPrompt: text,
+                    userPrompt: effectivePrompt,
                     cwd: session.cwd,
                     sink,
                     approvalScope: session.approvalScope
                 })
-                : new AgentLoop(sink, taskId, text, loopOptions);
+                : new AgentLoop(sink, taskId, effectivePrompt, loopOptions);
         }
         catch {
             acceptingEvents = false;
             session.busy = false;
             session.loop = null;
-            return 'refusal';
+            return { stopReason: 'refusal' };
         }
         const autonomy = MODE_TO_AUTONOMY[session.modeId];
         if (autonomy) {
@@ -711,10 +890,14 @@ export class AcpServer {
         loop.waitForDecision = async (request) => this.requestDecision(session, loop, request);
         session.loop = loop;
         let stopReason = 'end_turn';
+        let finalUsage;
         try {
             await loop.run();
             if (this.failedTurns.has(session))
                 stopReason = 'refusal';
+            finalUsage = this.turnUsages.get(session)
+                ?? parseUsageMetrics(loop.usage ?? loop.metrics)
+                ?? undefined;
         }
         catch {
             stopReason = 'refusal';
@@ -732,7 +915,17 @@ export class AcpServer {
             if (session.cancelled)
                 stopReason = 'cancelled';
         }
-        return stopReason;
+        return {
+            stopReason,
+            ...(finalUsage ? { usage: finalUsage } : {})
+        };
+    }
+    clientSupportsStructuredDecisions() {
+        const meta = this.clientCapabilities?._meta;
+        if (!meta || typeof meta !== 'object')
+            return false;
+        const causyne = meta.causyne;
+        return Boolean(causyne && typeof causyne === 'object' && causyne.decisions === true);
     }
     requestDecision(session, loop, request) {
         if (this.closed || session.cancelled || session.loop !== loop || this.sessions.get(session.id) !== session)
@@ -742,6 +935,7 @@ export class AcpServer {
         const record = request;
         const options = Array.isArray(record.options) ? record.options : [];
         const permissionOptions = [];
+        const structuredOptions = [];
         const labels = new Map();
         for (const option of options) {
             if (option === null || typeof option !== 'object' || Array.isArray(option))
@@ -749,18 +943,42 @@ export class AcpServer {
             const item = option;
             const id = typeof item.id === 'string' ? item.id : '';
             const label = typeof item.label === 'string' ? item.label : id;
+            const description = typeof item.description === 'string' && item.description.trim() ? item.description.trim() : undefined;
             if (!id)
                 continue;
             if (labels.has(id))
                 return Promise.resolve(null);
             labels.set(id, label);
             permissionOptions.push({ optionId: id, name: label, kind: 'allow_once' });
+            structuredOptions.push({ id, label, ...(description ? { description } : {}) });
         }
         if (permissionOptions.length === 0)
             return Promise.resolve(null);
+        const decisionId = typeof record.id === 'string' ? record.id : crypto.randomUUID();
+        const question = typeof record.question === 'string' ? record.question.slice(0, 600) : 'Decision required';
+        if (this.clientSupportsStructuredDecisions()) {
+            const contextText = typeof record.context === 'string' ? record.context.slice(0, 1200) : undefined;
+            return this.sendClientRequest(session, ACP_METHODS.REQUEST_DECISION, {
+                sessionId: session.id,
+                id: decisionId,
+                question,
+                ...(contextText ? { context: contextText } : {}),
+                options: structuredOptions,
+                allowFreeText: record.allowFreeText === true
+            }).then((response) => {
+                if (this.closed || session.cancelled || session.loop !== loop || this.sessions.get(session.id) !== session)
+                    return null;
+                if (!response || response.cancelled || typeof response.optionId !== 'string')
+                    return null;
+                const label = labels.get(response.optionId) ?? (record.allowFreeText === true && typeof response.label === 'string' ? response.label : undefined);
+                if (!label)
+                    return null;
+                return { optionId: response.optionId, label };
+            }).catch(() => null);
+        }
         const toolCall = {
-            toolCallId: typeof record.id === 'string' ? record.id : crypto.randomUUID(),
-            title: typeof record.question === 'string' ? record.question.slice(0, 300) : 'Decision required',
+            toolCallId: decisionId,
+            title: question.slice(0, 300),
             kind: 'other',
             status: 'pending'
         };
@@ -846,12 +1064,22 @@ export class AcpServer {
                     ? event.args
                     : {};
                 const toolCallId = typeof event.toolCallId === 'string' ? event.toolCallId : crypto.randomUUID();
+                const locations = extractLocations(args);
+                if (locations?.[0]?.path) {
+                    let map = this.toolCallPaths.get(session);
+                    if (!map) {
+                        map = new Map();
+                        this.toolCallPaths.set(session, map);
+                    }
+                    map.set(toolCallId, locations[0].path);
+                }
                 this.notify(session.id, {
                     sessionUpdate: 'tool_call',
                     toolCallId,
                     title: toolTitle(tool, args),
                     kind: toolKind(tool),
                     status: 'in_progress',
+                    ...(locations ? { locations } : {}),
                     rawInput: args
                 });
                 return;
@@ -862,12 +1090,42 @@ export class AcpServer {
                     return;
                 const result = event.result;
                 const status = result && result.success === false ? 'failed' : 'completed';
+                const fallbackPath = this.toolCallPaths.get(session)?.get(toolCallId);
+                this.toolCallPaths.get(session)?.delete(toolCallId);
+                const diffBlock = extractDiffContent(event.result, fallbackPath);
+                const content = [
+                    ...(diffBlock ? [diffBlock] : []),
+                    { type: 'content', content: { type: 'text', text: bounded(event.result) } }
+                ];
+                const locations = diffBlock && diffBlock.type === 'diff'
+                    ? [{ path: diffBlock.path }]
+                    : (fallbackPath ? [{ path: fallbackPath }] : undefined);
                 this.notify(session.id, {
                     sessionUpdate: 'tool_call_update',
                     toolCallId,
                     status,
-                    content: [{ type: 'content', content: { type: 'text', text: bounded(event.result) } }]
+                    ...(locations ? { locations } : {}),
+                    content
                 });
+                return;
+            }
+            case 'usage':
+            case 'usage_update':
+            case 'token_usage':
+            case 'metrics': {
+                const parsed = parseUsageMetrics(event.usage ?? event);
+                if (parsed) {
+                    const prev = this.turnUsages.get(session);
+                    this.turnUsages.set(session, prev
+                        ? {
+                            inputTokens: Math.max(prev.inputTokens, parsed.inputTokens),
+                            outputTokens: Math.max(prev.outputTokens, parsed.outputTokens),
+                            ...(parsed.cachedReadTokens !== undefined ? { cachedReadTokens: parsed.cachedReadTokens } : (prev.cachedReadTokens !== undefined ? { cachedReadTokens: prev.cachedReadTokens } : {})),
+                            ...(parsed.cachedWriteTokens !== undefined ? { cachedWriteTokens: parsed.cachedWriteTokens } : (prev.cachedWriteTokens !== undefined ? { cachedWriteTokens: prev.cachedWriteTokens } : {})),
+                            ...(parsed.thoughtTokens !== undefined ? { thoughtTokens: parsed.thoughtTokens } : (prev.thoughtTokens !== undefined ? { thoughtTokens: prev.thoughtTokens } : {}))
+                        }
+                        : parsed);
+                }
                 return;
             }
             case 'step_error': {
@@ -1033,19 +1291,51 @@ export class AcpServer {
     }
     listSessions(params) {
         const filter = params && typeof params.cwd === 'string' ? this.canonicalizePath(params.cwd) : null;
-        const sessions = [];
+        const byId = new Map();
         for (const session of this.sessions.values()) {
             if (filter && session.cwd !== filter)
                 continue;
-            sessions.push({
+            byId.set(session.id, {
                 sessionId: session.id,
                 cwd: session.cwd,
                 title: session.title,
                 updatedAt: new Date(session.updatedAt).toISOString()
             });
         }
-        sessions.sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));
-        return { sessions };
+        if (this.includePersistedSessions || params?.includePersisted === true) {
+            for (const row of listPersistedSessions()) {
+                if (byId.has(row.id))
+                    continue;
+                const rowCwd = row.workspace ? this.canonicalizePath(row.workspace) : '';
+                if (!rowCwd)
+                    continue;
+                if (filter && rowCwd !== filter)
+                    continue;
+                if (!this.canAccessPersistedWorkspace(rowCwd))
+                    continue;
+                byId.set(row.id, {
+                    sessionId: row.id,
+                    cwd: rowCwd,
+                    title: safeDisplay(row.title).replace(/\s+/g, ' ').trim() || 'Untitled',
+                    updatedAt: new Date(row.updatedAt).toISOString()
+                });
+            }
+        }
+        const all = [...byId.values()].sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));
+        let offset = 0;
+        if (params && typeof params.cursor === 'string' && params.cursor.trim()) {
+            const parsedOffset = Number.parseInt(params.cursor.trim(), 10);
+            if (!Number.isSafeInteger(parsedOffset) || parsedOffset < 0) {
+                throw this.paramsError('Invalid pagination cursor');
+            }
+            offset = parsedOffset;
+        }
+        const page = all.slice(offset, offset + LIST_PAGE_SIZE);
+        const nextOffset = offset + page.length;
+        return {
+            sessions: page,
+            ...(nextOffset < all.length ? { nextCursor: String(nextOffset) } : {})
+        };
     }
     closeSession(params) {
         const session = this.requireSession(params?.sessionId);
@@ -1061,6 +1351,105 @@ export class AcpServer {
         this.sessions.delete(session.id);
         void unregisterSessionMcpServers(session.id);
         return {};
+    }
+    deleteSession(params) {
+        if (!params || typeof params.sessionId !== 'string' || !params.sessionId.trim()) {
+            throw this.paramsError('session/delete requires sessionId');
+        }
+        const live = this.sessions.get(params.sessionId);
+        if (!live) {
+            const record = getSession(params.sessionId);
+            if (!record?.workspace || !this.canAccessPersistedWorkspace(this.canonicalizePath(record.workspace))) {
+                throw this.notFound('Session not found in an available workspace');
+            }
+        }
+        if (live) {
+            live.cancelled = true;
+            live.generation++;
+            this.rejectPendingForSession(live.id, 'session deleted');
+            try {
+                live.loop?.abort();
+            }
+            catch {
+                // Deletion never blocks on cancellation.
+            }
+            this.sessions.delete(live.id);
+            void unregisterSessionMcpServers(live.id);
+        }
+        const deletedPersisted = deletePersistedSession(params.sessionId);
+        if (!live && !deletedPersisted) {
+            throw this.notFound(`Unknown session: ${params.sessionId}`);
+        }
+        return { deleted: true };
+    }
+    steerSession(params) {
+        if (!params || typeof params.sessionId !== 'string' || !params.sessionId.trim()) {
+            throw this.paramsError('_session/steering requires sessionId');
+        }
+        if (typeof params.text !== 'string' || !params.text.trim()) {
+            throw this.paramsError('_session/steering requires non-empty text');
+        }
+        const session = this.requireSession(params.sessionId);
+        const text = params.text.trim().slice(0, MAX_PROMPT_CHARS);
+        const activeLoop = session.loop;
+        if (session.busy && activeLoop && typeof activeLoop.injectSteering === 'function') {
+            activeLoop.injectSteering(text);
+            session.updatedAt = Date.now();
+            return { accepted: true, queued: false };
+        }
+        if (session.steeringQueue.length >= 16) {
+            session.steeringQueue.shift();
+        }
+        session.steeringQueue.push(text);
+        session.updatedAt = Date.now();
+        return { accepted: true, queued: true };
+    }
+    /** Attach to an existing or persisted conversation without replaying its full transcript. */
+    resumeSession(params) {
+        if (!params || typeof params.sessionId !== 'string' || !params.sessionId) {
+            throw this.paramsError('session/resume requires sessionId');
+        }
+        const live = this.sessions.get(params.sessionId);
+        if (live) {
+            if (params.cwd !== undefined && this.resolveWorkspace(params.cwd) !== live.cwd) {
+                throw this.paramsError('session workspace does not match cwd');
+            }
+            const mcpServers = this.parseSessionMcpServers(params.mcpServers, live.cwd);
+            this.bindWorkspace(live.cwd);
+            if (mcpServers.length > 0) {
+                live.mcpServers = mcpServers;
+                registerSessionMcpServers(live.id, mcpServers);
+            }
+            const catalog = this.buildSessionCatalog(live);
+            return {
+                modes: this.modesFor(live),
+                ...(catalog.models ? { models: catalog.models } : {}),
+                ...(catalog.configOptions ? { configOptions: catalog.configOptions } : {}),
+                resumed: true
+            };
+        }
+        const record = getSession(params.sessionId);
+        if (!record)
+            throw this.notFound(`Unknown session: ${params.sessionId}`);
+        const requested = params.cwd ?? record.workspace;
+        const cwd = this.resolveWorkspace(requested);
+        if (record.workspace && this.canonicalizePath(record.workspace) !== cwd) {
+            throw this.paramsError('session workspace does not match cwd');
+        }
+        const mcpServers = this.parseSessionMcpServers(params.mcpServers, cwd);
+        this.bindWorkspace(cwd);
+        const session = this.addSession(record.id, cwd, record.title, MODES.currentModeId);
+        if (mcpServers.length > 0) {
+            session.mcpServers = mcpServers;
+            registerSessionMcpServers(session.id, mcpServers);
+        }
+        const catalog = this.buildSessionCatalog(session);
+        return {
+            modes: this.modesFor(session),
+            ...(catalog.models ? { models: catalog.models } : {}),
+            ...(catalog.configOptions ? { configOptions: catalog.configOptions } : {}),
+            resumed: true
+        };
     }
     /** Resume a persisted conversation, replaying its transcript to the client. */
     loadSession(params) {
@@ -1082,7 +1471,12 @@ export class AcpServer {
                 registerSessionMcpServers(live.id, mcpServers);
             }
             this.replayTranscript(live, getSession(live.memorySessionId)?.messages ?? []);
-            return { modes: this.modesFor(live) };
+            const catalog = this.buildSessionCatalog(live);
+            return {
+                modes: this.modesFor(live),
+                ...(catalog.models ? { models: catalog.models } : {}),
+                ...(catalog.configOptions ? { configOptions: catalog.configOptions } : {})
+            };
         }
         const record = getSession(params.sessionId);
         if (!record)
@@ -1100,7 +1494,12 @@ export class AcpServer {
             registerSessionMcpServers(session.id, mcpServers);
         }
         this.replayTranscript(session, record.messages);
-        return { modes: this.modesFor(session) };
+        const catalog = this.buildSessionCatalog(session);
+        return {
+            modes: this.modesFor(session),
+            ...(catalog.models ? { models: catalog.models } : {}),
+            ...(catalog.configOptions ? { configOptions: catalog.configOptions } : {})
+        };
     }
     /**
      * Copy the conversation into a new session and deliberately start with a
@@ -1139,13 +1538,65 @@ export class AcpServer {
         for (const message of messages) {
             const role = typeof message.role === 'string' ? message.role : '';
             const text = textFromContent(message.content);
-            if (!text)
-                continue;
             if (role === 'user') {
-                this.notify(session.id, { sessionUpdate: 'user_message_chunk', content: { type: 'text', text } });
+                if (text)
+                    this.notify(session.id, { sessionUpdate: 'user_message_chunk', content: { type: 'text', text } });
+                continue;
             }
-            else if (role === 'assistant') {
-                this.notify(session.id, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
+            if (role === 'assistant') {
+                const thought = typeof message.reasoning === 'string'
+                    ? message.reasoning
+                    : (typeof message.reasoning_content === 'string' ? message.reasoning_content : '');
+                if (thought.trim()) {
+                    this.notify(session.id, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: thought } });
+                }
+                if (text) {
+                    this.notify(session.id, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
+                }
+                const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
+                for (const rawTc of toolCalls) {
+                    if (!rawTc || typeof rawTc !== 'object')
+                        continue;
+                    const tc = rawTc;
+                    const fn = tc.function && typeof tc.function === 'object' ? tc.function : null;
+                    const toolName = typeof fn?.name === 'string' ? fn.name : (typeof tc.name === 'string' ? tc.name : 'tool');
+                    const toolCallId = typeof tc.id === 'string' && tc.id ? tc.id : crypto.randomUUID();
+                    let argsObj = {};
+                    if (typeof fn?.arguments === 'string') {
+                        try {
+                            const parsedArgs = JSON.parse(fn.arguments);
+                            if (parsedArgs && typeof parsedArgs === 'object' && !Array.isArray(parsedArgs)) {
+                                argsObj = parsedArgs;
+                            }
+                        }
+                        catch { /* keep empty args */ }
+                    }
+                    else if (fn?.arguments && typeof fn.arguments === 'object' && !Array.isArray(fn.arguments)) {
+                        argsObj = fn.arguments;
+                    }
+                    const locations = extractLocations(argsObj);
+                    this.notify(session.id, {
+                        sessionUpdate: 'tool_call',
+                        toolCallId,
+                        title: toolTitle(toolName, argsObj),
+                        kind: toolKind(toolName),
+                        status: 'in_progress',
+                        ...(locations ? { locations } : {}),
+                        rawInput: argsObj
+                    });
+                }
+                continue;
+            }
+            if (role === 'tool') {
+                const toolCallId = typeof message.tool_call_id === 'string' && message.tool_call_id ? message.tool_call_id : '';
+                if (toolCallId) {
+                    this.notify(session.id, {
+                        sessionUpdate: 'tool_call_update',
+                        toolCallId,
+                        status: 'completed',
+                        content: [{ type: 'content', content: { type: 'text', text: bounded(text) } }]
+                    });
+                }
             }
         }
     }
@@ -1203,7 +1654,18 @@ export class AcpServer {
         this.write({ jsonrpc: '2.0', id, error });
     }
     write(message) {
-        if (!this.output || this.closed)
+        if (this.closed)
+            return;
+        if (this.transport) {
+            try {
+                this.transport.send(message);
+            }
+            catch {
+                // A closed transport must not crash the agent process.
+            }
+            return;
+        }
+        if (!this.output)
             return;
         try {
             this.output.write(`${JSON.stringify(message)}\n`);
