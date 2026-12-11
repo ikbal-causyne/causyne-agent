@@ -411,7 +411,7 @@ describe('Causyne Studio Right Panel: Multi-Tab Dock, Workspace Files, Preview &
     assert.equal(html.includes('127.0.0.1'), false);
     assert.equal(html.includes('javascript:alert'), false);
     const hrefs = Array.from(html.matchAll(/\bhref="([^"]+)"/g), ([, href]) => href);
-    assert.ok(hrefs.includes('https://example.org/seafood'));
+    assert.ok(hrefs.some((href) => href === 'https://example.org/seafood'));
     assert.equal(html.includes('—'), false);
   });
 
