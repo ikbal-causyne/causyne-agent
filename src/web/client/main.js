@@ -16,6 +16,7 @@ import { bindSettingsModalEvents, configureSettingsModalCallbacks, loadDoctorRep
 import { appendUserTurn, configureTurnViewCallbacks, createAssistantTurn } from './turnView.js';
 import { addInlineCommentRef, attachWorkspaceFile, bindComposerEvents, configureComposerCallbacks } from './composer.js';
 import { bindInlineCommentEvents, configureInlineCommentCallbacks, hideInlineCommentPopover, isInlineCommentPopoverOpen } from './inlineComments.js';
+import { closeAllCustomSelects, enhanceAllCustomSelects, isInsideCustomSelectMenu } from './customSelect.js';
 import { getCurrentDocumentPath } from './documentPreview.js';
 import { configureSessionsCallbacks, forkConversation, loadSessions, loadSessionTranscript, previewRewindConversation, renderSessionList, rewindConversation, saveCurrentSessionWorkspace, startFreshChat, submitMessageFeedback } from './sessions.js';
 import { attachToActiveSessionStream, stopActiveRun, submitPrompt } from './chatStream.js';
@@ -207,7 +208,8 @@ function bindShellAndNavigationEvents() {
             && !dom.permPopover.contains(target) && !dom.permTriggerBtn.contains(target)
             && !dom.browserMorePopover.contains(target) && !dom.browserMoreBtn.contains(target)
             && !dom.mentionPopover.contains(target)
-            && !(dom.studioContextMenu && dom.studioContextMenu.contains(target))) {
+            && !(dom.studioContextMenu && dom.studioContextMenu.contains(target))
+            && !isInsideCustomSelectMenu(target)) {
             closeAllPopovers();
         }
         if (dom.filesSearchSettingsPop && !dom.filesSearchSettingsPop.hidden
@@ -293,11 +295,14 @@ function bindShellAndNavigationEvents() {
                 endStudioResize(true);
                 return;
             }
+            if (closeAllCustomSelects(true))
+                return;
             if (dom.permConfirmModal.classList.contains('open')) {
                 closePermissionConfirmModal();
                 return;
             }
             if (dom.settingsModal.classList.contains('open')) {
+                closeAllCustomSelects(false);
                 dom.settingsModal.classList.remove('open');
                 return;
             }
@@ -437,6 +442,7 @@ function startGuiWindowPresence() {
 function bootstrap() {
     restorePersistedPreferences();
     restoreStudioLayoutPreference();
+    enhanceAllCustomSelects();
     wireModuleCallbacks();
     bindStudioResizer();
     bindStudioSplitDivider();

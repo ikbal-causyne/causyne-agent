@@ -118,6 +118,11 @@ import {
   hideInlineCommentPopover,
   isInlineCommentPopoverOpen
 } from './inlineComments.js';
+import {
+  closeAllCustomSelects,
+  enhanceAllCustomSelects,
+  isInsideCustomSelectMenu
+} from './customSelect.js';
 import { getCurrentDocumentPath } from './documentPreview.js';
 import {
   configureSessionsCallbacks,
@@ -319,6 +324,7 @@ function bindShellAndNavigationEvents(): void {
       && !dom.browserMorePopover.contains(target) && !dom.browserMoreBtn.contains(target)
       && !dom.mentionPopover.contains(target)
       && !(dom.studioContextMenu && dom.studioContextMenu.contains(target))
+      && !isInsideCustomSelectMenu(target)
     ) {
       closeAllPopovers();
     }
@@ -394,8 +400,13 @@ function bindShellAndNavigationEvents(): void {
       void saveFile();
     } else if (e.key === 'Escape') {
       if (isStudioResizing()) { endStudioResize(true); return; }
+      if (closeAllCustomSelects(true)) return;
       if (dom.permConfirmModal.classList.contains('open')) { closePermissionConfirmModal(); return; }
-      if (dom.settingsModal.classList.contains('open')) { dom.settingsModal.classList.remove('open'); return; }
+      if (dom.settingsModal.classList.contains('open')) {
+        closeAllCustomSelects(false);
+        dom.settingsModal.classList.remove('open');
+        return;
+      }
       if (dom.filesSearchSettingsPop && !dom.filesSearchSettingsPop.hidden) {
         dom.filesSearchSettingsPop.hidden = true;
         dom.filesSearchSettingsBtn?.setAttribute('aria-expanded', 'false');
@@ -523,6 +534,7 @@ function startGuiWindowPresence(): void {
 function bootstrap(): void {
   restorePersistedPreferences();
   restoreStudioLayoutPreference();
+  enhanceAllCustomSelects();
   wireModuleCallbacks();
   bindStudioResizer();
   bindStudioSplitDivider();
