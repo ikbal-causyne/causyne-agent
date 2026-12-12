@@ -25,6 +25,10 @@ are licensed under Apache-2.0, and `@xterm/xterm` (6.0.0) and `@xterm/addon-fit`
 install scripts. Exact versions, transitive dependencies, license
 identifiers, and integrity hashes are recorded in `package-lock.json`.
 
+The Android companion preview uses the MIT-licensed `uqr` (0.1.3) dependency
+to render pairing codes in the CLI. The dependency ships with its original
+license and has no runtime dependencies or install scripts.
+
 No dependency in the reviewed main lockfile was marked with an install script.
 Optional capability dependencies are installed only after approval into a
 separate local environment and are not covered by the main lockfile review.
