@@ -1,0 +1,120 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Skybridge Event",
+  "oneOf": [
+    {
+      "type": "object",
+      "required": [
+        "seq",
+        "ts",
+        "scope",
+        "id",
+        "event"
+      ],
+      "properties": {
+        "seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "ts": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "scope": {
+          "enum": [
+            "session",
+            "approval",
+            "workspace",
+            "terminal",
+            "browser",
+            "system"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "event": {
+          "type": "object"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "connected"
+        },
+        "ts": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "latestSeq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "oldestAvailableSeq": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "type",
+        "ts",
+        "latestSeq",
+        "oldestAvailableSeq"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "stream_gap"
+        },
+        "ts": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "requestedAfterSeq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "oldestAvailableSeq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "latestSeq": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "type",
+        "ts",
+        "requestedAfterSeq",
+        "oldestAvailableSeq",
+        "latestSeq"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "heartbeat"
+        },
+        "ts": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "latestSeq": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "type",
+        "ts",
+        "latestSeq"
+      ]
+    }
+  ]
+}

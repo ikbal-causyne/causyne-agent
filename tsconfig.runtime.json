@@ -396,6 +396,7 @@
     "src/web/server/security.ts",
     "src/web/server/streamBackpressure.ts",
     "src/web/server/eventBus.ts",
+    "src/web/contract/skybridgeContract.ts",
     "src/web/server/idempotencyLedger.ts",
     "src/web/server/workspaceRegistry.ts",
     "src/web/server/staticAssets.ts",
