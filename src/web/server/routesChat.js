@@ -235,8 +235,8 @@ export async function handleChatRoutes(req, res, parsedUrl, ctx) {
         const requestedSessionId = typeof body.sessionId === 'string' && SAFE_SESSION_ID_RE.test(body.sessionId.trim())
             ? body.sessionId.trim()
             : '';
-        const explicitPreset = normalizePermissionPreset(body.permissionPreset)
-            ?? normalizePermissionPreset(body.mode);
+        const explicitPreset = remoteDeviceId ? null
+            : normalizePermissionPreset(body.permissionPreset) ?? normalizePermissionPreset(body.mode);
         const resolvedPreset = explicitPreset ?? getSessionPermissionPreset(requestedSessionId || null);
         const mode = presetToAutonomyMode(resolvedPreset);
         const providerOverride = typeof body.provider === 'string' && SAFE_PROVIDER_RE.test(body.provider.trim())
