@@ -829,6 +829,38 @@ program
   });
 
 program
+  .command('remote [action] [arg]')
+  .description('Zero-knowledge remote access for paired Causyne mobile clients: start, pair, devices, revoke, status')
+  .option('-d, --workspace <dir>', 'Workspace root directory', process.cwd())
+  .option('--relay-url <url>', 'Blind relay WebSocket URL (default: wss://relay.causyne.com)')
+  .option('--no-relay', 'Disable blind relay and listen on local LAN/Tailscale only')
+  .option('--lan-host <host>', 'LAN/Tailscale bind address (default: 0.0.0.0)')
+  .option('--lan-port <port>', 'LAN WebSocket port (default: ephemeral)')
+  .option('--role <role>', 'Paired device role (default: operator): owner, operator, or viewer')
+  .option('--ttl <seconds>', 'Pairing QR token lifetime in seconds (default: 300)')
+  .option('--all', 'Revoke all paired devices (used with revoke)')
+  .option('--json', 'Emit JSON output for status and devices')
+  .action(async (action: string | undefined, arg: string | undefined, options: Record<string, any>) => {
+    const { runRemoteCliCommand } = await import('./remote/remoteCli.js');
+    const parsedPort = options.lanPort !== undefined ? Number(options.lanPort) : undefined;
+    const parsedTtl = options.ttl !== undefined ? Number(options.ttl) : undefined;
+    const result = await runRemoteCliCommand(action, arg, {
+      workspace: options.workspace ? resolveUserPath(String(options.workspace)) : undefined,
+      relayUrl: typeof options.relayUrl === 'string' ? options.relayUrl : undefined,
+      noRelay: options.relay === false,
+      lanHost: typeof options.lanHost === 'string' ? options.lanHost : undefined,
+      lanPort: Number.isInteger(parsedPort) ? parsedPort : undefined,
+      role: typeof options.role === 'string' ? options.role : undefined,
+      ttlSeconds: Number.isFinite(parsedTtl) ? parsedTtl : undefined,
+      all: Boolean(options.all),
+      json: Boolean(options.json),
+      version: getPackageVersion()
+    });
+    console.log(result.output);
+    process.exit(result.ok ? 0 : 1);
+  });
+
+program
   .command('browser-mcp')
   .description('Start Causyne Shared Browser MCP server over stdio for ACP peers')
   .option('-d, --workspace <dir>', 'Workspace root directory', process.cwd())
