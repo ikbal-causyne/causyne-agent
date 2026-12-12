@@ -243,6 +243,7 @@
     "src/acp/peerProfiles.ts",
     "src/acp/server.ts",
     "src/acp/client.ts",
+    "src/remote/remoteHttp.ts",
     "src/tools/peerAgent.ts",
     "src/tools/openSourceToolProvisioner.ts",
     "src/tools/reverseEngineering.ts",
