@@ -46,8 +46,11 @@ and concealment concerns even where the intended use was consensual.
 
 The active source takes a different architecture and distribution path:
 
-- It is a foreground local CLI. Pairing, phone control, relays, WebRTC/P2P,
-  background daemon lifecycle, and remote headless command intake are absent.
+- The CLI runs locally by default. The Android companion preview requires an
+  explicit foreground command and authenticated pairing. It limits requests to
+  the paired workspace and role, checks revocation, and blocks the raw
+  terminal and credential routes. WebRTC/P2P and background daemon startup
+  remain retired. See [the companion architecture](ARCHITECTURE.md#android-companion-preview).
 - `bytenode`, `werift`, and `ws` are not production dependencies. The package
   ships readable source compiled from strict TypeScript and has no npm
   `install`, `postinstall`, or `prepare` lifecycle scripts. For managed global
@@ -100,8 +103,7 @@ The active source takes a different architecture and distribution path:
   protected from output path traversal, and are not automatically extracted.
 - Web search uses bounded HTTP providers without requiring a browser binary.
   Interactive rendered browsing uses an outbound, in-process Causyne Browser adapter.
-  Causyne does not run an inbound browser-control server, inbound port, remote control,
-  VNC, telemetry, cloud deployment, or OpenClaw integration. Optional launcher
+  Browser debugging and control routes are local. Optional launcher
   packages require an explicit capability grant. Causyne never downloads the
   browser runtime; an existing external installation must be selected
   through `CAUSYNE_BROWSER_EXECUTABLE` or a standard system location.

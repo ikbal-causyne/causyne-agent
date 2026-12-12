@@ -269,15 +269,25 @@ footage import, typography to AEP). It validates workspace paths, refuses overwr
 and applies timeout, output, and cancellation limits. No inbound control service or expensive
 remote protocols are opened.
 
-## Removed boundaries
+## Android companion preview
 
-No active pairing, relay, WebRTC/P2P, mobile command surface, background daemon
-lifecycle, V8 bytecode loader or Android import. Socket editor clients have no
-active network implementation; their methods report held status or use CLI
-fallbacks. Local process automation without an inbound command server remains.
+Local Skybridge and local ACP use their desktop transports. The companion
+gateway starts only with an explicit `causyne remote start` and runs in the
+foreground for a selected workspace. The host issues an expiring, single-use
+pairing code. The paired device authenticates to the host over an encrypted
+transport. Use `--no-relay` for a direct LAN connection and
+`causyne remote revoke` to end a device's access.
 
-Remote capability is on hold. Its old architecture is retired permanently.
-Future GUI and remote work need distinct decisions and threat models.
+The gateway checks the device role and workspace before forwarding HTTP or
+ACP traffic. Pairing defaults to operator access, and viewers can follow
+sessions read-only. The gateway blocks access to credential routes, browser
+debugging, the raw terminal, and process shutdown. Optional push uses a
+separate notification service and encrypted payloads.
+
+The retired WebRTC/P2P and background daemon designs remain retired. Socket
+editor clients report held status or use CLI fallbacks. The preview requires
+a compatible Android companion. Relay availability depends on the configured
+service.
 
 ## Distribution
 
