@@ -92,6 +92,9 @@ jobs:
       - name: Run strict type checks
         run: npm run typecheck:strict
 
+      - name: Verify the Skybridge protocol contract
+        run: npm run contract:check
+
       - name: Verify bounded properties and counterexample detection
         if: runner.os == 'Linux'
         run: npm run verify:properties
