@@ -247,6 +247,7 @@
     "src/remote/crypto.ts",
     "src/remote/remotePolicy.ts",
     "src/remote/deviceStore.ts",
+    "src/remote/pairing.ts",
     "src/tools/peerAgent.ts",
     "src/tools/openSourceToolProvisioner.ts",
     "src/tools/reverseEngineering.ts",
