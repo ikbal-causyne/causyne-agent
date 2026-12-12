@@ -245,6 +245,7 @@
     "src/acp/client.ts",
     "src/remote/remoteHttp.ts",
     "src/remote/crypto.ts",
+    "src/remote/remotePolicy.ts",
     "src/tools/peerAgent.ts",
     "src/tools/openSourceToolProvisioner.ts",
     "src/tools/reverseEngineering.ts",
