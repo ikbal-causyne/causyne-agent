@@ -250,6 +250,7 @@
     "src/remote/pairing.ts",
     "src/remote/lanWsServer.ts",
     "src/remote/relayClient.ts",
+    "src/remote/pushNotifier.ts",
     "src/tools/peerAgent.ts",
     "src/tools/openSourceToolProvisioner.ts",
     "src/tools/reverseEngineering.ts",
