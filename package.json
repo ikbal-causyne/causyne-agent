@@ -28,6 +28,8 @@
     "benchmark:plan-cache": "node src/benchmarks/planCache.js",
     "check:release": "node scripts/check_release.js",
     "check:public": "npm run check:release && node scripts/check_public_release.js",
+    "contract:generate": "node src/web/contract/skybridgeContract.ts --write",
+    "contract:check": "node src/web/contract/skybridgeContract.ts",
     "prepublishOnly": "npm run check:public && npm test && npm run typecheck:strict",
     "typecheck": "tsc -p tsconfig.strict.json && tsc -p tsconfig.web.json --noEmit",
     "typecheck:ts": "tsc -p tsconfig.strict.json && tsc -p tsconfig.web.json --noEmit",
