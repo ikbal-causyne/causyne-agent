@@ -239,6 +239,10 @@ export async function handleChatRoutes(
     } catch {
       // Empty body is valid for /api/stop.
     }
+    if (remoteDeviceId && !stopSessionId) {
+      sendJson(res, 400, { error: 'Remote stop requires a session ID.' });
+      return true;
+    }
     if (stopSessionId) {
       const run = ctx.activeRuns.get(stopSessionId);
       if (run) {
