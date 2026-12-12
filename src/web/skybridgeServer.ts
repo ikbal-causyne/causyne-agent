@@ -123,7 +123,7 @@ export async function startSkybridgeServer(options: StartSkybridgeOptions = {}):
     return count;
   };
 
-  const eventBus = new SkybridgeEventBus();
+  const eventBus = new SkybridgeEventBus(options.onEvent);
   const idempotencyLedger = new IdempotencyLedger({
     persistPath: options.idempotencyLedgerPath ?? null
   });

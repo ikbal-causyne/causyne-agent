@@ -52,6 +52,7 @@ export interface SkybridgeEntitlementClientLike {
 }
 
 export interface StartSkybridgeOptions {
+  onEvent?: ((event: import('./eventBus.js').SkybridgeEventEnvelope) => void) | undefined;
   workspaceRoot?: string | undefined;
   allowedWorkspaces?: readonly string[] | undefined;
   idempotencyLedgerPath?: string | null | undefined;

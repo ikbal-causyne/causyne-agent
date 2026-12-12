@@ -1,15 +1,9 @@
 import { createBoundedStreamWriter } from './streamBackpressure.js';
+export const SKYBRIDGE_EVENT_SCOPES = ['session', 'approval', 'workspace', 'terminal', 'browser', 'system'];
 const MAX_BUS_BUFFERED_EVENTS = 2000;
 const MAX_BUS_BUFFERED_BYTES = 2 * 1024 * 1024;
 const BUS_HEARTBEAT_MS = 15_000;
-const VALID_SCOPES = new Set([
-    'session',
-    'approval',
-    'workspace',
-    'terminal',
-    'browser',
-    'system'
-]);
+const VALID_SCOPES = new Set(SKYBRIDGE_EVENT_SCOPES);
 export function parseEventScopes(raw) {
     if (!raw || !raw.trim())
         return undefined;
@@ -42,6 +36,10 @@ export class SkybridgeEventBus {
     bufferedBytes = 0;
     buffer = [];
     subscribers = new Set();
+    onPublish;
+    constructor(onPublish) {
+        this.onPublish = onPublish;
+    }
     get latestSeq() {
         return this.nextSeq - 1;
     }
@@ -85,6 +83,12 @@ export class SkybridgeEventBus {
             catch {
                 // Isolate subscriber write failures.
             }
+        }
+        try {
+            this.onPublish?.(envelope);
+        }
+        catch {
+            // Keep event delivery independent of observers.
         }
         return envelope;
     }

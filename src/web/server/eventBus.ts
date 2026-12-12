@@ -1,13 +1,8 @@
 import type http from 'node:http';
 import { createBoundedStreamWriter } from './streamBackpressure.js';
 
-export type SkybridgeEventScope =
-  | 'session'
-  | 'approval'
-  | 'workspace'
-  | 'terminal'
-  | 'browser'
-  | 'system';
+export const SKYBRIDGE_EVENT_SCOPES = ['session', 'approval', 'workspace', 'terminal', 'browser', 'system'] as const;
+export type SkybridgeEventScope = typeof SKYBRIDGE_EVENT_SCOPES[number];
 
 export interface SkybridgeEventEnvelope {
   readonly seq: number;
@@ -32,14 +27,7 @@ export interface AttachEventBusOptions {
 const MAX_BUS_BUFFERED_EVENTS = 2000;
 const MAX_BUS_BUFFERED_BYTES = 2 * 1024 * 1024;
 const BUS_HEARTBEAT_MS = 15_000;
-const VALID_SCOPES = new Set<SkybridgeEventScope>([
-  'session',
-  'approval',
-  'workspace',
-  'terminal',
-  'browser',
-  'system'
-]);
+const VALID_SCOPES = new Set<SkybridgeEventScope>(SKYBRIDGE_EVENT_SCOPES);
 
 export function parseEventScopes(raw: string | null): ReadonlySet<SkybridgeEventScope> | undefined {
   if (!raw || !raw.trim()) return undefined;
@@ -74,6 +62,11 @@ export class SkybridgeEventBus {
   private bufferedBytes = 0;
   private readonly buffer: BufferedBusEvent[] = [];
   private readonly subscribers = new Set<(item: BufferedBusEvent) => void>();
+  private readonly onPublish: ((envelope: SkybridgeEventEnvelope) => void) | undefined;
+
+  constructor(onPublish?: (envelope: SkybridgeEventEnvelope) => void) {
+    this.onPublish = onPublish;
+  }
 
   public get latestSeq(): number {
     return this.nextSeq - 1;
@@ -126,6 +119,11 @@ export class SkybridgeEventBus {
       } catch {
         // Isolate subscriber write failures.
       }
+    }
+    try {
+      this.onPublish?.(envelope);
+    } catch {
+      // Keep event delivery independent of observers.
     }
     return envelope;
   }
