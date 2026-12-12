@@ -10,6 +10,8 @@ import { extractSessionDisplayMessages, MUTATING_FILE_TOOLS, normalizeWorkspaceR
 export async function handleChatRoutes(req, res, parsedUrl, ctx) {
     const pathname = parsedUrl.pathname;
     const { workspaceRoot } = ctx;
+    const remoteActor = req.headers['x-causyne-device-id'];
+    const remoteDeviceId = typeof remoteActor === 'string' && /^dev_[a-f0-9]{16}$/.test(remoteActor) ? remoteActor : null;
     if (req.method === 'POST' && pathname === '/api/approve') {
         const body = await readJsonBody(req);
         const toolCallId = typeof body.toolCallId === 'string' ? body.toolCallId.trim() : '';
@@ -17,11 +19,14 @@ export async function handleChatRoutes(req, res, parsedUrl, ctx) {
             ? body.sessionId.trim()
             : '';
         const approved = body.approved === true;
-        const remember = body.remember === true;
-        const toolName = typeof body.tool === 'string' ? body.tool.trim().slice(0, 80) : '';
-        const actorDeviceId = typeof body.actorDeviceId === 'string' && body.actorDeviceId.trim()
+        const remember = !remoteDeviceId && body.remember === true;
+        const actorDeviceId = remoteDeviceId ?? (typeof body.actorDeviceId === 'string' && body.actorDeviceId.trim()
             ? body.actorDeviceId.trim().slice(0, 64)
-            : 'local-web';
+            : 'local-web');
+        if (remoteDeviceId && !sessionId) {
+            sendJson(res, 400, { error: 'Remote approval requires a session ID.' });
+            return true;
+        }
         const targetRun = ctx.findActiveRun(sessionId || null);
         const alreadySettled = targetRun?.settledApprovals.get(toolCallId)
             ?? ctx.recentSettledApprovals.get(toolCallId);
@@ -34,13 +39,13 @@ export async function handleChatRoutes(req, res, parsedUrl, ctx) {
             });
             return true;
         }
-        if (!toolCallId || !targetRun?.loop.resolveApproval) {
+        const pendingSnapshot = targetRun?.pendingApprovals.get(toolCallId);
+        if (!pendingSnapshot || !targetRun?.loop.resolveApproval) {
             sendJson(res, 400, { error: 'No active pending approval matches that toolCallId.' });
             return true;
         }
-        const pendingSnapshot = targetRun.pendingApprovals.get(toolCallId);
         targetRun.pendingApprovals.delete(toolCallId);
-        const effectiveTool = toolName || pendingSnapshot?.tool || '';
+        const effectiveTool = pendingSnapshot.tool;
         const remembered = Boolean(approved && remember && effectiveTool);
         if (remembered) {
             if (targetRun.loop.grantAlways) {
@@ -99,9 +104,13 @@ export async function handleChatRoutes(req, res, parsedUrl, ctx) {
         const sessionId = typeof body.sessionId === 'string' && SAFE_SESSION_ID_RE.test(body.sessionId.trim())
             ? body.sessionId.trim()
             : '';
-        const actorDeviceId = typeof body.actorDeviceId === 'string' && body.actorDeviceId.trim()
+        const actorDeviceId = remoteDeviceId ?? (typeof body.actorDeviceId === 'string' && body.actorDeviceId.trim()
             ? body.actorDeviceId.trim().slice(0, 64)
-            : 'local-web';
+            : 'local-web');
+        if (remoteDeviceId && !sessionId) {
+            sendJson(res, 400, { error: 'Remote decision requires a session ID.' });
+            return true;
+        }
         const label = typeof body.label === 'string' ? body.label.trim().slice(0, 600) : '';
         const optionId = typeof body.optionId === 'string' ? body.optionId.trim().slice(0, 120) : null;
         const selectedOptionIds = Array.isArray(body.selectedOptionIds)
@@ -140,7 +149,7 @@ export async function handleChatRoutes(req, res, parsedUrl, ctx) {
             });
             return true;
         }
-        if (!requestId || !targetRun?.loop.resolveDecision) {
+        if (!targetRun?.loop.resolveDecision || !targetRun.pendingDecisions.has(requestId)) {
             sendJson(res, 400, { error: 'No active pending decision matches that requestId.' });
             return true;
         }
