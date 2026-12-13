@@ -18,6 +18,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { realpathNative } from '../agent/workspaceBoundary.js';
 import { causyneHome } from '../utils/paths.js';
 import { assessRoute } from './strategy.js';
 import {
@@ -60,7 +61,7 @@ function resolveWithExistingAncestors(target: string): string {
     missing.unshift(path.basename(current));
     current = parent;
   }
-  return path.join(fs.realpathSync(current), ...missing);
+  return path.join(realpathNative(current), ...missing);
 }
 
 /**

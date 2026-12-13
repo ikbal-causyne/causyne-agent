@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { causyneHome } from '../utils/paths.js';
 import { parsePluginSkills, type PluginSkill } from './pluginSkills.js';
-import { isWithinPhysicalPath, physicalPath } from '../agent/workspaceBoundary.js';
+import { isSamePhysicalPath, isWithinPhysicalPath, physicalPath, realpathNative } from '../agent/workspaceBoundary.js';
 import { isBlockedWorkspaceRoot } from '../sandboxPolicy.js';
 import { redactProviderSecrets } from '../providers/byokHttp.js';
 import { safeDisplay } from '../tui/text.js';
@@ -172,12 +172,12 @@ function resolveInside(root: string, relativePath: unknown): string {
   }
   const resolvedRoot = path.resolve(root);
   const resolved = path.resolve(root, relativePath);
-  if (resolved === resolvedRoot || !resolved.startsWith(resolvedRoot + path.sep)) {
+  if (isSamePhysicalPath(resolved, resolvedRoot) || !isWithinPhysicalPath(resolved, resolvedRoot)) {
     throw new Error(`Path escapes plugin root: ${relativePath}`);
   }
   const realRoot = physicalPath(resolvedRoot);
   const realTarget = physicalPath(resolved);
-  if (!realRoot || !realTarget || realTarget === realRoot || !isWithinPhysicalPath(realTarget, realRoot)) {
+  if (!realRoot || !realTarget || isSamePhysicalPath(realTarget, realRoot) || !isWithinPhysicalPath(realTarget, realRoot)) {
     throw new Error(`Path escapes plugin root physically: ${relativePath}`);
   }
   return resolved;
@@ -688,10 +688,10 @@ async function runPluginTool(tool: EnabledPluginTool, args: unknown, context: an
   // denial even though both names identify the same reviewed plugin file.
   const runtimeTool: EnabledPluginTool = {
     ...tool,
-    entry: fs.realpathSync(tool.entry),
-    pluginDirectory: fs.realpathSync(tool.pluginDirectory)
+    entry: realpathNative(tool.entry),
+    pluginDirectory: realpathNative(tool.pluginDirectory)
   };
-  if (runtimeTool.entry === runtimeTool.pluginDirectory || !isWithinPhysicalPath(runtimeTool.entry, runtimeTool.pluginDirectory)) {
+  if (isSamePhysicalPath(runtimeTool.entry, runtimeTool.pluginDirectory) || !isWithinPhysicalPath(runtimeTool.entry, runtimeTool.pluginDirectory)) {
     return { success: false, error: 'Refusing plugin entry outside its canonical plugin directory' };
   }
   const childArgs = [

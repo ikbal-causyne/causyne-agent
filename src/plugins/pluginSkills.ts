@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { isWithinPhysicalPath, physicalPath } from '../agent/workspaceBoundary.js';
+import { isSamePhysicalPath, isWithinPhysicalPath, physicalPath } from '../agent/workspaceBoundary.js';
 
 const MAX_SKILLS_PER_PLUGIN = 32;
 const MAX_SKILL_BYTES = 32 * 1024;
@@ -30,11 +30,11 @@ function resolveInside(root: string, relativePath: string): string {
   }
   const resolvedRoot = path.resolve(root);
   const resolved = path.resolve(root, relativePath);
-  if (resolved === resolvedRoot || !resolved.startsWith(`${resolvedRoot}${path.sep}`)) {
+  if (isSamePhysicalPath(resolved, resolvedRoot) || !isWithinPhysicalPath(resolved, resolvedRoot)) {
     throw new Error(`Skill path escapes plugin root: ${relativePath}`);
   }
   let cursor = path.dirname(resolved);
-  while (cursor !== resolvedRoot && cursor.startsWith(`${resolvedRoot}${path.sep}`)) {
+  while (!isSamePhysicalPath(cursor, resolvedRoot) && isWithinPhysicalPath(cursor, resolvedRoot)) {
     const ancestorStat = fs.lstatSync(cursor);
     if (ancestorStat.isSymbolicLink() || !ancestorStat.isDirectory()) {
       throw new Error(`Skill path must not traverse symlinks: ${relativePath}`);
@@ -45,7 +45,7 @@ function resolveInside(root: string, relativePath: string): string {
   }
   const realRoot = physicalPath(resolvedRoot);
   const realTarget = physicalPath(resolved);
-  if (!realRoot || !realTarget || realTarget === realRoot || !isWithinPhysicalPath(realTarget, realRoot)) {
+  if (!realRoot || !realTarget || isSamePhysicalPath(realTarget, realRoot) || !isWithinPhysicalPath(realTarget, realRoot)) {
     throw new Error(`Skill path escapes plugin root physically: ${relativePath}`);
   }
   return resolved;

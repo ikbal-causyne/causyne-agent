@@ -17,6 +17,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { realpathNative } from '../agent/workspaceBoundary.js';
 import { causyneHome } from '../utils/paths.js';
 import { assessRoute } from './strategy.js';
 import { generateCliPluginScaffold, generateHttpPluginScaffold, generateMcpServerScaffold, generatePythonBridgeScaffold, shellQuote } from './templates.js';
@@ -43,7 +44,7 @@ function resolveWithExistingAncestors(target) {
         missing.unshift(path.basename(current));
         current = parent;
     }
-    return path.join(fs.realpathSync(current), ...missing);
+    return path.join(realpathNative(current), ...missing);
 }
 /**
  * Computes the exact SHA-256 directory digest matching Causyne's pluginManager.
