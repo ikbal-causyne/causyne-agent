@@ -40,7 +40,7 @@ import { listGroups } from './checkpoints.js';
 import * as pluginManagerMod from './plugins/pluginManager.js';
 const listPlugins = pluginManagerMod.listPlugins;
 import { getOpenRouterStatus, startLoopbackAuth, saveOpenRouterKey, disconnectOpenRouter, setOpenRouterDataCollection, buildAuthorizationUrl, generatePkceCodes } from './auth/openrouterAuth.js';
-import { isPhysicalPathAllowed } from './agent/workspaceBoundary.js';
+import { isPhysicalPathAllowed, realpathNative } from './agent/workspaceBoundary.js';
 import { isBlockedWorkspaceRoot } from './sandboxPolicy.js';
 import { isCredentialPath } from './sandbox.js';
 import { atomicWriteSecretFileSync } from './configVault.js';
@@ -388,7 +388,7 @@ export const COMMANDS = [
             // The chat controller rebuilds the loop after this explicit command.
             let canonicalRoot;
             try {
-                canonicalRoot = fs.realpathSync(resolved);
+                canonicalRoot = realpathNative(resolved);
                 if (isBlockedWorkspaceRoot(canonicalRoot)) {
                     return fail(`Refusing to switch workspace into blocked system directory: ${safeDisplay(canonicalRoot)}`);
                 }
