@@ -30,6 +30,15 @@ export function normalizePathForCompare(value, platform = process.platform) {
     const stripped = stripWindowsExtendedPrefix(value);
     return platform === 'win32' ? stripped.toLowerCase() : stripped;
 }
+export function realpathNative(target) {
+    const resolver = typeof fs.realpathSync.native === 'function'
+        ? fs.realpathSync.native
+        : fs.realpathSync;
+    return stripWindowsExtendedPrefix(resolver(target));
+}
+export function isSamePhysicalPath(first, second, platform = process.platform) {
+    return normalizePathForCompare(first, platform) === normalizePathForCompare(second, platform);
+}
 export function physicalPath(target) {
     if (typeof target !== 'string' || target.length === 0)
         return null;
@@ -50,7 +59,7 @@ export function physicalPath(target) {
             continue;
         }
         try {
-            const resolved = stripWindowsExtendedPrefix(fs.realpathSync.native(candidate));
+            const resolved = realpathNative(candidate);
             return path.resolve(resolved, ...missing);
         }
         catch {

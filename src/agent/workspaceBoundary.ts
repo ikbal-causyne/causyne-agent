@@ -34,6 +34,17 @@ export function normalizePathForCompare(value: string, platform: NodeJS.Platform
   return platform === 'win32' ? stripped.toLowerCase() : stripped;
 }
 
+export function realpathNative(target: string): string {
+  const resolver = typeof fs.realpathSync.native === 'function'
+    ? fs.realpathSync.native
+    : fs.realpathSync;
+  return stripWindowsExtendedPrefix(resolver(target));
+}
+
+export function isSamePhysicalPath(first: string, second: string, platform: NodeJS.Platform = process.platform): boolean {
+  return normalizePathForCompare(first, platform) === normalizePathForCompare(second, platform);
+}
+
 export function physicalPath(target: string): string | null {
   if (typeof target !== 'string' || target.length === 0) return null;
   let candidate = path.resolve(stripWindowsExtendedPrefix(target));
@@ -50,7 +61,7 @@ export function physicalPath(target: string): string | null {
       continue;
     }
     try {
-      const resolved = stripWindowsExtendedPrefix(fs.realpathSync.native(candidate));
+      const resolved = realpathNative(candidate);
       return path.resolve(resolved, ...missing);
     } catch {
       return null; // dangling link, inaccessible target, or symlink loop
