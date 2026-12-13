@@ -281,7 +281,7 @@ test('session/list, session/close, and session/load replay a stored conversation
   const list = await h.waitFor((message) => message.id === 8);
   assert.equal(list.result.sessions.length, 1);
   assert.equal(list.result.sessions[0].sessionId, sessionId);
-  assert.equal(list.result.sessions[0].cwd, fs.realpathSync(process.cwd()));
+  assert.equal(list.result.sessions[0].cwd, (fs.realpathSync.native ?? fs.realpathSync)(process.cwd()));
 
   await h.send({ jsonrpc: '2.0', id: 9, method: 'session/close', params: { sessionId } });
   const closed = await h.waitFor((message) => message.id === 9);

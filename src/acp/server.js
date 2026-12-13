@@ -11,6 +11,7 @@ import { McpClient } from '../mcp/mcpClient.js';
 import { registerSessionMcpServers, unregisterSessionMcpServers } from '../mcp/mcpRegistry.js';
 import { createSession, deleteSession as deletePersistedSession, getSession, listSessions as listPersistedSessions, saveSessionMessages, forkSession } from '../sessionJournal.js';
 import { isBlockedWorkspaceRoot } from '../sandboxPolicy.js';
+import { isWithinPhysicalPath, normalizePathForCompare, stripWindowsExtendedPrefix } from '../agent/workspaceBoundary.js';
 import { safeDisplay } from '../tui/text.js';
 import { ACP_ERROR_CODES, ACP_METHODS, ACP_PROTOCOL_VERSION, isJsonRpcNotification, isJsonRpcRequest, isJsonRpcResponse } from './protocol.js';
 const FORBIDDEN_ENV_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -608,12 +609,19 @@ export class AcpServer {
         }
         return this.sessionResponse(session);
     }
+    sameWorkspace(a, b) {
+        return normalizePathForCompare(a) === normalizePathForCompare(b);
+    }
     resolveWorkspace(cwd) {
         if (typeof cwd !== 'string' || !cwd.trim())
             throw this.paramsError('cwd is required');
         let resolved;
         try {
-            resolved = fs.realpathSync(path.resolve(cwd));
+            const target = path.resolve(stripWindowsExtendedPrefix(cwd));
+            const real = typeof fs.realpathSync.native === 'function'
+                ? fs.realpathSync.native(target)
+                : fs.realpathSync(target);
+            resolved = stripWindowsExtendedPrefix(real);
             if (!fs.statSync(resolved).isDirectory())
                 throw new Error('not a directory');
         }
@@ -626,19 +634,17 @@ export class AcpServer {
         return resolved;
     }
     isWorkspaceAllowed(cwd) {
-        return this.allowedWorkspaces.length === 0 || this.allowedWorkspaces.some((root) => {
-            const rel = path.relative(root, cwd);
-            return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
-        });
+        return this.allowedWorkspaces.length === 0
+            || this.allowedWorkspaces.some((root) => isWithinPhysicalPath(cwd, root));
     }
     canAccessPersistedWorkspace(cwd) {
         if (!this.isWorkspaceAllowed(cwd))
             return false;
         if (!this.allowMultiWorkspace && this.workspaceRoot !== null)
-            return cwd === this.workspaceRoot;
-        if (this.allowedWorkspaces.length > 0 || cwd === this.workspaceRoot)
+            return this.sameWorkspace(cwd, this.workspaceRoot);
+        if (this.allowedWorkspaces.length > 0 || (this.workspaceRoot !== null && this.sameWorkspace(cwd, this.workspaceRoot)))
             return true;
-        return [...this.sessions.values()].some((session) => session.cwd === cwd);
+        return [...this.sessions.values()].some((session) => this.sameWorkspace(session.cwd, cwd));
     }
     bindWorkspace(cwd) {
         if (!this.isWorkspaceAllowed(cwd)) {
@@ -652,7 +658,7 @@ export class AcpServer {
             this.workspaceRoot = cwd;
             process.chdir(cwd);
         }
-        else if (this.workspaceRoot !== cwd) {
+        else if (!this.sameWorkspace(this.workspaceRoot, cwd)) {
             throw this.paramsError(`server is bound to ${this.workspaceRoot}; one workspace per server`);
         }
     }
@@ -1281,9 +1287,12 @@ export class AcpServer {
         return configOptions ? { configOptions } : {};
     }
     canonicalizePath(targetPath) {
-        const resolved = path.resolve(targetPath);
+        const resolved = path.resolve(stripWindowsExtendedPrefix(targetPath));
         try {
-            return fs.realpathSync(resolved);
+            const real = typeof fs.realpathSync.native === 'function'
+                ? fs.realpathSync.native(resolved)
+                : fs.realpathSync(resolved);
+            return stripWindowsExtendedPrefix(real);
         }
         catch {
             return resolved;
@@ -1293,7 +1302,7 @@ export class AcpServer {
         const filter = params && typeof params.cwd === 'string' ? this.canonicalizePath(params.cwd) : null;
         const byId = new Map();
         for (const session of this.sessions.values()) {
-            if (filter && session.cwd !== filter)
+            if (filter && !this.sameWorkspace(session.cwd, filter))
                 continue;
             byId.set(session.id, {
                 sessionId: session.id,
@@ -1309,7 +1318,7 @@ export class AcpServer {
                 const rowCwd = row.workspace ? this.canonicalizePath(row.workspace) : '';
                 if (!rowCwd)
                     continue;
-                if (filter && rowCwd !== filter)
+                if (filter && !this.sameWorkspace(rowCwd, filter))
                     continue;
                 if (!this.canAccessPersistedWorkspace(rowCwd))
                     continue;
@@ -1411,7 +1420,7 @@ export class AcpServer {
         }
         const live = this.sessions.get(params.sessionId);
         if (live) {
-            if (params.cwd !== undefined && this.resolveWorkspace(params.cwd) !== live.cwd) {
+            if (params.cwd !== undefined && !this.sameWorkspace(this.resolveWorkspace(params.cwd), live.cwd)) {
                 throw this.paramsError('session workspace does not match cwd');
             }
             const mcpServers = this.parseSessionMcpServers(params.mcpServers, live.cwd);
@@ -1433,7 +1442,7 @@ export class AcpServer {
             throw this.notFound(`Unknown session: ${params.sessionId}`);
         const requested = params.cwd ?? record.workspace;
         const cwd = this.resolveWorkspace(requested);
-        if (record.workspace && this.canonicalizePath(record.workspace) !== cwd) {
+        if (record.workspace && !this.sameWorkspace(this.canonicalizePath(record.workspace), cwd)) {
             throw this.paramsError('session workspace does not match cwd');
         }
         const mcpServers = this.parseSessionMcpServers(params.mcpServers, cwd);
@@ -1458,7 +1467,7 @@ export class AcpServer {
         }
         const live = this.sessions.get(params.sessionId);
         if (live) {
-            if (params.cwd !== undefined && this.resolveWorkspace(params.cwd) !== live.cwd) {
+            if (params.cwd !== undefined && !this.sameWorkspace(this.resolveWorkspace(params.cwd), live.cwd)) {
                 throw this.paramsError('session workspace does not match cwd');
             }
             if (live.busy || live.pendingPrompts > 0) {
@@ -1483,7 +1492,7 @@ export class AcpServer {
             throw this.notFound(`Unknown session: ${params.sessionId}`);
         const requested = params.cwd ?? record.workspace;
         const cwd = this.resolveWorkspace(requested);
-        if (record.workspace && this.canonicalizePath(record.workspace) !== cwd) {
+        if (record.workspace && !this.sameWorkspace(this.canonicalizePath(record.workspace), cwd)) {
             throw this.paramsError('session workspace does not match cwd');
         }
         const mcpServers = this.parseSessionMcpServers(params.mcpServers, cwd);
@@ -1518,9 +1527,9 @@ export class AcpServer {
             throw this.paramsError('session is busy; cancel it before forking');
         const requested = params.cwd ?? source?.cwd ?? sourceRecord?.workspace;
         const cwd = this.resolveWorkspace(requested);
-        if (source && source.cwd !== cwd)
+        if (source && !this.sameWorkspace(source.cwd, cwd))
             throw this.paramsError('fork must stay in the source workspace');
-        if (sourceRecord?.workspace && this.canonicalizePath(sourceRecord.workspace) !== cwd) {
+        if (sourceRecord?.workspace && !this.sameWorkspace(this.canonicalizePath(sourceRecord.workspace), cwd)) {
             throw this.paramsError('fork must stay in the source workspace');
         }
         this.bindWorkspace(cwd);

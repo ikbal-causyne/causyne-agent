@@ -41,9 +41,10 @@ test('scrubGatewayEnv strips vault, gateway, relay, remote, and push secrets cas
 
 test('AcpServer and AcpClient communicate over linked FrameAcpTransport with multi-workspace isolation and no process.chdir mutation', async (t) => {
   const originalCwd = process.cwd();
-  const dirA = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'causyne-acp-ws-a-')));
-  const dirB = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'causyne-acp-ws-b-')));
-  const dirForbidden = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'causyne-acp-ws-blocked-')));
+  const realpath = fs.realpathSync.native ?? fs.realpathSync;
+  const dirA = realpath(fs.mkdtempSync(path.join(os.tmpdir(), 'causyne-acp-ws-a-')));
+  const dirB = realpath(fs.mkdtempSync(path.join(os.tmpdir(), 'causyne-acp-ws-b-')));
+  const dirForbidden = realpath(fs.mkdtempSync(path.join(os.tmpdir(), 'causyne-acp-ws-blocked-')));
   t.after(() => {
     fs.rmSync(dirA, { recursive: true, force: true });
     fs.rmSync(dirB, { recursive: true, force: true });
@@ -210,7 +211,7 @@ test('AcpServer and AcpClient communicate over linked FrameAcpTransport with mul
 });
 
 test('AcpServer handles mid-turn _session/steering and AcpPromptEchoFilter suppresses only exact leading prompt echo', async (t) => {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'causyne-acp-steer-')));
+  const dir = (fs.realpathSync.native ?? fs.realpathSync)(fs.mkdtempSync(path.join(os.tmpdir(), 'causyne-acp-steer-')));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
   const { clientTransport, serverTransport } = createLinkedAcpTransports();
