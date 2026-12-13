@@ -19,6 +19,7 @@ import http, {} from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AgentLoop } from '../agentLoop.js';
+import { realpathNative } from '../agent/workspaceBoundary.js';
 import { createApprovalScope } from '../approvalGrants.js';
 import { loadConfig } from '../config.js';
 import { getAvailableProvidersOverview, getLiveAntigravityModels, getModelVariantsForPeer } from '../dynamicCatalogue.js';
@@ -115,7 +116,7 @@ function resolveSafeWorkspace(rawCwd) {
     }
     let resolved;
     try {
-        resolved = fs.realpathSync(path.resolve(rawCwd.trim()));
+        resolved = realpathNative(path.resolve(rawCwd.trim()));
         if (!fs.statSync(resolved).isDirectory())
             throw new Error('not a directory');
     }

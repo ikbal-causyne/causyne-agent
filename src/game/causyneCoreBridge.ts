@@ -20,6 +20,7 @@ import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AgentLoop, type AgentLoopEvent } from '../agentLoop.js';
+import { realpathNative } from '../agent/workspaceBoundary.js';
 import { createApprovalScope, type ApprovalScope } from '../approvalGrants.js';
 import { loadConfig } from '../config.js';
 import { getAvailableProvidersOverview, getLiveAntigravityModels, getModelVariantsForPeer } from '../dynamicCatalogue.js';
@@ -141,7 +142,7 @@ function resolveSafeWorkspace(rawCwd: unknown): string {
   }
   let resolved: string;
   try {
-    resolved = fs.realpathSync(path.resolve(rawCwd.trim()));
+    resolved = realpathNative(path.resolve(rawCwd.trim()));
     if (!fs.statSync(resolved).isDirectory()) throw new Error('not a directory');
   } catch {
     throw Object.assign(new Error('cwd is not an accessible directory'), { status: 400 });

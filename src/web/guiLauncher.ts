@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { startSkybridgeServer, type SkybridgeHandle } from './skybridgeServer.js';
 import { openBrowserUrl, type OpenBrowserResult } from '../utils/browserOpen.js';
 import { writeClipboardSync } from '../tui/clipboardSync.js';
+import { realpathNative } from '../agent/workspaceBoundary.js';
 import { causyneHome } from '../utils/paths.js';
 
 export interface ActiveGuiStatus {
@@ -155,9 +156,7 @@ export function clearPersistedGuiSession(onlyIfPid?: number): void {
 function normalizeWorkspacePath(dir: string): string {
   const resolved = path.resolve(dir);
   try {
-    return typeof fs.realpathSync.native === 'function'
-      ? fs.realpathSync.native(resolved)
-      : fs.realpathSync(resolved);
+    return realpathNative(resolved);
   } catch {
     return resolved;
   }

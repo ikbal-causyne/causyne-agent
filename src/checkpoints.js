@@ -1481,12 +1481,15 @@ export function undoStep(options) {
     const safeOptions = options && typeof options === 'object' ? options : {};
     const dryRun = safeOptions.dryRun !== false;
     const hasExplicitWorkspace = typeof safeOptions.workspaceRoot === 'string' && safeOptions.workspaceRoot.trim().length > 0;
-    const ws = hasExplicitWorkspace ? path.resolve(safeOptions.workspaceRoot) : null;
+    const ws = hasExplicitWorkspace ? (physicalPath(safeOptions.workspaceRoot) || path.resolve(safeOptions.workspaceRoot)) : null;
     const entries = readJournal().filter(e => {
         if (e.type !== 'file' || e.tool === 'undo' || !e.path)
             return false;
-        if (ws && e.path !== ws && !e.path.startsWith(ws + path.sep))
-            return false;
+        if (ws) {
+            const entryPath = physicalPath(e.path) || path.resolve(e.path);
+            if (!isWithinPhysicalPath(entryPath, ws))
+                return false;
+        }
         return true;
     });
     if (entries.length === 0)
