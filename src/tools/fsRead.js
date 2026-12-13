@@ -4,6 +4,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { isOutputRecoveryRead } from '../outputRecovery.js';
 import { isIgnoredByCausyneIgnore } from '../ignoreRules.js';
+import { isWithinPhysicalPath, realpathNative } from '../agent/workspaceBoundary.js';
 import { recordFileObserved } from './fileTracker.js';
 function expandHomePath(raw) {
     const trimmed = raw.trim();
@@ -15,8 +16,7 @@ function expandHomePath(raw) {
     return trimmed;
 }
 function isWithinRoot(root, candidate) {
-    const rel = path.relative(root, candidate);
-    return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+    return isWithinPhysicalPath(candidate, root);
 }
 function checkReadScope(target, context) {
     if (!context || context.grantAllAccess === true)
@@ -44,14 +44,14 @@ function checkReadScope(target, context) {
     }
     let realTarget;
     try {
-        realTarget = fs.realpathSync(target);
+        realTarget = realpathNative(target);
     }
     catch (err) {
         return `Unable to resolve target within workspace scope: ${err instanceof Error ? err.message : String(err)}`;
     }
     for (const root of roots) {
         try {
-            const realRoot = fs.realpathSync(path.resolve(expandHomePath(root)));
+            const realRoot = realpathNative(path.resolve(expandHomePath(root)));
             if (isWithinRoot(realRoot, realTarget))
                 return null;
         }
