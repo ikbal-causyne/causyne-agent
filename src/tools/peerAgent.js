@@ -7,45 +7,24 @@
  * Those come from the catalog presets or the user's `~/.causyne/peers.json`.
  */
 import crypto from 'node:crypto';
-import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { AcpClient } from '../acp/client.js';
 import { getPeerProfile, listAllPeers, peerEnvironment } from '../acp/peerProfiles.js';
 import { BUILTIN_PEER_PRESETS } from '../acp/agentCatalog.js';
+import { isWithinPhysicalPath, physicalPath } from '../agent/workspaceBoundary.js';
 const execFileAsync = promisify(execFile);
 const MAX_PROMPT_CHARS = 2_000_000;
 const READ_ONLY_KINDS = new Set(['read', 'search', 'fetch', 'think']);
-function resolveCanonicalPath(target) {
-    const resolved = path.resolve(target);
-    try {
-        return fs.realpathSync(resolved);
-    }
-    catch {
-        let current = resolved;
-        const missing = [];
-        for (let depth = 0; depth < 64; depth++) {
-            const parent = path.dirname(current);
-            if (parent === current)
-                break;
-            missing.unshift(path.basename(current));
-            current = parent;
-            try {
-                return path.join(fs.realpathSync(current), ...missing);
-            }
-            catch {
-                continue;
-            }
-        }
-        return resolved;
-    }
-}
 function isWithinWorkspaceRoot(workspaceRoot, candidatePath) {
-    const canonicalRoot = resolveCanonicalPath(workspaceRoot);
-    const canonicalTarget = resolveCanonicalPath(path.resolve(canonicalRoot, candidatePath));
-    const rel = path.relative(canonicalRoot, canonicalTarget);
-    return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+    const canonicalRoot = physicalPath(workspaceRoot);
+    if (!canonicalRoot)
+        return false;
+    const canonicalTarget = physicalPath(path.resolve(canonicalRoot, candidatePath));
+    if (!canonicalTarget)
+        return false;
+    return isWithinPhysicalPath(canonicalTarget, canonicalRoot);
 }
 async function selectPermission(profile, request, workspaceRoot, context) {
     const kind = request.toolCall.kind;
