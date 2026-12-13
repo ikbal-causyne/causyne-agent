@@ -15,6 +15,7 @@
 import fs from 'fs';
 import path from 'path';
 import { listCommands } from '../commands.js';
+import { isWithinPhysicalPath, realpathNative } from '../agent/workspaceBoundary.js';
 import { listCompiledSkills as listSkillsForCompletion } from '../skillsManager.js';
 import { sanitize, shortenHome } from './text.js';
 import { WorkspaceFileIndex } from './workspaceFileIndex.js';
@@ -317,11 +318,9 @@ function argumentItems(name: string): CompletionItem[] {
  */
 function isPhysicalChild(root: string, candidate: string): boolean {
   try {
-    const base = fs.realpathSync(root);
-    const target = fs.realpathSync(candidate);
-    const relative = path.relative(base, target);
-    return relative === '' || (relative !== '..' &&
-      !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
+    const base = realpathNative(root);
+    const target = realpathNative(candidate);
+    return isWithinPhysicalPath(target, base);
   } catch {
     return false;
   }
@@ -335,9 +334,7 @@ function directoryItems(root: string, partial: string): CompletionItem[] {
   const target = path.resolve(root, dirPart);
 
   // Never offer paths outside the workspace root, whatever the user typed.
-  const relativeToRoot = path.relative(root, target);
-  if (relativeToRoot === '..' || relativeToRoot.startsWith(`..${path.sep}`) ||
-      path.isAbsolute(relativeToRoot) || !isPhysicalChild(root, target)) return [];
+  if (!isWithinPhysicalPath(target, path.resolve(root)) || !isPhysicalChild(root, target)) return [];
 
   let listing: fs.Dirent[];
   try {

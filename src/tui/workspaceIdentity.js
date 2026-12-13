@@ -1,9 +1,9 @@
 // Dynamic canonical workspace identity & display helpers for Causyne Agent TUI.
 // Authored in Strict TypeScript. Never hardcodes user or project workspace names.
 // Source-available under BUSL-1.1.
-import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { normalizePathForCompare, realpathNative } from '../agent/workspaceBoundary.js';
 import { safeDisplay } from './text.js';
 function cleanInlineText(value) {
     return safeDisplay(typeof value === 'string' ? value : String(value ?? ''))
@@ -45,14 +45,12 @@ export function canonicalWorkspacePath(workspacePath, cache) {
         return cached;
     let canonical = resolved;
     try {
-        canonical = typeof fs.realpathSync.native === 'function'
-            ? fs.realpathSync.native(resolved)
-            : fs.realpathSync(resolved);
+        canonical = realpathNative(resolved);
     }
     catch {
         // Missing or synthetic paths keep their lexical resolved form.
     }
-    const normalized = process.platform === 'win32' ? canonical.toLowerCase() : canonical;
+    const normalized = normalizePathForCompare(canonical);
     if (cache)
         cache.set(resolved, normalized);
     return normalized;
