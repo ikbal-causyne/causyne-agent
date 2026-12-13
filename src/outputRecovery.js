@@ -1,9 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { isSamePhysicalPath, isWithinPhysicalPath, normalizePathForCompare, realpathNative } from './agent/workspaceBoundary.js';
 import { causyneHome } from './utils/paths.js';
 function normalizePathKey(filePath) {
-    const resolved = path.resolve(filePath);
-    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+    return normalizePathForCompare(path.resolve(filePath));
 }
 const RECOVERY_READ_TOOLS = new Set(['fs_read', 'code_search_ripgrep', 'fs_search']);
 /** Read or search only an exact output file already attached to this session's history. */
@@ -19,16 +19,13 @@ export function isOutputRecoveryRead(tool, target, knownPaths) {
         const stat = fs.lstatSync(resolved);
         if (!stat.isFile() || stat.isSymbolicLink())
             return false;
-        const real = fs.realpathSync(resolved);
-        const realKey = process.platform === 'win32' ? real.toLowerCase() : real;
+        const real = realpathNative(resolved);
         return ['outputs', 'tool-output'].some(directory => {
             const root = path.join(causyneHome(), directory);
             if (!fs.existsSync(root))
                 return false;
-            const realRoot = fs.realpathSync(root);
-            const rootKey = process.platform === 'win32' ? realRoot.toLowerCase() : realRoot;
-            const relative = path.relative(rootKey, realKey);
-            return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+            const realRoot = realpathNative(root);
+            return !isSamePhysicalPath(real, realRoot) && isWithinPhysicalPath(real, realRoot);
         });
     }
     catch {
