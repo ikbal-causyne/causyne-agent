@@ -28,6 +28,7 @@ import {
   auditBudgetArithmetic,
   type ArithmeticBudgetSpec
 } from '../documentEngine/antiSlopAuditor.js';
+import { isWithinPhysicalPath, physicalPath, realpathNative } from '../agent/workspaceBoundary.js';
 import { resolveUserPath } from '../utils/paths.js';
 
 export interface DocumentForgeArgs {
@@ -71,31 +72,15 @@ function resolveDocPath(raw: string, context?: DocumentForgeContext): string {
   return path.resolve(baseRoot ? resolveUserPath(baseRoot) : process.cwd(), trimmed);
 }
 
-function canonicalDocPath(target: string): string {
-  const resolved = path.resolve(target);
-  try {
-    return fs.realpathSync(resolved);
-  } catch {
-    let current = resolved;
-    const missing: string[] = [];
-    for (let i = 0; i < 64; i++) {
-      const parent = path.dirname(current);
-      if (parent === current) break;
-      missing.unshift(path.basename(current));
-      current = parent;
-      try {
-        return path.join(fs.realpathSync(current), ...missing);
-      } catch {
-        continue;
-      }
-    }
-    return resolved;
-  }
-}
-
 function assertDocScope(target: string, context?: DocumentForgeContext, isWrite = false): void {
-  if (isWrite && fs.existsSync(target) && fs.lstatSync(target).isSymbolicLink()) {
-    throw new Error(`Refusing to overwrite symbolic link: ${target}`);
+  if (isWrite) {
+    try {
+      if (fs.lstatSync(target).isSymbolicLink()) {
+        throw new Error(`Refusing to overwrite symbolic link: ${target}`);
+      }
+    } catch (err: unknown) {
+      if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+    }
   }
   if (!context || context.grantAllAccess === true) return;
   const configured = Array.isArray(context.workspacePaths)
@@ -107,12 +92,14 @@ function assertDocScope(target: string, context?: DocumentForgeContext, isWrite 
       .filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
       .map(p => p.trim());
   if (roots.length === 0) return;
-  const physical = canonicalDocPath(target);
+  const physical = physicalPath(target);
+  if (!physical) {
+    throw new Error(`Document path resolves outside the selected workspace: ${target}`);
+  }
   for (const root of roots) {
     try {
-      const realRoot = fs.realpathSync(resolveUserPath(root));
-      const rel = path.relative(realRoot, physical);
-      if (rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))) return;
+      const realRoot = realpathNative(resolveUserPath(root));
+      if (isWithinPhysicalPath(physical, realRoot)) return;
     } catch {
       continue;
     }

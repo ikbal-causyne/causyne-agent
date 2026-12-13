@@ -11,6 +11,7 @@ import path from 'node:path';
 import { compileDocumentHtml, renderHtmlToPdf, inspectPdfPages } from '../documentEngine/documentForge.js';
 import { formatScreenplayHtml, formatShotListHtml, analyzeVoiceOverTiming } from '../documentEngine/screenplayFormatter.js';
 import { auditTextContent, auditBudgetArithmetic } from '../documentEngine/antiSlopAuditor.js';
+import { isWithinPhysicalPath, physicalPath, realpathNative } from '../agent/workspaceBoundary.js';
 import { resolveUserPath } from '../utils/paths.js';
 function resolveDocPath(raw, context) {
     const trimmed = raw.trim();
@@ -24,33 +25,17 @@ function resolveDocPath(raw, context) {
         || context?.workspacePaths?.find((p) => typeof p === 'string' && p.trim().length > 0)?.trim();
     return path.resolve(baseRoot ? resolveUserPath(baseRoot) : process.cwd(), trimmed);
 }
-function canonicalDocPath(target) {
-    const resolved = path.resolve(target);
-    try {
-        return fs.realpathSync(resolved);
-    }
-    catch {
-        let current = resolved;
-        const missing = [];
-        for (let i = 0; i < 64; i++) {
-            const parent = path.dirname(current);
-            if (parent === current)
-                break;
-            missing.unshift(path.basename(current));
-            current = parent;
-            try {
-                return path.join(fs.realpathSync(current), ...missing);
-            }
-            catch {
-                continue;
+function assertDocScope(target, context, isWrite = false) {
+    if (isWrite) {
+        try {
+            if (fs.lstatSync(target).isSymbolicLink()) {
+                throw new Error(`Refusing to overwrite symbolic link: ${target}`);
             }
         }
-        return resolved;
-    }
-}
-function assertDocScope(target, context, isWrite = false) {
-    if (isWrite && fs.existsSync(target) && fs.lstatSync(target).isSymbolicLink()) {
-        throw new Error(`Refusing to overwrite symbolic link: ${target}`);
+        catch (err) {
+            if (err?.code !== 'ENOENT')
+                throw err;
+        }
     }
     if (!context || context.grantAllAccess === true)
         return;
@@ -64,12 +49,14 @@ function assertDocScope(target, context, isWrite = false) {
             .map(p => p.trim());
     if (roots.length === 0)
         return;
-    const physical = canonicalDocPath(target);
+    const physical = physicalPath(target);
+    if (!physical) {
+        throw new Error(`Document path resolves outside the selected workspace: ${target}`);
+    }
     for (const root of roots) {
         try {
-            const realRoot = fs.realpathSync(resolveUserPath(root));
-            const rel = path.relative(realRoot, physical);
-            if (rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)))
+            const realRoot = realpathNative(resolveUserPath(root));
+            if (isWithinPhysicalPath(physical, realRoot))
                 return;
         }
         catch {
