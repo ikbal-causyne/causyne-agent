@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { isWithinPhysicalPath } from '../agent/workspaceBoundary.js';
 import { BrowserCapabilityError, causyneBrowser } from '../browser/causyneBrowser.js';
 import { assertPublicWebUrl } from '../browser/urlPolicy.js';
 import { ensureSafeWorkspaceOutputPath } from '../browser/workspacePathSafety.js';
@@ -268,8 +269,7 @@ export function looksLikeBinaryContent(bytes) {
         || bytes.subarray(0, 512).includes(0);
 }
 function isWithin(root, candidate) {
-    const relative = path.relative(root, candidate);
-    return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
+    return isWithinPhysicalPath(candidate, root);
 }
 const FORBIDDEN_REQUEST_HEADERS = new Set(['host', 'connection', 'proxy-connection', 'proxy-authorization', 'content-length', 'transfer-encoding', 'upgrade', 'te', 'trailer', 'keep-alive']);
 function validatedHeaders(value) {

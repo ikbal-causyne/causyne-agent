@@ -15,6 +15,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { isWithinPhysicalPath, realpathNative } from '../agent/workspaceBoundary.js';
 import { sanitizeSubprocessEnv } from './subprocessEnv.js';
 const SEATBELT_BIN = '/usr/bin/sandbox-exec';
 const CREDENTIAL_SUBPATHS = [
@@ -78,7 +79,7 @@ function resolveCanonicalPaths(rawPath) {
     const resolved = path.resolve(rawPath);
     const out = new Set();
     try {
-        const real = fs.realpathSync.native(resolved);
+        const real = realpathNative(resolved);
         out.add(real);
     }
     catch {
@@ -92,7 +93,7 @@ function resolveCanonicalPaths(rawPath) {
             tail.unshift(path.basename(current));
             current = parent;
             try {
-                const realAncestor = fs.realpathSync.native(current);
+                const realAncestor = realpathNative(current);
                 out.add(path.resolve(realAncestor, ...tail));
                 break;
             }
@@ -149,8 +150,7 @@ function resolveWorktreeGitDirs(workspacePath) {
     return dirs;
 }
 function isSameOrChildPath(candidate, parent) {
-    const rel = path.relative(parent, candidate);
-    return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+    return isWithinPhysicalPath(candidate, parent);
 }
 function workspaceOverlapsPath(workspacePaths, targetPath) {
     const targetVariants = resolveCanonicalPaths(targetPath);
