@@ -1,7 +1,8 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import { realpathSync, statSync } from 'node:fs';
+import { statSync } from 'node:fs';
+import { isWithinPhysicalPath, realpathNative } from '../agent/workspaceBoundary.js';
 import { sanitizeSubprocessEnv } from '../tools/subprocessEnv.js';
 import { isBlockedWorkspaceRoot } from '../sandboxPolicy.js';
 import { redactProviderSecrets } from '../providers/byokHttp.js';
@@ -35,18 +36,16 @@ export interface CliProbeResult {
 function inside(root: string, candidate: string): boolean {
   if (root.includes('\0') || candidate.includes('\0')) return false;
   const lexicalRoot = path.resolve(root);
-  const base = realpathSync(root);
-  const lexical = path.relative(lexicalRoot, path.resolve(candidate));
-  if (lexical === '..' || lexical.startsWith('..' + path.sep) || path.isAbsolute(lexical)) return false;
+  const base = realpathNative(root);
+  if (!isWithinPhysicalPath(path.resolve(candidate), lexicalRoot)) return false;
   let target: string;
   try {
-    target = realpathSync(candidate);
+    target = realpathNative(candidate);
   } catch (error: unknown) {
     if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return true;
     throw error;
   }
-  const relative = path.relative(base, target);
-  return relative === '' || (relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative));
+  return isWithinPhysicalPath(target, base);
 }
 
 export async function runCliProbe(options: CliProbeOptions = {}): Promise<CliProbeResult> {

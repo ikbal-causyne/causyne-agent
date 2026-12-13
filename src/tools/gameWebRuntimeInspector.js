@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { isWithinPhysicalPath, physicalPath } from '../agent/workspaceBoundary.js';
 import { resolveChromiumRuntime } from '../browser/browserRuntime.js';
 import { assertBrowserNavigableUrl } from '../browser/urlPolicy.js';
 import { ensureCapability, loadCapabilityPackage } from '../provisioning/capabilityProvisioner.js';
@@ -70,8 +71,10 @@ export const gameWebRuntimeInspector = {
                             return;
                         }
                         if (reqUrl.startsWith('file://')) {
-                            const reqPath = path.resolve(fileURLToPath(new URL(reqUrl)));
-                            if (localRoot && (reqPath === localRoot || reqPath.startsWith(localRoot + path.sep))) {
+                            const rawReqPath = fileURLToPath(new URL(reqUrl));
+                            const reqPath = physicalPath(rawReqPath) || path.resolve(rawReqPath);
+                            const canonicalRoot = localRoot ? (physicalPath(localRoot) || path.resolve(localRoot)) : null;
+                            if (canonicalRoot && isWithinPhysicalPath(reqPath, canonicalRoot)) {
                                 await req.continue();
                                 return;
                             }

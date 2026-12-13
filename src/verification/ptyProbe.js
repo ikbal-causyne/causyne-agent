@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
-import { realpathSync, statSync } from 'node:fs';
+import { statSync } from 'node:fs';
 import path from 'node:path';
+import { isWithinPhysicalPath, realpathNative } from '../agent/workspaceBoundary.js';
 import { sanitizeSubprocessEnv } from '../tools/subprocessEnv.js';
 import { isBlockedWorkspaceRoot } from '../sandboxPolicy.js';
 import { redactProviderSecrets } from '../providers/byokHttp.js';
@@ -53,15 +54,14 @@ os.write(1,bytes(out))
 os.write(2,(cfg["marker"]+json.dumps({"exit":status,"timeout":elapsed>cfg["timeout"]/1000,"truncated":overflow,"inputSent":sent})+"\n").encode())
 `;
 function resolveCommand(workspace, program) {
-    const base = realpathSync(workspace);
+    const base = realpathNative(workspace);
     if (program === 'node')
         return process.execPath;
     if (typeof program !== 'string' || !path.isAbsolute(program)) {
         throw new Error('Only node or an absolute workspace executable is permitted');
     }
-    const resolved = realpathSync(program);
-    const relative = path.relative(base, resolved);
-    if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
+    const resolved = realpathNative(program);
+    if (!isWithinPhysicalPath(resolved, base)) {
         throw new Error('Executable must be inside workspace');
     }
     if (!statSync(resolved).isFile()) {
@@ -87,7 +87,7 @@ export async function runPtyProbe(options = {}) {
         || (contains !== null && (typeof contains !== 'string' || contains.length > 1024))) {
         throw new TypeError('Invalid PTY probe assertion');
     }
-    const cwd = realpathSync(workspace);
+    const cwd = realpathNative(workspace);
     if (isBlockedWorkspaceRoot(cwd)) {
         throw new Error('Verification workspace cannot be a protected system root');
     }

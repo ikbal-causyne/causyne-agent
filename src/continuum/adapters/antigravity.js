@@ -5,6 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
+import { isSamePhysicalPath, isWithinPhysicalPath } from '../../agent/workspaceBoundary.js';
 import { BaseContinuumAdapter, isSafeIdentifier, readBoundedLines } from './base.js';
 import { cleanUserText, cleanAssistantText } from '../sanitizer.js';
 export class AntigravityAdapter extends BaseContinuumAdapter {
@@ -127,7 +128,7 @@ export class AntigravityAdapter extends BaseContinuumAdapter {
         for (const base of bases) {
             const resolvedBase = path.resolve(base);
             const candidate = path.resolve(resolvedBase, rawId, '.system_generated/logs/transcript.jsonl');
-            if (candidate.startsWith(resolvedBase + path.sep) && fs.existsSync(candidate)) {
+            if (!isSamePhysicalPath(candidate, resolvedBase) && isWithinPhysicalPath(candidate, resolvedBase) && fs.existsSync(candidate)) {
                 tpath = candidate;
                 break;
             }
