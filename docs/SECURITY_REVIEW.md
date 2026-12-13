@@ -46,11 +46,12 @@ and concealment concerns even where the intended use was consensual.
 
 The active source takes a different architecture and distribution path:
 
-- The CLI runs locally by default. The Android companion preview requires an
-  explicit foreground command and authenticated pairing. It limits requests to
-  the paired workspace and role, checks revocation, and blocks the raw
-  terminal and credential routes. WebRTC/P2P and background daemon startup
-  remain retired. See [the companion architecture](ARCHITECTURE.md#android-companion-preview).
+- The CLI runs locally only. Remote companion and Android companion modules are
+  preserved in source under an explicit hold and disabled by default
+  (`REMOTE_COMPANION_ENABLED = false`), so no inbound companion listener,
+  pairing flow, relay connection, or mobile command surface is active in the
+  shipped CLI. WebRTC/P2P and background daemon startup remain permanently
+  retired. See [the companion architecture](ARCHITECTURE.md#android-companion-preview-disabled-on-hold).
 - `bytenode`, `werift`, and `ws` are not production dependencies. The package
   ships readable source compiled from strict TypeScript and has no npm
   `install`, `postinstall`, or `prepare` lifecycle scripts. For managed global

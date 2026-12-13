@@ -20,7 +20,7 @@ import { authorizeRemoteAcp, authorizeRemoteHttp, scopeRemoteEventPath, type Rem
 import { RemotePushNotifier, remotePushForEvent, validatePushCallbackUrl } from '../src/remote/pushNotifier.js';
 import { CausyneRemoteClient, CausyneRemoteGateway } from '../src/remote/remoteGateway.js';
 import { buildRelayEndpoint } from '../src/remote/relayClient.js';
-import { runRemoteCliCommand } from '../src/remote/remoteCli.js';
+import { REMOTE_COMPANION_ENABLED, REMOTE_HOLD_NOTICE, runRemoteCliCommand } from '../src/remote/remoteCli.js';
 import { AcpClient } from '../src/acp/client.js';
 import { startSkybridgeServer } from '../src/web/skybridgeServer.js';
 import { setSessionPermissionPreset } from '../src/permissionPresets.js';
@@ -126,12 +126,30 @@ test('Remote policy hard-blocks vault, keys, CDP, and shutdown for all roles inc
   assert.equal(authorizeRemoteAcp('owner', 'session/set_model').allowed, true);
 });
 
+test('remote CLI is disabled by default on hold and creates no local state or listeners', async (t) => {
+  assert.equal(REMOTE_COMPANION_ENABLED, false);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'causyne-remote-hold-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const stateDir = path.join(dir, 'remote');
+  for (const action of ['start', 'pair', 'status', 'devices', 'revoke']) {
+    const result = await runRemoteCliCommand(action, undefined, { stateDir, noRelay: true });
+    assert.equal(result.ok, false);
+    assert.equal(result.output, REMOTE_HOLD_NOTICE);
+  }
+  assert.equal(fs.existsSync(stateDir), false);
+});
+
 test('remote pairing rejects an invalid role before creating local state', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'causyne-remote-role-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const stateDir = path.join(dir, 'remote');
   for (const action of ['start', 'pair']) {
-    const result = await runRemoteCliCommand(action, undefined, { role: 'owne', stateDir, noRelay: true });
+    const result = await runRemoteCliCommand(action, undefined, {
+      role: 'owne',
+      stateDir,
+      noRelay: true,
+      allowDisabledForTest: true
+    });
     assert.equal(result.ok, false);
     assert.match(result.output, /Invalid remote role/);
   }
@@ -227,7 +245,10 @@ test('a CLI revocation stops an in-flight response before it reaches the device'
   const ack = await phone.connect(gateway.lanWsUrl!, { pairingToken: ticket.token });
   const disconnected = assert.rejects(phone.requestHttp('GET', '/api/v2/info'), /connection closed/i);
   await entered.promise;
-  const revoked = await runRemoteCliCommand('revoke', String(ack.deviceId), { stateDir });
+  const revoked = await runRemoteCliCommand('revoke', String(ack.deviceId), {
+    stateDir,
+    allowDisabledForTest: true
+  });
   assert.equal(revoked.ok, true);
   release.resolve();
   await disconnected;
@@ -284,7 +305,11 @@ test('RemotePushNotifier blocks SSRF targets, encrypts push payloads end-to-end,
     tool: 'fs_edit'
   });
   assert.equal(sent.status, 'sent');
-  const listed = await runRemoteCliCommand('devices', undefined, { stateDir: dir, json: true });
+  const listed = await runRemoteCliCommand('devices', undefined, {
+    stateDir: dir,
+    json: true,
+    allowDisabledForTest: true
+  });
   const [summary] = JSON.parse(listed.output).devices as Array<Record<string, unknown>>;
   assert.equal(summary?.pushEnabled, true);
   for (const field of ['pushKeyBase64', 'pushCallbackUrl', 'publicKeyBase64', 'channelId', 'allowedWorkspaces']) {
@@ -485,16 +510,26 @@ async function verifyDirectLan(t: TestContext, lanBindHost: '127.0.0.1' | '::1')
   await assert.rejects(() => acpClient.deleteSession(sid), /requires owner role|AUTH_REQUIRED|-32000/i);
 
   // Verify CLI status/devices/revoke subcommands
-  const statusOut = await runRemoteCliCommand('status', undefined, { stateDir, json: true });
+  const statusOut = await runRemoteCliCommand('status', undefined, {
+    stateDir,
+    json: true,
+    allowDisabledForTest: true
+  });
   assert.equal(statusOut.ok, true);
   assert.equal(JSON.parse(statusOut.output).activeDevices, 1);
 
-  const devicesOut = await runRemoteCliCommand('devices', undefined, { stateDir });
+  const devicesOut = await runRemoteCliCommand('devices', undefined, {
+    stateDir,
+    allowDisabledForTest: true
+  });
   assert.equal(devicesOut.ok, true);
   assert.match(devicesOut.output, /Galaxy S25 Ultra/);
 
   // Revoking the device drops its active tunnel immediately and blocks reconnect
-  const revoked = await runRemoteCliCommand('revoke', deviceId, { stateDir });
+  const revoked = await runRemoteCliCommand('revoke', deviceId, {
+    stateDir,
+    allowDisabledForTest: true
+  });
   assert.equal(revoked.ok, true);
   const deadline = Date.now() + 3_000;
   while (gateway.connectedDeviceIds().size > 0 && Date.now() < deadline) await delay(25);

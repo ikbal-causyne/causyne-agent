@@ -22,7 +22,13 @@ import { DEFAULT_RELAY_URL } from './relayClient.js';
 import { CausyneRemoteGateway } from './remoteGateway.js';
 import { remotePushForEvent } from './pushNotifier.js';
 import { safeDisplay } from '../tui/text.js';
+export const REMOTE_COMPANION_ENABLED = false;
+export const REMOTE_HOLD_NOTICE = 'Causyne Remote Access and the Android companion are currently disabled while on hold. '
+    + 'All local CLI, TUI, Web Studio, and ACP features remain active.';
 export async function runRemoteCliCommand(action, arg, options = {}) {
+    if (!REMOTE_COMPANION_ENABLED && options.allowDisabledForTest !== true) {
+        return { ok: false, output: REMOTE_HOLD_NOTICE };
+    }
     const cmd = (action || 'status').trim().toLowerCase();
     const { role = DEFAULT_REMOTE_ROLE } = options;
     if (!isValidRemoteRole(role)) {

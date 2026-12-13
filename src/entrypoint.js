@@ -812,8 +812,8 @@ program
     server.start();
 });
 program
-    .command('remote [action] [arg]')
-    .description('Zero-knowledge remote access for paired Causyne mobile clients: start, pair, devices, revoke, status')
+    .command('remote [action] [arg]', { hidden: true })
+    .description('Zero-knowledge remote access for paired Causyne mobile clients (currently disabled on hold)')
     .option('-d, --workspace <dir>', 'Workspace root directory', process.cwd())
     .option('--relay-url <url>', 'Blind relay WebSocket URL (default: wss://relay.causyne.com)')
     .option('--no-relay', 'Disable blind relay and listen on local LAN/Tailscale only')
@@ -824,7 +824,11 @@ program
     .option('--all', 'Revoke all paired devices (used with revoke)')
     .option('--json', 'Emit JSON output for status and devices')
     .action(async (action, arg, options) => {
-    const { runRemoteCliCommand } = await import('./remote/remoteCli.js');
+    const { REMOTE_COMPANION_ENABLED, REMOTE_HOLD_NOTICE, runRemoteCliCommand } = await import('./remote/remoteCli.js');
+    if (!REMOTE_COMPANION_ENABLED) {
+        console.log(REMOTE_HOLD_NOTICE);
+        process.exit(1);
+    }
     const parsedPort = options.lanPort !== undefined ? Number(options.lanPort) : undefined;
     const parsedTtl = options.ttl !== undefined ? Number(options.ttl) : undefined;
     const result = await runRemoteCliCommand(action, arg, {

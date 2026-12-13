@@ -269,25 +269,22 @@ footage import, typography to AEP). It validates workspace paths, refuses overwr
 and applies timeout, output, and cancellation limits. No inbound control service or expensive
 remote protocols are opened.
 
-## Android companion preview
+## Android companion preview (disabled on hold)
 
-Local Skybridge and local ACP use their desktop transports. The companion
-gateway starts only with an explicit `causyne remote start` and runs in the
-foreground for a selected workspace. The host issues an expiring, single-use
-pairing code. The paired device authenticates to the host over an encrypted
-transport. Use `--no-relay` for a direct LAN connection and
-`causyne remote revoke` to end a device's access.
+Local Skybridge and local ACP use their desktop transports. Remote companion
+and Android companion modules are preserved in source under an explicit hold
+and are **disabled by default** (`REMOTE_COMPANION_ENABLED = false`). Shipped
+CLI runs do not expose `causyne remote`, bind a LAN companion socket, open a
+relay connection, or register mobile push callbacks.
 
-The gateway checks the device role and workspace before forwarding HTTP or
-ACP traffic. Pairing defaults to operator access, and viewers can follow
-sessions read-only. The gateway blocks access to credential routes, browser
-debugging, the raw terminal, and process shutdown. Optional push uses a
-separate notification service and encrypted payloads.
+When enabled in a future release after full mobile UI and relay readiness, the
+companion gateway is designed to run strictly in the foreground for a selected
+workspace, issue expiring single-use pairing codes, enforce role and workspace
+boundaries, and permanently block credential routes, browser debugging, raw
+terminal access, and process shutdown.
 
-The retired WebRTC/P2P and background daemon designs remain retired. Socket
-editor clients report held status or use CLI fallbacks. The preview requires
-a compatible Android companion. Relay availability depends on the configured
-service.
+The retired WebRTC/P2P and background daemon designs remain permanently
+retired. Socket editor clients report held status or use CLI fallbacks.
 
 ## Distribution
 
