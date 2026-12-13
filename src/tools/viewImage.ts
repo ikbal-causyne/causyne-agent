@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
-import { existsSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import path from 'node:path';
+import { isWithinPhysicalPath, realpathNative } from '../agent/workspaceBoundary.js';
 import { resolveUserPath } from '../utils/paths.js';
 import { loadCapabilityPackage } from '../provisioning/capabilityProvisioner.js';
 
@@ -65,12 +66,11 @@ export const viewImage = {
           ? sandbox.workspacePaths.filter((p: unknown): p is string => typeof p === 'string' && p.trim().length > 0)
           : [sandbox?.parentLoop?.workspaceRoot, sandbox?.workspaceRoot].filter((p: unknown): p is string => typeof p === 'string' && p.trim().length > 0);
         if (configuredRoots.length > 0) {
-          const realTarget = realpathSync(targetPath);
+          const realTarget = realpathNative(targetPath);
           const allowed = configuredRoots.some((root: string) => {
             try {
-              const realRoot = realpathSync(resolveUserPath(root));
-              const rel = path.relative(realRoot, realTarget);
-              return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+              const realRoot = realpathNative(resolveUserPath(root));
+              return isWithinPhysicalPath(realTarget, realRoot);
             } catch {
               return false;
             }
