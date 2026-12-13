@@ -1,7 +1,8 @@
 import fs from 'node:fs/promises';
-import { existsSync, lstatSync, readdirSync, realpathSync, statSync, createWriteStream } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, statSync, createWriteStream } from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { isWithinPhysicalPath, physicalPath, realpathNative } from '../agent/workspaceBoundary.js';
 import { resolveUserPath } from '../utils/paths.js';
 import { loadCapabilityPackage } from '../provisioning/capabilityProvisioner.js';
 
@@ -30,28 +31,6 @@ function expandArchivePath(raw: string, baseRoot?: string): string {
   return path.resolve(baseRoot ? resolveUserPath(baseRoot) : process.cwd(), trimmed);
 }
 
-function canonicalArchivePath(target: string): string {
-  const resolved = path.resolve(target);
-  try {
-    return realpathSync(resolved);
-  } catch {
-    let current = resolved;
-    const missing: string[] = [];
-    for (let i = 0; i < 64; i++) {
-      const parent = path.dirname(current);
-      if (parent === current) break;
-      missing.unshift(path.basename(current));
-      current = parent;
-      try {
-        return path.join(realpathSync(current), ...missing);
-      } catch {
-        continue;
-      }
-    }
-    return resolved;
-  }
-}
-
 function assertArchiveScope(target: string, context?: ArchiveContext): void {
   if (!context || context.grantAllAccess === true) return;
   const configured = Array.isArray(context.workspacePaths)
@@ -63,12 +42,14 @@ function assertArchiveScope(target: string, context?: ArchiveContext): void {
       .filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
       .map(p => p.trim());
   if (roots.length === 0) return;
-  const physical = canonicalArchivePath(target);
+  const physical = physicalPath(target);
+  if (!physical) {
+    throw new Error(`Archive path resolves outside the selected workspace: ${target}`);
+  }
   for (const root of roots) {
     try {
-      const realRoot = realpathSync(resolveUserPath(root));
-      const rel = path.relative(realRoot, physical);
-      if (rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))) return;
+      const realRoot = realpathNative(resolveUserPath(root));
+      if (isWithinPhysicalPath(physical, realRoot)) return;
     } catch {
       continue;
     }
