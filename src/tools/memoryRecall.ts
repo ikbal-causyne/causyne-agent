@@ -15,6 +15,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { isWithinPhysicalPath, realpathNative } from '../agent/workspaceBoundary.js';
 import { episodicStore } from '../memory/episodicStore.js';
 import { foldSourceFileOutline } from '../memory/symbolFolder.js';
 import type { ObservationType } from '../memory/episodicTypes.js';
@@ -48,8 +49,7 @@ function expandOutlineHome(raw: string): string {
 }
 
 function isWithinOutlineRoot(root: string, candidate: string): boolean {
-  const rel = path.relative(root, candidate);
-  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+  return isWithinPhysicalPath(candidate, root);
 }
 
 interface MemoryRecallArgs {
@@ -255,10 +255,10 @@ export const memoryRecall = {
             ? context.workspacePaths.filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
             : [context?.parentLoop?.workspaceRoot, context?.workspaceRoot].filter((p): p is string => typeof p === 'string' && p.trim().length > 0);
           if (configuredRoots.length > 0) {
-            const realTarget = fs.realpathSync(targetPath);
+            const realTarget = realpathNative(targetPath);
             const allowed = configuredRoots.some((root) => {
               try {
-                return isWithinOutlineRoot(fs.realpathSync(path.resolve(expandOutlineHome(root))), realTarget);
+                return isWithinOutlineRoot(realpathNative(path.resolve(expandOutlineHome(root))), realTarget);
               } catch {
                 return false;
               }
