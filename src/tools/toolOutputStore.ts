@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { isSamePhysicalPath, isWithinPhysicalPath, realpathNative } from '../agent/workspaceBoundary.js';
 import { causyneHome } from '../utils/paths.js';
 
 export interface ToolOutputStoreConfig {
@@ -145,8 +146,9 @@ export class ToolOutputStore {
     if (!fs.existsSync(resolvedPath)) {
       throw new Error(`ToolOutputStore: Log file not found at ${resolvedPath}`);
     }
-    const relative = path.relative(fs.realpathSync(this.config.storageDir), fs.realpathSync(resolvedPath));
-    if (relative.startsWith(`..${path.sep}`) || relative === '..' || path.isAbsolute(relative)) {
+    const realStorage = realpathNative(this.config.storageDir);
+    const realTarget = realpathNative(resolvedPath);
+    if (isSamePhysicalPath(realTarget, realStorage) || !isWithinPhysicalPath(realTarget, realStorage)) {
       throw new Error('ToolOutputStore: Requested file is outside the output store');
     }
     const lines = fs.readFileSync(resolvedPath, 'utf8').split('\n');
