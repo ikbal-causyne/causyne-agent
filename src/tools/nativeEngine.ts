@@ -11,6 +11,7 @@ import {
 } from '../engines/registry.js';
 import { defaultEngineManifestUrl, installNativeEngine } from '../engines/installer.js';
 import { isAutonomousToolContext } from '../approvalPolicy.js';
+import { isWithinPhysicalPath, realpathNative } from '../agent/workspaceBoundary.js';
 import type {
   NativeEngineAction,
   NativeEngineAdapter,
@@ -67,8 +68,7 @@ function number(value: unknown, name: string, min: number, max: number): number 
 }
 
 function inside(root: string, target: string): boolean {
-  const relative = path.relative(root, target);
-  return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+  return isWithinPhysicalPath(target, root);
 }
 
 function nearestExisting(target: string): string {
@@ -85,7 +85,7 @@ function resolveExisting(root: string, value: string, name: string): string {
   const target = path.resolve(root, value);
   if (!fs.existsSync(target)) throw new Error(`${name} does not exist: ${value}`);
   if (!fs.statSync(target).isFile()) throw new Error(`${name} must be a file`);
-  const actual = fs.realpathSync(target);
+  const actual = realpathNative(target);
   if (!inside(root, actual)) throw new Error(`${name} must stay inside the workspace`);
   return actual;
 }
@@ -99,7 +99,7 @@ function resolveNew(root: string, value: string, name: string): string {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
   const existing = nearestExisting(path.dirname(target));
-  const actualBase = fs.realpathSync(existing);
+  const actualBase = realpathNative(existing);
   const actual = path.join(actualBase, path.relative(existing, target));
   if (!inside(root, actual)) throw new Error(`${name} must stay inside the workspace`);
   return actual;
@@ -115,7 +115,7 @@ function resolveForParams(root: string, value: string, name: string, isOutput: b
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
   const existing = nearestExisting(isOutput ? path.dirname(target) : target);
-  const actualBase = fs.realpathSync(existing);
+  const actualBase = realpathNative(existing);
   const actual = path.join(actualBase, path.relative(existing, target));
   if (!inside(root, actual)) throw new Error(`${name} must stay inside the workspace`);
   if (isOutput && fs.existsSync(actual)) throw new Error(`${name} already exists; select a new path`);
@@ -147,7 +147,7 @@ function workspaceFrom(context: ToolContext): string {
   const candidate = context.workspacePaths?.find((item): item is string => typeof item === 'string' && item.trim().length > 0)
     || (typeof loopRoot === 'string' && loopRoot.trim() ? loopRoot.trim() : undefined)
     || (typeof context.workspaceRoot === 'string' && context.workspaceRoot.trim() ? context.workspaceRoot.trim() : undefined);
-  return fs.realpathSync(path.resolve(candidate || process.cwd()));
+  return realpathNative(path.resolve(candidate || process.cwd()));
 }
 
 function normalizeSteps(value: unknown): NativeEngineStep[] | undefined {
@@ -426,7 +426,7 @@ export const nativeEngineTool = {
 
       const artifacts = invocation.artifacts.flatMap(file => {
         try {
-          const actual = fs.realpathSync(path.resolve(workspace, file));
+          const actual = realpathNative(path.resolve(workspace, file));
           return inside(workspace, actual) && fs.statSync(actual).isFile()
             ? [relativeArtifact(workspace, actual)]
             : [];
