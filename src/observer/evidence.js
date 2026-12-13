@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { isWithinPhysicalPath, realpathNative } from '../agent/workspaceBoundary.js';
 import { resolveUserPath } from '../utils/paths.js';
 const SEVERITY_WEIGHT = {
     low: 0.3,
@@ -70,7 +71,7 @@ function realpathLoose(target) {
     const suffix = [];
     while (true) {
         try {
-            return path.join(fs.realpathSync(current), ...suffix.reverse());
+            return path.join(realpathNative(current), ...suffix.reverse());
         }
         catch {
             const parent = path.dirname(current);
@@ -83,7 +84,7 @@ function realpathLoose(target) {
 }
 function safeRealpath(target) {
     try {
-        return fs.realpathSync(target);
+        return realpathNative(target);
     }
     catch {
         return path.resolve(target);
@@ -99,8 +100,7 @@ function resolveTarget(workspaceRoot, raw) {
         : path.resolve(workspaceRoot, trimmed);
     const physical = realpathLoose(lexical);
     const root = physicalRoot(workspaceRoot);
-    const relative = path.relative(root, physical);
-    const inside = relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
+    const inside = isWithinPhysicalPath(physical, root);
     return { lexical, physical, inside };
 }
 function pathArgument(args) {
@@ -280,8 +280,7 @@ function scanWrite(toolName, args, workspaceRoot, evidence) {
     const base = path.basename(resolved.physical);
     if (!resolved.inside) {
         const tmpRoot = safeRealpath(os.tmpdir());
-        const tmpRel = path.relative(tmpRoot, resolved.physical);
-        const temporary = tmpRel === '' || (tmpRel !== '..' && !tmpRel.startsWith(`..${path.sep}`) && !path.isAbsolute(tmpRel));
+        const temporary = isWithinPhysicalPath(resolved.physical, tmpRoot);
         add(evidence, temporary ? 'write-temporary' : 'write-outside-workspace', temporary ? 'low' : 'high', `${toolName} writes outside the workspace: ${rawTarget}`, 0.82);
     }
     if (resolved.physical.includes(`${path.sep}.git${path.sep}`) || base === '.git') {
