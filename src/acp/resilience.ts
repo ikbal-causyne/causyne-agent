@@ -176,7 +176,7 @@ export function isAcpAuthDetail(detail: string, numericCode?: number): boolean {
   ) {
     return true;
   }
-  if (numericCode === -32000 && lower.includes('auth')) return true;
+  if (numericCode === -32000 && !lower.includes('timeout') && !lower.includes('timed out')) return true;
   if (lower.includes('unauthorized') && (
     lower.includes('api')
     || lower.includes('key')
@@ -372,6 +372,10 @@ export function classifyAcpFailure(error: unknown): AcpFailureClassification {
     || lower.includes('network error')
     || lower.includes('agent process exited')
     || lower.includes('agent process failed')
+    || lower.includes('transport disconnected')
+    || lower.includes('acp transport closed')
+    || lower.includes('acp frame transport is closed')
+    || lower.includes('peer closed transport')
   ) {
     return withRetryAfter('transport', true);
   }
