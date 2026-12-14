@@ -108,13 +108,25 @@ function parseUsageMetrics(raw) {
     const rec = raw;
     const inputTokens = typeof rec.inputTokens === 'number'
         ? rec.inputTokens
-        : (typeof rec.input_tokens === 'number' ? rec.input_tokens : (typeof rec.prompt_tokens === 'number' ? rec.prompt_tokens : 0));
+        : (typeof rec.input_tokens === 'number'
+            ? rec.input_tokens
+            : (typeof rec.promptTokens === 'number'
+                ? rec.promptTokens
+                : (typeof rec.prompt_tokens === 'number' ? rec.prompt_tokens : 0)));
     const outputTokens = typeof rec.outputTokens === 'number'
         ? rec.outputTokens
-        : (typeof rec.output_tokens === 'number' ? rec.output_tokens : (typeof rec.completion_tokens === 'number' ? rec.completion_tokens : 0));
+        : (typeof rec.output_tokens === 'number'
+            ? rec.output_tokens
+            : (typeof rec.completionTokens === 'number'
+                ? rec.completionTokens
+                : (typeof rec.completion_tokens === 'number' ? rec.completion_tokens : 0)));
     const cachedReadTokens = typeof rec.cachedReadTokens === 'number'
         ? rec.cachedReadTokens
-        : (typeof rec.cache_read_input_tokens === 'number' ? rec.cache_read_input_tokens : undefined);
+        : (typeof rec.cachedTokens === 'number'
+            ? rec.cachedTokens
+            : (typeof rec.cachedPromptTokens === 'number'
+                ? rec.cachedPromptTokens
+                : (typeof rec.cache_read_input_tokens === 'number' ? rec.cache_read_input_tokens : undefined)));
     const cachedWriteTokens = typeof rec.cachedWriteTokens === 'number'
         ? rec.cachedWriteTokens
         : (typeof rec.cache_creation_input_tokens === 'number' ? rec.cache_creation_input_tokens : undefined);
@@ -1122,15 +1134,37 @@ export class AcpServer {
                 const parsed = parseUsageMetrics(event.usage ?? event);
                 if (parsed) {
                     const prev = this.turnUsages.get(session);
-                    this.turnUsages.set(session, prev
-                        ? {
+                    if (!prev) {
+                        this.turnUsages.set(session, parsed);
+                    }
+                    else if (event.type === 'usage_update') {
+                        // AgentLoop emits one usage_update per model call inside a turn.
+                        const nextCachedRead = parsed.cachedReadTokens !== undefined || prev.cachedReadTokens !== undefined
+                            ? (prev.cachedReadTokens ?? 0) + (parsed.cachedReadTokens ?? 0)
+                            : undefined;
+                        const nextCachedWrite = parsed.cachedWriteTokens !== undefined || prev.cachedWriteTokens !== undefined
+                            ? (prev.cachedWriteTokens ?? 0) + (parsed.cachedWriteTokens ?? 0)
+                            : undefined;
+                        const nextThought = parsed.thoughtTokens !== undefined || prev.thoughtTokens !== undefined
+                            ? (prev.thoughtTokens ?? 0) + (parsed.thoughtTokens ?? 0)
+                            : undefined;
+                        this.turnUsages.set(session, {
+                            inputTokens: prev.inputTokens + parsed.inputTokens,
+                            outputTokens: prev.outputTokens + parsed.outputTokens,
+                            ...(nextCachedRead !== undefined ? { cachedReadTokens: nextCachedRead } : {}),
+                            ...(nextCachedWrite !== undefined ? { cachedWriteTokens: nextCachedWrite } : {}),
+                            ...(nextThought !== undefined ? { thoughtTokens: nextThought } : {})
+                        });
+                    }
+                    else {
+                        this.turnUsages.set(session, {
                             inputTokens: Math.max(prev.inputTokens, parsed.inputTokens),
                             outputTokens: Math.max(prev.outputTokens, parsed.outputTokens),
                             ...(parsed.cachedReadTokens !== undefined ? { cachedReadTokens: parsed.cachedReadTokens } : (prev.cachedReadTokens !== undefined ? { cachedReadTokens: prev.cachedReadTokens } : {})),
                             ...(parsed.cachedWriteTokens !== undefined ? { cachedWriteTokens: parsed.cachedWriteTokens } : (prev.cachedWriteTokens !== undefined ? { cachedWriteTokens: prev.cachedWriteTokens } : {})),
                             ...(parsed.thoughtTokens !== undefined ? { thoughtTokens: parsed.thoughtTokens } : (prev.thoughtTokens !== undefined ? { thoughtTokens: prev.thoughtTokens } : {}))
-                        }
-                        : parsed);
+                        });
+                    }
                 }
                 return;
             }
@@ -1175,11 +1209,13 @@ export class AcpServer {
                     ? event.args
                     : {};
                 const tool = String(event.tool ?? 'tool');
+                const locations = extractLocations(args);
                 const toolCall = {
                     toolCallId,
                     title: toolTitle(tool, args),
                     kind: toolKind(tool),
                     status: 'pending',
+                    ...(locations ? { locations } : {}),
                     rawInput: args
                 };
                 const options = [
@@ -1333,7 +1369,11 @@ export class AcpServer {
         const all = [...byId.values()].sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));
         let offset = 0;
         if (params && typeof params.cursor === 'string' && params.cursor.trim()) {
-            const parsedOffset = Number.parseInt(params.cursor.trim(), 10);
+            const rawCursor = params.cursor.trim();
+            if (!/^\d+$/.test(rawCursor)) {
+                throw this.paramsError('Invalid pagination cursor');
+            }
+            const parsedOffset = Number(rawCursor);
             if (!Number.isSafeInteger(parsedOffset) || parsedOffset < 0) {
                 throw this.paramsError('Invalid pagination cursor');
             }
@@ -1541,6 +1581,18 @@ export class AcpServer {
         if (!forked)
             throw this.paramsError('Failed to fork session journal');
         const session = this.addSession(forked.id, cwd, title, source?.modeId ?? MODES.currentModeId);
+        if (source?.model)
+            session.model = source.model;
+        if (source?.variant)
+            session.variant = source.variant;
+        if (source?.mcpServers && source.mcpServers.length > 0) {
+            session.mcpServers = source.mcpServers.map((def) => ({
+                ...def,
+                args: Array.isArray(def.args) ? [...def.args] : [],
+                ...(def.env ? { env: { ...def.env } } : {})
+            }));
+            registerSessionMcpServers(session.id, session.mcpServers);
+        }
         return this.sessionResponse(session);
     }
     replayTranscript(session, messages) {
