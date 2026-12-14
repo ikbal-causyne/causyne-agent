@@ -62,6 +62,7 @@ export interface AcpTransport {
   readonly connected: boolean;
   readonly exitCode?: number | null;
   readonly stderrTail?: string;
+  clearStderrTail?(): void;
   start?(): void | Promise<void>;
   send(message: unknown): void;
   onMessage(handler: (message: unknown) => void): () => void;
