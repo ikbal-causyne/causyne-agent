@@ -135,7 +135,12 @@ export function isAcpAuthDetail(detail, numericCode) {
         || lower.includes('403 forbidden')) {
         return true;
     }
-    if (numericCode === -32000 && !lower.includes('timeout') && !lower.includes('timed out'))
+    if (numericCode === -32000 && (lower.includes('auth')
+        || lower.includes('sign in')
+        || lower.includes('signin')
+        || lower.includes('login')
+        || lower.includes('log in')
+        || lower.includes('credential')))
         return true;
     if (lower.includes('unauthorized') && (lower.includes('api')
         || lower.includes('key')

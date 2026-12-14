@@ -10,7 +10,9 @@ import { BUILTIN_PEER_PRESETS, testPeerHandshake } from '../src/acp/agentCatalog
 import { AgentLoop } from '../src/agentLoop.js';
 import { createSession, getSession, saveSessionMessages } from '../src/sessionJournal.js';
 import { peerAgentTool } from '../src/tools/peerAgent.js';
-import { peerProfilesPath } from '../src/acp/peerProfiles.js';
+import { peerProfilesPath, peerEnvironment } from '../src/acp/peerProfiles.js';
+import { extractAcpSessionVariants, normalizeAcpMcpServers } from '../src/acp/protocol.js';
+import { classifyAcpFailure } from '../src/acp/resilience.js';
 import { fileURLToPath } from 'node:url';
 import type { RequestDecisionRequest, RequestPermissionRequest, SessionUpdate } from '../src/acp/protocol.js';
 
@@ -619,4 +621,71 @@ test('testPeerHandshake scrubs extended gateway, relay, and remote secrets from 
   });
   assert.equal(res.ready, true, res.error || 'expected handshake to succeed without leaked secrets');
   assert.equal(res.agentInfo?.name, 'env-clean');
+});
+
+test('peerEnvironment, protocol normalizers, and resilience classifier harden secrets, prototype keys, and pluggable transport drops', () => {
+  const env = peerEnvironment({
+    id: 'custom-peer',
+    label: 'Custom',
+    command: 'custom-cli',
+    args: ['acp'],
+    cwd: null,
+    policy: 'workspace',
+    timeoutSeconds: 60,
+    env: {
+      OPENAI_API_KEY: 'sk-keep',
+      CAUSYNE_GATEWAY_TOKEN: 'secret-gw',
+      CAUSYNE_REMOTE_SECRET: 'secret-remote',
+      CAUSYNE_RELAY_TOKEN: 'secret-relay'
+    }
+  });
+  assert.equal(env.OPENAI_API_KEY, 'sk-keep');
+  assert.equal(env.CAUSYNE_GATEWAY_TOKEN, undefined);
+  assert.equal(env.CAUSYNE_REMOTE_SECRET, undefined);
+  assert.equal(env.CAUSYNE_RELAY_TOKEN, undefined);
+
+  const normalizedMcp = normalizeAcpMcpServers([
+    {
+      name: 'stdio-srv',
+      command: 'node',
+      args: ['server.js'],
+      env: [
+        { name: 'GOOD_KEY', value: 'ok' },
+        { name: '__proto__', value: 'polluted' },
+        { name: 'BAD\0KEY', value: 'x' },
+        { name: 'BAD_VAL', value: 'a\0b' }
+      ]
+    }
+  ]);
+  assert.equal(normalizedMcp.length, 1);
+  assert.deepEqual(normalizedMcp[0]?.env, [{ name: 'GOOD_KEY', value: 'ok' }]);
+
+  const variants = extractAcpSessionVariants({
+    configOptions: [
+      {
+        id: 'thought_level',
+        category: 'thought_level',
+        currentValue: '__proto__',
+        options: [{ value: 'low' }, { value: 'high' }]
+      }
+    ]
+  });
+  assert.equal(variants?.currentValue, undefined);
+  assert.deepEqual(variants?.options.map((o) => o.value), ['low', 'high']);
+
+  const authErr = Object.assign(new Error('Sign in required'), { code: -32000 });
+  assert.equal(classifyAcpFailure(authErr).category, 'auth');
+  assert.equal(classifyAcpFailure(authErr).transient, false);
+
+  const socketErr32000 = Object.assign(new Error('AI_APICallError: Cannot connect to API: The socket connection was closed unexpectedly.'), { code: -32000 });
+  assert.equal(classifyAcpFailure(socketErr32000).category, 'stream_closed');
+  assert.equal(classifyAcpFailure(socketErr32000).transient, true);
+
+  const frameDrop = classifyAcpFailure(new Error('ACP frame transport is closed'));
+  assert.equal(frameDrop.category, 'transport');
+  assert.equal(frameDrop.transient, true);
+
+  const peerDrop = classifyAcpFailure(new Error('peer closed transport'));
+  assert.equal(peerDrop.category, 'transport');
+  assert.equal(peerDrop.transient, true);
 });
