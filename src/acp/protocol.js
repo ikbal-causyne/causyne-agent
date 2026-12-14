@@ -38,6 +38,7 @@ export const ACP_ERROR_CODES = {
     RESOURCE_NOT_FOUND: -32002,
     REQUEST_CANCELLED: -32800
 };
+const FORBIDDEN_PROTOCOL_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 function normalizeAcpKvPairs(raw) {
     if (Array.isArray(raw)) {
         const pairs = [];
@@ -45,7 +46,12 @@ function normalizeAcpKvPairs(raw) {
             if (!item || typeof item !== 'object')
                 continue;
             const obj = item;
-            if (typeof obj.name === 'string' && obj.name.length > 0 && typeof obj.value === 'string') {
+            if (typeof obj.name === 'string'
+                && obj.name.length > 0
+                && !obj.name.includes('\0')
+                && !FORBIDDEN_PROTOCOL_KEYS.has(obj.name)
+                && typeof obj.value === 'string'
+                && !obj.value.includes('\0')) {
                 pairs.push({ name: obj.name, value: obj.value });
             }
         }
@@ -54,7 +60,11 @@ function normalizeAcpKvPairs(raw) {
     if (raw && typeof raw === 'object') {
         const pairs = [];
         for (const [k, v] of Object.entries(raw)) {
-            if (k.length > 0 && typeof v === 'string') {
+            if (k.length > 0
+                && !k.includes('\0')
+                && !FORBIDDEN_PROTOCOL_KEYS.has(k)
+                && typeof v === 'string'
+                && !v.includes('\0')) {
                 pairs.push({ name: k, value: v });
             }
         }
@@ -335,8 +345,9 @@ export function extractAcpSessionVariants(payload) {
                 pushChoice(entryObj.value ?? entryObj.id, entryObj.name ?? entryObj.label, entryObj.description);
             }
         }
-        const currentValue = typeof opt.currentValue === 'string' && opt.currentValue.trim() && opt.currentValue.length <= 80
-            ? opt.currentValue.trim()
+        const rawCurrent = typeof opt.currentValue === 'string' ? opt.currentValue.trim() : '';
+        const currentValue = rawCurrent && rawCurrent.length <= 80 && !FORBIDDEN_KEYS.has(rawCurrent)
+            ? rawCurrent
             : undefined;
         if (choices.length > 0 || currentValue) {
             return {

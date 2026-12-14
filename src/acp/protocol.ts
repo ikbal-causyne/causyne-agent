@@ -265,13 +265,22 @@ export interface McpServer {
   headers?: McpServerHeader[];
 }
 
+const FORBIDDEN_PROTOCOL_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 function normalizeAcpKvPairs(raw: unknown): Array<{ name: string; value: string }> {
   if (Array.isArray(raw)) {
     const pairs: Array<{ name: string; value: string }> = [];
     for (const item of raw) {
       if (!item || typeof item !== 'object') continue;
       const obj = item as Record<string, unknown>;
-      if (typeof obj.name === 'string' && obj.name.length > 0 && typeof obj.value === 'string') {
+      if (
+        typeof obj.name === 'string'
+        && obj.name.length > 0
+        && !obj.name.includes('\0')
+        && !FORBIDDEN_PROTOCOL_KEYS.has(obj.name)
+        && typeof obj.value === 'string'
+        && !obj.value.includes('\0')
+      ) {
         pairs.push({ name: obj.name, value: obj.value });
       }
     }
@@ -280,7 +289,13 @@ function normalizeAcpKvPairs(raw: unknown): Array<{ name: string; value: string 
   if (raw && typeof raw === 'object') {
     const pairs: Array<{ name: string; value: string }> = [];
     for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-      if (k.length > 0 && typeof v === 'string') {
+      if (
+        k.length > 0
+        && !k.includes('\0')
+        && !FORBIDDEN_PROTOCOL_KEYS.has(k)
+        && typeof v === 'string'
+        && !v.includes('\0')
+      ) {
         pairs.push({ name: k, value: v });
       }
     }
@@ -894,8 +909,9 @@ export function extractAcpSessionVariants(payload: unknown): AcpDiscoveredVarian
       }
     }
 
-    const currentValue = typeof opt.currentValue === 'string' && opt.currentValue.trim() && opt.currentValue.length <= 80
-      ? opt.currentValue.trim()
+    const rawCurrent = typeof opt.currentValue === 'string' ? opt.currentValue.trim() : '';
+    const currentValue = rawCurrent && rawCurrent.length <= 80 && !FORBIDDEN_KEYS.has(rawCurrent)
+      ? rawCurrent
       : undefined;
     if (choices.length > 0 || currentValue) {
       return {
