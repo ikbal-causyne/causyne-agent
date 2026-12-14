@@ -1,9 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { causyneHome } from '../utils/paths.js';
+import { realpathNative } from '../agent/workspaceBoundary.js';
 import { isBlockedWorkspaceRoot } from '../sandboxPolicy.js';
 import { atomicWriteSecretFileSync } from '../configVault.js';
 import { getPresetProfile, BUILTIN_PEER_PRESETS } from './agentCatalog.js';
+import { scrubGatewayEnv } from './transport.js';
 
 export type PeerPolicy = 'read-only' | 'ask' | 'workspace';
 
@@ -75,7 +77,7 @@ function parseProfile(raw: unknown): PeerProfile | null {
     const resolved = path.resolve(record.cwd.trim());
     if (isBlockedWorkspaceRoot(resolved)) return null;
     try {
-      const real = fs.realpathSync(resolved);
+      const real = realpathNative(resolved);
       if (isBlockedWorkspaceRoot(real)) return null;
       if (!fs.statSync(real).isDirectory()) return null;
       cwd = real;
@@ -234,5 +236,5 @@ export function peerEnvironment(profile: PeerProfile): NodeJS.ProcessEnv {
     if (!ENV_NAME.test(name) || typeof value !== 'string' || value.includes('\0')) continue;
     env[name] = value;
   }
-  return env;
+  return scrubGatewayEnv(env);
 }
