@@ -559,6 +559,22 @@ export class AgentLoop {
         // Set only on a delegated subagent loop; null means "the full catalogue".
         this.toolScope = null;
         this._inModelCall = false;
+        this._steeringQueue = [];
+    }
+    /**
+     * Queue a mid-turn steering directive to be injected at the next turn-safe
+     * model boundary without splitting assistant tool_call / tool result batches.
+     */
+    injectSteering(message) {
+        const clean = typeof message === 'string' ? message.trim().slice(0, 200_000) : '';
+        if (!clean)
+            return false;
+        if (!Array.isArray(this._steeringQueue))
+            this._steeringQueue = [];
+        if (this._steeringQueue.length >= 16)
+            this._steeringQueue.shift();
+        this._steeringQueue.push(clean);
+        return true;
     }
     /** True when this loop's own conversation scope has a standing approval. */
     isAlwaysAllowed(toolName) {
@@ -2227,6 +2243,13 @@ export class AgentLoop {
                 if (this._recoveryNote) {
                     this.messages.push({ role: 'system', content: this._recoveryNote });
                     this._recoveryNote = null;
+                }
+                if (Array.isArray(this._steeringQueue) && this._steeringQueue.length > 0) {
+                    const steeringBatch = this._steeringQueue.splice(0);
+                    this.messages.push({
+                        role: 'user',
+                        content: `[Steering Update]\n${steeringBatch.join('\n')}`
+                    });
                 }
                 // --- V8 MEMORY ARCHITECTURE: DECAY → WINDOW → REAL COMPACTION ---
                 // The window is no longer only a view over an ever-growing array. Old
