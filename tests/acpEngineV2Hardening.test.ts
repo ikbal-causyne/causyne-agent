@@ -5,13 +5,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { AcpClient, AcpPromptEchoFilter } from '../src/acp/client.js';
 import { AcpServer } from '../src/acp/server.js';
-import { createLinkedAcpTransports, scrubGatewayEnv } from '../src/acp/transport.js';
-import { BUILTIN_PEER_PRESETS } from '../src/acp/agentCatalog.js';
+import { createLinkedAcpTransports, scrubGatewayEnv, StdioAcpTransport } from '../src/acp/transport.js';
+import { BUILTIN_PEER_PRESETS, testPeerHandshake } from '../src/acp/agentCatalog.js';
+import { AgentLoop } from '../src/agentLoop.js';
 import { createSession, getSession, saveSessionMessages } from '../src/sessionJournal.js';
 import { peerAgentTool } from '../src/tools/peerAgent.js';
 import { peerProfilesPath } from '../src/acp/peerProfiles.js';
 import { fileURLToPath } from 'node:url';
-import type { RequestDecisionRequest, SessionUpdate } from '../src/acp/protocol.js';
+import type { RequestDecisionRequest, RequestPermissionRequest, SessionUpdate } from '../src/acp/protocol.js';
 
 const fixturePeerPath = fileURLToPath(new URL('./fixtures/fakeAcpAgent.js', import.meta.url));
 
@@ -298,4 +299,324 @@ test('AcpClient preserves cached-login presets, settles unfinished activity clea
   );
   assert.equal(delegated.success, true);
   assert.ok(progressEvents.some((ev) => ev.type === 'peer_progress' && ev.peer === 'stream-peer'));
+});
+
+test('AcpClient delivers concurrent session/load replays, scopes permission stall-pause per session, and avoids fallback error masking', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'causyne-acp-bugs123-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const { clientTransport, serverTransport } = createLinkedAcpTransports();
+  const seenMethods: string[] = [];
+  const origReceive = serverTransport.receiveFrame.bind(serverTransport);
+  serverTransport.receiveFrame = (frame) => {
+    try {
+      const parsed = typeof frame === 'string' ? JSON.parse(frame) : frame;
+      if (parsed && typeof parsed === 'object' && 'method' in parsed && typeof (parsed as { method?: unknown }).method === 'string') {
+        seenMethods.push((parsed as { method: string }).method);
+      }
+    } catch {
+      // ignore non-JSON test frames
+    }
+    origReceive(frame);
+  };
+
+  let releaseA: (() => void) | null = null;
+  let releaseB: (() => void) | null = null;
+  let releasePermA: (() => void) | null = null;
+  const server = new AcpServer({
+    transport: serverTransport,
+    allowMultiWorkspace: true,
+    allowedWorkspaces: [dir],
+    loopFactory: ({ sink, userPrompt }) => ({
+      setAutonomyMode() {},
+      waitForDecision: async () => null,
+      handleApprovalResponse() { releaseA?.(); },
+      abort() {
+        if (userPrompt.includes('sessionA')) releaseA?.();
+        if (userPrompt.includes('sessionB')) releaseB?.();
+      },
+      async run() {
+        if (userPrompt.includes('sessionA')) {
+          sink.send(JSON.stringify({
+            type: 'approval_request',
+            toolCallId: 'perm-a',
+            tool: 'sysRun',
+            args: { command: 'echo ok' }
+          }));
+          await new Promise<void>((r) => { releaseA = r; });
+          sink.send(JSON.stringify({ type: 'agent_message', content: 'A done' }));
+        } else {
+          await new Promise<void>((r) => { releaseB = r; });
+        }
+      }
+    }) as any
+  });
+  server.start();
+  t.after(() => server.stop());
+
+  const replayedForB: SessionUpdate[] = [];
+  const foreignUpdates: SessionUpdate[] = [];
+  let sidB = '';
+  const client = new AcpClient({
+    cwd: dir,
+    transport: clientTransport,
+    allowConcurrentPrompts: true,
+    inactivityTimeoutMs: 120,
+    promptTimeoutMs: 2_000,
+    extendWhileActive: false,
+    permissionHandler: async () => {
+      await new Promise<void>((r) => { releasePermA = r; });
+      return { outcome: 'selected', optionId: 'allow_once' };
+    },
+    onUpdate: (sid, upd) => {
+      if (sid === sidB) replayedForB.push(upd);
+      if (sid === 'rogue-session-id') foreignUpdates.push(upd);
+    }
+  });
+  t.after(() => client.close());
+
+  await client.start();
+  const sidA = await client.newSession(dir, []);
+  sidB = await client.newSession(dir, []);
+  saveSessionMessages(sidB, [
+    { role: 'user', content: 'persisted question' },
+    { role: 'assistant', content: 'persisted answer' }
+  ]);
+  await client.closeSession(sidB);
+
+  // Bug #3: INVALID_PARAMS on set_config_option must NOT issue a redundant set_model call.
+  seenMethods.length = 0;
+  await assert.rejects(
+    () => client.setSessionModel(sidA, 'x'.repeat(250)),
+    /set_config_option failed/i
+  );
+  assert.deepEqual(seenMethods, ['session/set_config_option']);
+
+  // Bug #1 & #2: While sidA is prompting and paused on a permission request:
+  // - loadSession(sidB) still receives its replayed transcript updates
+  // - rogue unknown session updates are still dropped
+  // - a stalled prompt on sidB still fires its own 120ms inactivity timeout
+  const promptA = client.prompt(sidA, 'sessionA');
+  await new Promise((r) => setTimeout(r, 30));
+
+  await client.loadSession(sidB, dir);
+  serverTransport.send({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 'rogue-session-id',
+      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'rogue' } }
+    }
+  });
+  await new Promise((r) => setTimeout(r, 25));
+  assert.ok(replayedForB.length >= 2, `expected replayed updates for sidB, got ${replayedForB.length}`);
+  assert.equal(foreignUpdates.length, 0);
+
+  const startedB = Date.now();
+  await assert.rejects(
+    () => client.prompt(sidB, 'sessionB'),
+    /stalled/i
+  );
+  const elapsedB = Date.now() - startedB;
+  assert.ok(elapsedB < 1000, `stalled sidB should time out on inactivity (~120ms), took ${elapsedB}ms`);
+
+  releasePermA?.();
+  releaseA?.();
+  releaseB?.();
+  const resA = await promptA;
+  assert.equal(resA.stopReason, 'end_turn');
+});
+
+test('StdioAcpTransport clears stale Turn-1 stderr on Turn 2 and inspectPeerDiagnostics detects closed transport', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'causyne-acp-bug4-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const script = `
+    process.stdin.setEncoding('utf8');
+    let buf = '';
+    process.stdin.on('data', (chunk) => {
+      buf += chunk;
+      let idx;
+      while ((idx = buf.indexOf('\\n')) >= 0) {
+        const line = buf.slice(0, idx).trim();
+        buf = buf.slice(idx + 1);
+        if (!line) continue;
+        const msg = JSON.parse(line);
+        if (msg.method === 'initialize') {
+          process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: {}, agentInfo: { name: 'stderr-peer', version: '1.0' } } }) + '\\n');
+        } else if (msg.method === 'session/new') {
+          process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 's1' } }) + '\\n');
+        } else if (msg.method === 'session/prompt') {
+          const text = msg.params?.prompt?.[0]?.text || '';
+          if (text === 'turn1') {
+            process.stderr.write('STALE_TURN1_STDERR\\n');
+            process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 's1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok1' } } } }) + '\\n');
+            process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } }) + '\\n');
+          } else {
+            process.exit(1);
+          }
+        }
+      }
+    });
+  `;
+  const transport = new StdioAcpTransport({
+    command: process.execPath,
+    args: ['-e', script],
+    cwd: dir
+  });
+  const client = new AcpClient({ transport, cwd: dir });
+  t.after(() => client.close());
+
+  await client.start();
+  const sid = await client.newSession(dir, []);
+  const res1 = await client.prompt(sid, 'turn1');
+  assert.equal(res1.text, 'ok1');
+
+  await assert.rejects(
+    () => client.prompt(sid, 'turn2'),
+    (err: unknown) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      assert.equal(msg.includes('STALE_TURN1_STDERR'), false, `stale Turn-1 stderr leaked: ${msg}`);
+      assert.match(msg, /exit code 1/i);
+      return true;
+    }
+  );
+  const diag = client.inspectPeerDiagnostics(sid);
+  assert.ok(diag && /exited/i.test(diag));
+});
+
+test('AcpServer accumulates AgentLoop usage_update fields, preserves fork config, validates list cursor, includes approval locations, and supports live AgentLoop steering', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'causyne-acp-bugs567-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const { clientTransport, serverTransport } = createLinkedAcpTransports();
+  const seenPermReqs: RequestPermissionRequest[] = [];
+  const sampleFile = path.join(dir, 'target.txt');
+  const server = new AcpServer({
+    transport: serverTransport,
+    allowMultiWorkspace: true,
+    allowedWorkspaces: [dir],
+    loopFactory: ({ sink }) => ({
+      setAutonomyMode() {},
+      waitForDecision: async () => null,
+      handleApprovalResponse() {},
+      abort() {},
+      async run() {
+        sink.send(JSON.stringify({
+          type: 'usage_update',
+          inputTokens: 1000,
+          outputTokens: 150,
+          cachedTokens: 300
+        }));
+        sink.send(JSON.stringify({
+          type: 'usage_update',
+          usage: {
+            promptTokens: 600,
+            completionTokens: 90,
+            cachedPromptTokens: 200
+          }
+        }));
+        sink.send(JSON.stringify({
+          type: 'approval_request',
+          toolCallId: 'perm-loc-1',
+          tool: 'fs_write',
+          args: { path: sampleFile, content: 'hello' }
+        }));
+        await new Promise((r) => setTimeout(r, 25));
+        sink.send(JSON.stringify({ type: 'agent_message', content: 'completed' }));
+      }
+    }) as any
+  });
+  server.start();
+  t.after(() => server.stop());
+
+  const client = new AcpClient({
+    cwd: dir,
+    transport: clientTransport,
+    permissionHandler: async (req) => {
+      seenPermReqs.push(req);
+      return { outcome: 'selected', optionId: 'allow_once' };
+    }
+  });
+  t.after(() => client.close());
+
+  await client.start();
+  const sid = await client.newSession(dir, []);
+  await client.setSessionModel(sid, 'gpt-5');
+  await client.setSessionConfigOption(sid, 'thought_level', 'high');
+
+  const forked = await client.forkSession(sid, dir);
+  assert.equal(forked.models?.currentModelId, 'gpt-5');
+  assert.equal(
+    forked.configOptions?.find((c) => c.id === 'thought_level')?.currentValue,
+    'high'
+  );
+
+  await assert.rejects(
+    () => client.listSessions({ cwd: dir, cursor: '0abc' }),
+    /Invalid pagination cursor/i
+  );
+
+  const promptRes = await client.prompt(sid, 'run turn');
+  assert.equal(promptRes.stopReason, 'end_turn');
+  assert.deepEqual(promptRes.usage, {
+    inputTokens: 1600,
+    outputTokens: 240,
+    cachedReadTokens: 500
+  });
+  assert.equal(seenPermReqs.length, 1);
+  assert.deepEqual(seenPermReqs[0]?.toolCall.locations, [{ path: sampleFile }]);
+
+  // Bug #6: Real AgentLoop implements bounded injectSteering()
+  const realLoop = new AgentLoop(null, 'steer-unit', 'initial', { workspaceRoot: dir, ephemeralSession: true });
+  assert.equal(typeof realLoop.injectSteering, 'function');
+  assert.equal(realLoop.injectSteering('   '), false);
+  assert.equal(realLoop.injectSteering('prioritize unit tests'), true);
+  assert.deepEqual(realLoop._steeringQueue, ['prioritize unit tests']);
+});
+
+test('testPeerHandshake scrubs extended gateway, relay, and remote secrets from child env', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'causyne-acp-bug8-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const script = `
+    process.stdin.setEncoding('utf8');
+    let buf = '';
+    process.stdin.on('data', (chunk) => {
+      buf += chunk;
+      let idx;
+      while ((idx = buf.indexOf('\\n')) >= 0) {
+        const line = buf.slice(0, idx).trim();
+        buf = buf.slice(idx + 1);
+        if (!line) continue;
+        const msg = JSON.parse(line);
+        if (msg.method === 'initialize') {
+          const leaked = Object.keys(process.env).filter((k) =>
+            /^(causyne_gateway_token|causyne_remote_secret|causyne_relay_token|causyne_skybridge_token)$/i.test(k)
+          );
+          if (leaked.length > 0) {
+            process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, error: { code: -32603, message: 'leaked: ' + leaked.join(',') } }) + '\\n');
+          } else {
+            process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: {}, agentInfo: { name: 'env-clean', version: '1.0' } } }) + '\\n');
+          }
+        } else if (msg.method === 'session/new') {
+          process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 's-env' } }) + '\\n');
+        }
+      }
+    });
+  `;
+  const res = await testPeerHandshake({
+    command: process.execPath,
+    args: ['-e', script],
+    cwd: dir,
+    timeoutMs: 5_000,
+    env: {
+      CAUSYNE_GATEWAY_TOKEN: 'secret-gw',
+      CAUSYNE_REMOTE_SECRET: 'secret-remote',
+      CAUSYNE_RELAY_TOKEN: 'secret-relay',
+      CAUSYNE_SKYBRIDGE_TOKEN: 'secret-sky'
+    }
+  });
+  assert.equal(res.ready, true, res.error || 'expected handshake to succeed without leaked secrets');
+  assert.equal(res.agentInfo?.name, 'env-clean');
 });
