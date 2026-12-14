@@ -128,6 +128,7 @@ interface PendingRequest {
   inactivityTimer?: NodeJS.Timeout | undefined;
   snifferInterval?: NodeJS.Timeout | undefined;
   method: string;
+  sessionId?: string | undefined;
   cleanup?: (() => void) | undefined;
   notifyActivity?: (() => void) | undefined;
 }
@@ -167,7 +168,9 @@ export class AcpClient {
   private readonly pendingPermissions = new Map<string | number, PendingPermissionEntry>();
   private readonly openToolCalls = new Map<string, number>();
   private readonly activePrompts = new Map<string, number>();
-  private activePermissionRequests = 0;
+  private readonly loadingSessions = new Set<string>();
+  private readonly knownSessions = new Set<string>();
+  private readonly activePermissionRequestsBySession = new Map<string, number>();
   private nextId = 1;
   private closed = false;
   private exitError: Error | null = null;
@@ -310,7 +313,13 @@ export class AcpClient {
       this.transport = transport;
       const unsubMsg = transport.onMessage((message) => {
         if (this.closed || this.exitError) return;
-        this.notifyPendingActivity();
+        const msgParams = message && typeof message === 'object' && 'params' in message
+          ? (message as { params?: unknown }).params
+          : undefined;
+        const msgSessionId = msgParams && typeof msgParams === 'object' && 'sessionId' in msgParams && typeof (msgParams as { sessionId?: unknown }).sessionId === 'string'
+          ? (msgParams as { sessionId: string }).sessionId
+          : undefined;
+        this.notifyPendingActivity(msgSessionId);
         try {
           this.handleParsedMessage(message);
         } catch (error) {
@@ -421,8 +430,41 @@ export class AcpClient {
     if (!result || typeof result.sessionId !== 'string' || !result.sessionId.trim() || result.sessionId.includes('\0')) {
       throw new Error('agent did not return a session id');
     }
+    this.trackKnownSession(result.sessionId);
     this.recordSessionModels(result.sessionId, result);
     return result.sessionId;
+  }
+
+  private trackKnownSession(sessionId: string): void {
+    if (!this.knownSessions.has(sessionId) && this.knownSessions.size >= MAX_TRACKED_SESSIONS) {
+      const oldest = this.knownSessions.keys().next().value;
+      if (oldest !== undefined) this.knownSessions.delete(oldest);
+    }
+    this.knownSessions.add(sessionId);
+  }
+
+  private get activePermissionRequests(): number {
+    let total = 0;
+    for (const count of this.activePermissionRequestsBySession.values()) total += count;
+    return total;
+  }
+
+  private incrementPermissionRequest(sessionId: string): void {
+    this.activePermissionRequestsBySession.set(
+      sessionId,
+      (this.activePermissionRequestsBySession.get(sessionId) ?? 0) + 1
+    );
+  }
+
+  private decrementPermissionRequest(sessionId: string): void {
+    const next = (this.activePermissionRequestsBySession.get(sessionId) ?? 0) - 1;
+    if (next <= 0) this.activePermissionRequestsBySession.delete(sessionId);
+    else this.activePermissionRequestsBySession.set(sessionId, next);
+  }
+
+  private hasActivePermissionRequest(sessionId?: string): boolean {
+    if (!sessionId) return this.activePermissionRequestsBySession.size > 0;
+    return (this.activePermissionRequestsBySession.get(sessionId) ?? 0) > 0;
   }
 
   async authenticate(methodId: string, params: Record<string, unknown> = {}, signal?: AbortSignal): Promise<unknown> {
@@ -448,6 +490,21 @@ export class AcpClient {
         this.latestSessionModels = updated;
       }
     };
+    const isMethodFallbackError = (err: unknown): boolean => {
+      const code = typeof err === 'object' && err !== null && 'code' in err
+        ? (err as { code?: unknown }).code
+        : undefined;
+      if (code === ACP_ERROR_CODES.METHOD_NOT_FOUND) return true;
+      if (
+        code === ACP_ERROR_CODES.INVALID_PARAMS
+        || code === ACP_ERROR_CODES.AUTH_REQUIRED
+        || code === ACP_ERROR_CODES.RESOURCE_NOT_FOUND
+      ) {
+        return false;
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      return /method not found|unknown method|unsupported method|not implemented/i.test(msg);
+    };
     if (state.usesConfigOption) {
       try {
         const res = await this.request<unknown>(ACP_METHODS.SET_CONFIG_OPTION, {
@@ -458,7 +515,7 @@ export class AcpClient {
         applyCurrent(res);
         return;
       } catch (err: unknown) {
-        if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+        if (signal?.aborted || (err instanceof Error && err.name === 'AbortError') || !isMethodFallbackError(err)) {
           throw err;
         }
         const res = await this.request<unknown>(ACP_METHODS.SET_MODEL, {
@@ -543,9 +600,15 @@ export class AcpClient {
     if (mcpServers !== undefined) {
       payload.mcpServers = normalizeAcpMcpServers(mcpServers);
     }
-    const res = await this.request<LoadSessionResponse>(ACP_METHODS.LOAD, payload, 30_000, signal);
-    this.recordSessionModels(sessionId, res);
-    return res;
+    this.loadingSessions.add(sessionId);
+    try {
+      const res = await this.request<LoadSessionResponse>(ACP_METHODS.LOAD, payload, 30_000, signal);
+      this.trackKnownSession(sessionId);
+      this.recordSessionModels(sessionId, res);
+      return res;
+    } finally {
+      this.loadingSessions.delete(sessionId);
+    }
   }
 
   async resumeSession(
@@ -568,6 +631,7 @@ export class AcpClient {
       payload.mcpServers = normalizeAcpMcpServers(mcpServers);
     }
     const res = await this.request<ResumeSessionResponse>(ACP_METHODS.RESUME, payload, 30_000, signal);
+    this.trackKnownSession(sessionId);
     this.recordSessionModels(sessionId, res);
     return res;
   }
@@ -616,6 +680,7 @@ export class AcpClient {
     if (cwd !== undefined) payload.cwd = cwd;
     const res = await this.request<ForkSessionResponse>(ACP_METHODS.FORK, payload, 30_000, signal);
     if (res && typeof res.sessionId === 'string' && res.sessionId.trim()) {
+      this.trackKnownSession(res.sessionId);
       this.recordSessionModels(res.sessionId, res);
     }
     return res;
@@ -626,6 +691,9 @@ export class AcpClient {
       throw new Error('closeSession requires a non-empty sessionId');
     }
     await this.request<Record<string, never>>(ACP_METHODS.CLOSE, { sessionId }, 30_000, signal);
+    this.knownSessions.delete(sessionId);
+    this.loadingSessions.delete(sessionId);
+    this.activePermissionRequestsBySession.delete(sessionId);
     this.sessionModels.delete(sessionId);
     this.sessionVariants.delete(sessionId);
     this.clearOpenToolCalls(sessionId);
@@ -636,6 +704,9 @@ export class AcpClient {
       throw new Error('deleteSession requires a non-empty sessionId');
     }
     const res = await this.request<DeleteSessionResponse>(ACP_METHODS.DELETE, { sessionId }, 30_000, signal);
+    this.knownSessions.delete(sessionId);
+    this.loadingSessions.delete(sessionId);
+    this.activePermissionRequestsBySession.delete(sessionId);
     this.sessionModels.delete(sessionId);
     this.sessionVariants.delete(sessionId);
     this.clearOpenToolCalls(sessionId);
@@ -740,12 +811,15 @@ export class AcpClient {
     const generation = ++this.promptGeneration;
     this.activePrompts.set(sessionId, generation);
     // Diagnostic text from an earlier turn must not cancel this prompt.
-    this.stderrTail = '';
+    if (this.activePrompts.size <= 1) {
+      this.stderrTail = '';
+      this.transport?.clearStderrTail?.();
+    }
     const blocks: ContentBlock[] = typeof input === 'string' ? [{ type: 'text', text: input }] : input;
     let collected = '';
     const collector = (update: SessionUpdate): void => {
       if (signal?.aborted) return;
-      this.notifyPendingActivity();
+      this.notifyPendingActivity(sessionId);
       // handleParsedMessage already notifies options.onUpdate for this session.
       if (
         update.sessionUpdate === 'agent_message_chunk' &&
@@ -759,7 +833,7 @@ export class AcpClient {
     };
     const listener = (sessionIdFromEvent: string, update: SessionUpdate): void => {
       if (signal?.aborted) return;
-      this.notifyPendingActivity();
+      this.notifyPendingActivity(sessionIdFromEvent);
       if (sessionIdFromEvent === sessionId) collector(update);
     };
     this.updateListeners.add(listener);
@@ -900,6 +974,9 @@ export class AcpClient {
     this.buffer = '';
     this.openToolCalls.clear();
     this.activePrompts.clear();
+    this.loadingSessions.clear();
+    this.knownSessions.clear();
+    this.activePermissionRequestsBySession.clear();
     this.abandonedRpcIds.clear();
     for (const waiter of [...this.lateResponseWaiters]) waiter();
     this.lateResponseWaiters.clear();
@@ -1053,7 +1130,11 @@ export class AcpClient {
         typeof params.update === 'object' &&
         !Array.isArray(params.update)
       ) {
-        if (this.activePrompts.size > 0 && !this.activePrompts.has(params.sessionId)) return;
+        const isAllowedConcurrent = this.options.allowConcurrentPrompts === true && this.knownSessions.has(params.sessionId);
+        const isTrackedSession = this.activePrompts.has(params.sessionId)
+          || this.loadingSessions.has(params.sessionId)
+          || isAllowedConcurrent;
+        if (this.activePrompts.size > 0 && !isTrackedSession) return;
         this.recordSessionModels(params.sessionId, params.update);
         this.trackToolCall(params.sessionId, params.update);
         for (const listener of [...this.updateListeners]) {
@@ -1090,7 +1171,7 @@ export class AcpClient {
         });
         return;
       }
-      this.activePermissionRequests++;
+      this.incrementPermissionRequest(reqSessionId);
       let responded = false;
       const replyDecision = (result: RequestDecisionResponse): void => {
         if (responded) return;
@@ -1119,8 +1200,8 @@ export class AcpClient {
         replyDecision({ cancelled: true });
       } finally {
         this.pendingPermissions.delete(request.id);
-        this.activePermissionRequests = Math.max(0, this.activePermissionRequests - 1);
-        this.notifyPendingActivity();
+        this.decrementPermissionRequest(reqSessionId);
+        this.notifyPendingActivity(reqSessionId);
       }
       return;
     }
@@ -1135,7 +1216,7 @@ export class AcpClient {
         });
         return;
       }
-      this.activePermissionRequests++;
+      this.incrementPermissionRequest(reqSessionId);
       let responded = false;
       const replyPermission = (outcome: RequestPermissionResponse['outcome']): void => {
         if (responded) return;
@@ -1187,8 +1268,8 @@ export class AcpClient {
         replyPermission({ outcome: 'cancelled' });
       } finally {
         this.pendingPermissions.delete(request.id);
-        this.activePermissionRequests = Math.max(0, this.activePermissionRequests - 1);
-        this.notifyPendingActivity();
+        this.decrementPermissionRequest(reqSessionId);
+        this.notifyPendingActivity(reqSessionId);
       }
       return;
     }
@@ -1404,8 +1485,9 @@ export class AcpClient {
     pending.resolve(response.result);
   }
 
-  private notifyPendingActivity(): void {
+  private notifyPendingActivity(sessionId?: string): void {
     for (const pending of this.pending.values()) {
+      if (sessionId && pending.sessionId && pending.sessionId !== sessionId) continue;
       pending.notifyActivity?.();
     }
   }
@@ -1414,7 +1496,15 @@ export class AcpClient {
     if (this.exitError) {
       return redactProviderSecrets(this.exitError.message);
     }
-    if (this.child && this.child.exitCode !== null) {
+    if (this.transport) {
+      if (!this.transport.connected || (this.transport.exitCode !== undefined && this.transport.exitCode !== null)) {
+        const tail = redactProviderSecrets(this.stderrTail || this.transport.stderrTail || '').trim();
+        const detail = tail || (this.transport.exitCode !== undefined && this.transport.exitCode !== null
+          ? `exit code ${this.transport.exitCode}`
+          : 'transport disconnected');
+        return `agent process exited: ${detail}`;
+      }
+    } else if (this.child && this.child.exitCode !== null) {
       const detail = redactProviderSecrets(this.stderrTail).trim() || `exit code ${this.child.exitCode}`;
       return `agent process exited: ${detail}`;
     }
@@ -1572,7 +1662,7 @@ export class AcpClient {
           const hasRecentActivity = (now - lastActivityMs) < inactWindow;
           const stillMakingProgress = isLongRunningPrompt
             && elapsedMs < hardWallCapMs
-            && (hasRecentActivity || this.activePermissionRequests > 0 || this.hasOpenToolCall(options?.sessionId, ACTIVE_TOOL_TIMEOUT_MS))
+            && (hasRecentActivity || this.hasActivePermissionRequest(options?.sessionId) || this.hasOpenToolCall(options?.sessionId, ACTIVE_TOOL_TIMEOUT_MS))
             && !this.inspectPeerDiagnostics(options?.sessionId, requestStartMs, true);
           if (stillMakingProgress) {
             const minStep = timeoutMs >= 30_000 ? 5_000 : 25;
@@ -1606,7 +1696,7 @@ export class AcpClient {
         if (inactivityTimer) clearTimeout(inactivityTimer);
         inactivityTimer = setTimeout(() => {
           if (settled) return;
-          if (this.activePermissionRequests > 0) {
+          if (this.hasActivePermissionRequest(options?.sessionId)) {
             resetInactivity();
             return;
           }
@@ -1651,6 +1741,7 @@ export class AcpClient {
         inactivityTimer,
         snifferInterval,
         method,
+        ...(options?.sessionId ? { sessionId: options.sessionId } : {}),
         cleanup,
         notifyActivity: resetInactivity
       });
