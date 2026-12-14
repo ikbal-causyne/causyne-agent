@@ -12,6 +12,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { AcpClient } from './client.js';
+import { scrubGatewayEnv } from './transport.js';
 import { redactProviderSecrets } from '../providers/byokHttp.js';
 const execFileAsync = promisify(execFile);
 export const BUILTIN_PEER_PRESETS = {
@@ -329,16 +330,13 @@ export async function testPeerHandshake(options) {
     const timeoutMs = typeof rawTimeout === 'number' && Number.isFinite(rawTimeout) && rawTimeout > 0
         ? Math.max(1_000, Math.min(120_000, Math.round(rawTimeout)))
         : 12_000;
-    const handshakeEnv = {
+    const handshakeEnv = scrubGatewayEnv({
         ...process.env,
         ...(options.env && typeof options.env === 'object' ? options.env : {}),
         CI: '1',
         BROWSER: 'false',
         NO_BROWSER: '1'
-    };
-    delete handshakeEnv.CAUSYNE_VAULT_KEY;
-    delete handshakeEnv.CAUSYNE_DEV_SECRET;
-    delete handshakeEnv.CAUSYNE_DEV_TOKEN;
+    });
     const clientOptions = {
         command: options.command,
         cwd,
@@ -453,7 +451,7 @@ export async function detectAllPeers(cwd = process.cwd()) {
             command: activeCommand,
             args: activeArgs,
             cwd,
-            timeoutMs: 15_000
+            timeoutMs: activeCommand === 'npx' ? 30_000 : 25_000
         });
         if (handshake.ready) {
             return {
