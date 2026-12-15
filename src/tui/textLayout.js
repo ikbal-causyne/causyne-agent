@@ -16,7 +16,7 @@ export function chatProseWidth(columns) {
 /** Keep every line of a labeled message visible when the terminal is resized. */
 export function wrappedChatRows(message, columns, prefix, tone) {
     const width = chatTextWidth(columns);
-    const safePrefix = truncate(String(prefix ?? '').replace(/[\x00-\x1a\x1c-\x1f\x7f-\x9f]/g, ' '), Math.max(0, width - 1), '');
+    const safePrefix = truncate(safeDisplay(String(prefix ?? '')).replace(/\n/g, ' '), Math.max(0, width - 1), '');
     const inset = visibleWidth(safePrefix);
     const room = Math.max(1, width - inset);
     const continuation = ' '.repeat(inset);

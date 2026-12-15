@@ -21,7 +21,7 @@ export function chatProseWidth(columns: number): number {
 export function wrappedChatRows(message: string, columns: number, prefix: string, tone: MessageTone): string[] {
   const width = chatTextWidth(columns);
   const safePrefix = truncate(
-    String(prefix ?? '').replace(/[\x00-\x1a\x1c-\x1f\x7f-\x9f]/g, ' '),
+    safeDisplay(String(prefix ?? '')).replace(/\n/g, ' '),
     Math.max(0, width - 1),
     ''
   );
