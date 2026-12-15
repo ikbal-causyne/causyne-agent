@@ -5,8 +5,8 @@
  * command. Only an explicit picker selection can hand a command to ChatPrompt.
  * Existing command dispatch keeps its beginning-of-input parser unchanged.
  */
-const ARGUMENT = /(?:^|[ \t\r\n])\/([a-z0-9_?-]+)[ \t]+([^\s]*)(?![\s\S])/i;
-const COMMAND = /(?:^|[ \t\r\n])\/([a-z0-9_?-]*)(?![\s\S])/i;
+const ARGUMENT = /(?:^|[ \t\r\n])\/([a-z0-9_?-]+)[ \t]+([^\s]*)$/i;
+const COMMAND = /(?:^|[ \t\r\n])\/([a-z0-9_?-]*)$/i;
 /**
  * Find a complete slash prefix at the caret, even when other prose precedes it.
  * A slash must start a whitespace-delimited token: URLs, division, and paths
@@ -60,7 +60,7 @@ export function removeInlineSlashToken(text, cursor, trigger) {
     const position = Math.trunc(cursor);
     const start = trigger.tokenStart;
     if (!Number.isInteger(start) || start < 0 || start >= text.length ||
-        position < start || position > text.length || text[start] !== '/') {
+        position < start || position > text.length || text[start] !== '/' || (start > 0 && !/[ \t\r\n]/.test(text[start - 1] ?? ''))) {
         throw new RangeError('Stale inline command selection');
     }
     const actual = text.slice(start, position);

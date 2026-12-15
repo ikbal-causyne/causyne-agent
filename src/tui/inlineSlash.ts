@@ -28,8 +28,8 @@ export interface RemovedSlashToken {
   readonly cursor: number;
 }
 
-const ARGUMENT = /(?:^|[ \t\r\n])\/([a-z0-9_?-]+)[ \t]+([^\s]*)(?![\s\S])/i;
-const COMMAND = /(?:^|[ \t\r\n])\/([a-z0-9_?-]*)(?![\s\S])/i;
+const ARGUMENT = /(?:^|[ \t\r\n])\/([a-z0-9_?-]+)[ \t]+([^\s]*)$/i;
+const COMMAND = /(?:^|[ \t\r\n])\/([a-z0-9_?-]*)$/i;
 
 /**
  * Find a complete slash prefix at the caret, even when other prose precedes it.
@@ -88,7 +88,7 @@ export function removeInlineSlashToken(
   const position = Math.trunc(cursor);
   const start = trigger.tokenStart;
   if (!Number.isInteger(start) || start < 0 || start >= text.length ||
-      position < start || position > text.length || text[start] !== '/') {
+      position < start || position > text.length || text[start] !== '/' || (start > 0 && !/[ \t\r\n]/.test(text[start - 1] ?? ''))) {
     throw new RangeError('Stale inline command selection');
   }
   const actual = text.slice(start, position);
