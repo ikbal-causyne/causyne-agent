@@ -289,7 +289,7 @@ function selectOptionByNativeIndex(controller: SelectController, nativeIndex: nu
   const { select } = controller;
   if (nativeIndex < 0 || nativeIndex >= select.options.length) return;
   const opt = select.options.item(nativeIndex);
-  if (!opt || opt.disabled) return;
+  if (!opt || opt.matches(':disabled')) return;
   const changed = select.selectedIndex !== nativeIndex;
   select.selectedIndex = nativeIndex;
   controller.closeMenu(true);
@@ -362,7 +362,7 @@ function renderPortalOptions(controller: SelectController): void {
     btn.setAttribute('aria-selected', isSelected ? 'true' : 'false');
     btn.dataset.value = opt.value;
     btn.dataset.nativeIndex = String(nativeIdx);
-    btn.disabled = opt.disabled;
+    btn.disabled = opt.matches(':disabled');
     btn.tabIndex = -1;
 
     const labelSpan = document.createElement('span');
@@ -440,7 +440,7 @@ function handleTypeahead(controller: SelectController, ch: string, whenOpen: boo
   for (let offset = 1; offset <= opts.length; offset += 1) {
     const idx = (start + offset) % opts.length;
     const opt = opts.item(idx);
-    if (!opt || opt.disabled) continue;
+    if (!opt || opt.matches(':disabled')) continue;
     if ((opt.textContent || '').trim().toLowerCase().startsWith(query)) {
       selectOptionByNativeIndex(controller, idx);
       return;
