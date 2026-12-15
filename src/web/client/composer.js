@@ -154,6 +154,7 @@ function renderMentionList() {
         }
         dom.mentionPopover.appendChild(btn);
     });
+    dom.mentionPopover.querySelector('.selected')?.scrollIntoView({ block: 'nearest' });
 }
 let mentionFetchSeq = 0;
 let mentionAbort = null;
