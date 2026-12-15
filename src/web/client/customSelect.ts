@@ -255,7 +255,7 @@ function resolveOptionLabel(select: HTMLSelectElement): { text: string; isPlaceh
   }
   const idx = select.selectedIndex >= 0 && select.selectedIndex < opts.length ? select.selectedIndex : 0;
   const opt = opts.item(idx);
-  return { text: (opt?.textContent || '').trim(), isPlaceholder: false };
+  return { text: (opt?.label || '').trim(), isPlaceholder: false };
 }
 
 function setHighlightIndex(nextIdx: number, scrollIntoView: boolean): void {
@@ -372,7 +372,7 @@ function renderPortalOptions(controller: SelectController): void {
 
     const labelSpan = document.createElement('span');
     labelSpan.className = 'c-select-option-label';
-    labelSpan.textContent = (opt.textContent || '').trim();
+    labelSpan.textContent = opt.label.trim();
     btn.appendChild(labelSpan);
 
     if (isSelected) {
@@ -447,7 +447,7 @@ function handleTypeahead(controller: SelectController, ch: string, whenOpen: boo
     const idx = (start + offset) % opts.length;
     const opt = opts.item(idx);
     if (!opt || opt.matches(':disabled') || opt.hidden || opt.closest('optgroup[hidden]')) continue;
-    if ((opt.textContent || '').trim().toLowerCase().startsWith(query)) {
+    if (opt.label.trim().toLowerCase().startsWith(query)) {
       selectOptionByNativeIndex(controller, idx);
       return;
     }

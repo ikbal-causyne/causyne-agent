@@ -164,7 +164,7 @@ function resolveOptionLabel(select) {
     }
     const idx = select.selectedIndex >= 0 && select.selectedIndex < opts.length ? select.selectedIndex : 0;
     const opt = opts.item(idx);
-    return { text: (opt?.textContent || '').trim(), isPlaceholder: false };
+    return { text: (opt?.label || '').trim(), isPlaceholder: false };
 }
 function setHighlightIndex(nextIdx, scrollIntoView) {
     if (activeOptionButtons.length === 0) {
@@ -277,7 +277,7 @@ function renderPortalOptions(controller) {
         btn.tabIndex = -1;
         const labelSpan = document.createElement('span');
         labelSpan.className = 'c-select-option-label';
-        labelSpan.textContent = (opt.textContent || '').trim();
+        labelSpan.textContent = opt.label.trim();
         btn.appendChild(labelSpan);
         if (isSelected) {
             btn.appendChild(createCheckSvg());
@@ -354,7 +354,7 @@ function handleTypeahead(controller, ch, whenOpen) {
         const opt = opts.item(idx);
         if (!opt || opt.matches(':disabled') || opt.hidden || opt.closest('optgroup[hidden]'))
             continue;
-        if ((opt.textContent || '').trim().toLowerCase().startsWith(query)) {
+        if (opt.label.trim().toLowerCase().startsWith(query)) {
             selectOptionByNativeIndex(controller, idx);
             return;
         }
