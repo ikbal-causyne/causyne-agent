@@ -64,8 +64,7 @@ export function pasteIntoChatbox(prompt, fallbackText) {
         return { success: false, notice: prompt.notice, text: '' };
     // 1. If fallbackText was provided (e.g. drag & drop or file paste), check if it's a local image file
     if (clean) {
-        const filePath = extractPastedFilePath(clean);
-        const localImg = loadLocalImageAttachment(filePath);
+        const localImg = loadLocalImageAttachment(clean);
         if (localImg) {
             if (!Array.isArray(prompt.pendingAttachments)) {
                 prompt.pendingAttachments = [];
@@ -118,8 +117,7 @@ export function pasteIntoChatbox(prompt, fallbackText) {
     if (clipText) {
         if (!fits(clipText))
             return { success: false, notice: prompt.notice, text: '' };
-        const filePath = extractPastedFilePath(clipText);
-        const localImg = loadLocalImageAttachment(filePath);
+        const localImg = loadLocalImageAttachment(clipText);
         if (localImg) {
             if (!Array.isArray(prompt.pendingAttachments)) {
                 prompt.pendingAttachments = [];
