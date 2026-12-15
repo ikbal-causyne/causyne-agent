@@ -251,7 +251,7 @@ export function bindComposerEvents() {
                 renderMentionList();
                 return;
             }
-            if (e.key === 'Enter' || e.key === 'Tab') {
+            if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') {
                 e.preventDefault();
                 const chosen = state.mentionItems[state.mentionIndex];
                 if (chosen) {
