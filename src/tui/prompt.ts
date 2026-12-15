@@ -990,7 +990,7 @@ export class ChatPrompt {
       }
       return this.handleCtrlC();
     }
-    if (key.ctrl && key.name === 'd' && this.editor.isEmpty) return this.onExit();
+    if (key.ctrl && !key.alt && !this.layer && key.name === 'd' && this.editor.isEmpty) return this.onExit();
 
     if (this.layer) {
       const previousSelection = this.layer.messageActions ? this.layer.list?.selected : null;
