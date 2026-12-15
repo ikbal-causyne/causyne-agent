@@ -135,9 +135,9 @@ function applySlashChoice(cmdName: string): void {
 }
 
 function applyMentionChoice(relPath: string): void {
-  const pos = dom.promptInput.selectionStart || dom.promptInput.value.length;
+  const pos = dom.promptInput.selectionStart;
   if (state.mentionStart >= 0 && pos >= state.mentionStart) {
-    dom.promptInput.value = dom.promptInput.value.slice(0, state.mentionStart) + dom.promptInput.value.slice(pos);
+    dom.promptInput.setRangeText('', state.mentionStart, pos, 'start');
   }
   attachWorkspaceFile(relPath);
   state.mentionItems = [];
@@ -202,7 +202,7 @@ async function checkAtMention(): Promise<void> {
     renderMentionList();
     return;
   }
-  const pos = dom.promptInput.selectionStart || val.length;
+  const pos = dom.promptInput.selectionStart;
   const before = val.slice(0, pos);
   const atIdx = before.lastIndexOf('@');
   if (atIdx < 0 || (atIdx > 0 && !/\s/.test(before[atIdx - 1] || ''))) {
