@@ -213,7 +213,7 @@ export class LineEditor {
     const last = lastInserted.concat(after);
     const middle = inserted.slice(1, -1);
 
-    this.lines.splice(this.line, 1, first, ...middle, last);
+    this.lines = this.lines.slice(0, this.line).concat([first], middle, [last], this.lines.slice(this.line + 1));
     this.line += parts.length - 1;
     this.col = lastInserted.length;
   }
