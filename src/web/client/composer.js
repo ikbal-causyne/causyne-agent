@@ -213,11 +213,9 @@ async function checkAtMention() {
         headers: authHeaders(),
         signal: controller.signal
     }).catch(() => null);
+    const data = res?.ok ? await res.json().catch(() => null) : null;
     if (mentionAbort === controller)
         mentionAbort = null;
-    if (seq !== mentionFetchSeq || !res || !res.ok)
-        return;
-    const data = await res.json().catch(() => null);
     if (seq !== mentionFetchSeq || !data)
         return;
     state.mentionItems = (data.entries || []).filter((x) => x.type === 'file').slice(0, 8);
@@ -240,6 +238,15 @@ export function bindComposerEvents() {
             return;
         if (e.key === 'Enter' && e.altKey && (e.ctrlKey || e.metaKey))
             return;
+        if (e.key === 'Escape' && (mentionAbort || dom.mentionPopover.classList.contains('open'))) {
+            e.preventDefault();
+            e.stopPropagation();
+            cancelPendingMentionFetch();
+            state.mentionItems = [];
+            state.mentionStart = -1;
+            dom.mentionPopover.classList.remove('open');
+            return;
+        }
         if (dom.mentionPopover.classList.contains('open') && state.mentionItems.length > 0) {
             if (e.key === 'ArrowDown') {
                 e.preventDefault();
@@ -262,12 +269,6 @@ export function bindComposerEvents() {
                     else if (chosen.path)
                         applyMentionChoice(chosen.path);
                 }
-                return;
-            }
-            if (e.key === 'Escape') {
-                e.preventDefault();
-                cancelPendingMentionFetch();
-                dom.mentionPopover.classList.remove('open');
                 return;
             }
         }
