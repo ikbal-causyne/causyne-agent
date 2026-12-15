@@ -224,6 +224,8 @@ async function checkAtMention(): Promise<void> {
   const controller = new AbortController();
   mentionAbort = controller;
   state.mentionMode = 'file';
+  state.mentionItems = [];
+  dom.mentionPopover.classList.remove('open');
   state.mentionStart = atIdx;
   const res = await fetch(apiUrl(`/api/files?q=${encodeURIComponent(query)}`), {
     headers: authHeaders(),
