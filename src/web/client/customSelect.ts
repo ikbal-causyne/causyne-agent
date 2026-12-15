@@ -653,8 +653,12 @@ export function enhanceSelect(select: HTMLSelectElement): void {
         if (hidden || disabled || select.options.length === 0) {
           controller.closeMenu(false);
         } else {
+          const value = activeOptionButtons[activeHighlightIdx]?.dataset.value;
           renderPortalOptions(controller);
+          ensurePortal().classList.add('open');
           positionActiveMenu();
+          const index = activeOptionButtons.findIndex((btn) => !btn.disabled && btn.dataset.value === value);
+          setHighlightIndex(index >= 0 ? index : findEnabledOptionIndex(Math.max(0, select.selectedIndex), 1), true);
         }
       }
     },
