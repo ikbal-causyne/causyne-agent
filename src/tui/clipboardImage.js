@@ -270,7 +270,7 @@ export function extractPastedFilePath(input) {
     // Handle file:// URI
     if (raw.startsWith('file://')) {
         try {
-            raw = fileURLToPath(raw);
+            return fileURLToPath(raw);
         }
         catch {
             // ignore
