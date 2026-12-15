@@ -2,6 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ChatPrompt } from '../src/tui/prompt.js';
 import { LineEditor } from '../src/tui/lineEditor.js';
+import { PromptHistory } from '../src/tui/history.js';
+import { mkdtempSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 test('Ctrl+Alt+D scrolls even when the editor is empty', () => {
   let scrolled = false;
@@ -59,4 +63,15 @@ test('an empty Ctrl+K or Ctrl+U preserves the previous yank buffer', () => {
   editor.moveHome();
   editor.killToStart();
   assert.equal(editor.killRing, 'saved');
+});
+
+test('history stays readable when UTF-8 entries exceed the disk budget', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'causyne-history-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'history');
+  const history = new PromptHistory({ file });
+  history.entries = ['界'.repeat(400000), '日'.repeat(400000), 'latest'];
+  history.persist();
+  assert.ok(statSync(file).size <= 2 * 1024 * 1024);
+  assert.equal(new PromptHistory({ file }).previous(), 'latest');
 });

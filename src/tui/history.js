@@ -106,7 +106,19 @@ export class PromptHistory {
             catch {
                 // file may not exist yet
             }
-            const body = this.entries.map((entry) => JSON.stringify(entry)).join('\n') + '\n';
+            const records = [];
+            let bytes = 0;
+            for (let i = this.entries.length - 1; i >= 0; i--) {
+                const record = JSON.stringify(this.entries[i]) + '\n';
+                const size = Buffer.byteLength(record);
+                if (size > MAX_HISTORY_BYTES)
+                    continue;
+                if (bytes + size > MAX_HISTORY_BYTES)
+                    break;
+                records.push(record);
+                bytes += size;
+            }
+            const body = records.reverse().join('');
             // Write then rename: a crash mid-write must not truncate the history.
             temporary = `${this.file}.${process.pid}.${crypto.randomBytes(8).toString('hex')}.tmp`;
             const fd = fs.openSync(temporary, 'wx', 0o600);
