@@ -20,3 +20,12 @@ test('Shift+PageDown without a viewport selects to the end of the last line', ()
   assert.equal(prompt.editor.getSelectedText(), 'a\nlonger');
   assert.equal(prompt.editor.col, 6);
 });
+
+test('moving the cursor out of a slash query cancels the obsolete picker', () => {
+  const prompt = new ChatPrompt();
+  prompt.flushCharBatch('/he');
+  assert.ok(prompt.completion);
+  prompt.handleKey({ name: 'home' });
+  assert.equal(prompt.completion, null);
+  assert.equal(prompt.editor.getText(), '/he');
+});

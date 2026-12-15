@@ -1394,6 +1394,12 @@ export class ChatPrompt {
 
   handleCompletionKey(key: any): boolean {
     if (!this.completion) return false;
+    if (['left', 'right', 'home', 'end'].includes(key.name)
+        || (key.ctrl && (key.name === 'a' || key.name === 'e'))
+        || (key.alt && (key.name === 'b' || key.name === 'f'))) {
+      this.completion = null;
+      return false;
+    }
     if (key.name === 'up') { this.moveSelection(-1); return true; }
     if (key.name === 'down') { this.moveSelection(1); return true; }
     if (key.name === 'wheel') {
