@@ -152,6 +152,9 @@ function ensurePortal() {
 function isNativeHidden(select) {
     return Boolean(select.hidden) || select.style.display === 'none';
 }
+function hasVisibleOptions(select) {
+    return Array.from(select.options).some((opt) => !opt.hidden && !opt.closest('optgroup[hidden]'));
+}
 function resolveOptionLabel(select) {
     const opts = select.options;
     if (opts.length === 0) {
@@ -199,7 +202,7 @@ function selectOptionByNativeIndex(controller, nativeIndex) {
     if (nativeIndex < 0 || nativeIndex >= select.options.length)
         return;
     const opt = select.options.item(nativeIndex);
-    if (!opt || opt.matches(':disabled'))
+    if (!opt || opt.matches(':disabled') || opt.hidden || opt.closest('optgroup[hidden]'))
         return;
     const changed = select.selectedIndex !== nativeIndex;
     select.selectedIndex = nativeIndex;
@@ -258,6 +261,8 @@ function renderPortalOptions(controller) {
     const selectedNativeIdx = select.selectedIndex;
     const idPrefix = `c-opt-${select.id || 'sel'}`;
     const appendOption = (opt) => {
+        if (opt.hidden)
+            return;
         const nativeIdx = opt.index;
         const isSelected = nativeIdx === selectedNativeIdx;
         const btn = document.createElement('button');
@@ -296,6 +301,8 @@ function renderPortalOptions(controller) {
     };
     for (const child of Array.from(select.children)) {
         if (child instanceof HTMLOptGroupElement) {
+            if (child.hidden)
+                continue;
             if (child.label) {
                 const grp = document.createElement('div');
                 grp.className = 'c-select-group-label';
@@ -345,7 +352,7 @@ function handleTypeahead(controller, ch, whenOpen) {
     for (let offset = 1; offset <= opts.length; offset += 1) {
         const idx = (start + offset) % opts.length;
         const opt = opts.item(idx);
-        if (!opt || opt.matches(':disabled'))
+        if (!opt || opt.matches(':disabled') || opt.hidden || opt.closest('optgroup[hidden]'))
             continue;
         if ((opt.textContent || '').trim().toLowerCase().startsWith(query)) {
             selectOptionByNativeIndex(controller, idx);
@@ -564,7 +571,7 @@ export function enhanceSelect(select) {
             else
                 trigger.removeAttribute('title');
             if (activeController === controller) {
-                if (hidden || disabled || select.options.length === 0) {
+                if (hidden || disabled || !hasVisibleOptions(select)) {
                     controller.closeMenu(false);
                 }
                 else {
@@ -573,12 +580,13 @@ export function enhanceSelect(select) {
                     ensurePortal().classList.add('open');
                     positionActiveMenu();
                     const index = activeOptionButtons.findIndex((btn) => !btn.disabled && btn.dataset.value === value);
-                    setHighlightIndex(index >= 0 ? index : findEnabledOptionIndex(Math.max(0, select.selectedIndex), 1), true);
+                    const selected = activeOptionButtons.findIndex((btn) => btn.classList.contains('is-selected'));
+                    setHighlightIndex(index >= 0 ? index : findEnabledOptionIndex(Math.max(0, selected), 1), true);
                 }
             }
         },
         openMenu(focusMode = 'selected') {
-            if (select.disabled || isNativeHidden(select) || select.options.length === 0)
+            if (select.disabled || isNativeHidden(select) || !hasVisibleOptions(select))
                 return;
             if (beforeOpenHook)
                 beforeOpenHook(wrapper);

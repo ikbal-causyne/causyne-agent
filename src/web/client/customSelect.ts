@@ -242,6 +242,10 @@ function isNativeHidden(select: HTMLSelectElement): boolean {
   return Boolean(select.hidden) || select.style.display === 'none';
 }
 
+function hasVisibleOptions(select: HTMLSelectElement): boolean {
+  return Array.from(select.options).some((opt) => !opt.hidden && !opt.closest('optgroup[hidden]'));
+}
+
 function resolveOptionLabel(select: HTMLSelectElement): { text: string; isPlaceholder: boolean } {
   const opts = select.options;
   if (opts.length === 0) {
@@ -289,7 +293,7 @@ function selectOptionByNativeIndex(controller: SelectController, nativeIndex: nu
   const { select } = controller;
   if (nativeIndex < 0 || nativeIndex >= select.options.length) return;
   const opt = select.options.item(nativeIndex);
-  if (!opt || opt.matches(':disabled')) return;
+  if (!opt || opt.matches(':disabled') || opt.hidden || opt.closest('optgroup[hidden]')) return;
   const changed = select.selectedIndex !== nativeIndex;
   select.selectedIndex = nativeIndex;
   controller.closeMenu(true);
@@ -352,6 +356,7 @@ function renderPortalOptions(controller: SelectController): void {
   const idPrefix = `c-opt-${select.id || 'sel'}`;
 
   const appendOption = (opt: HTMLOptionElement): void => {
+    if (opt.hidden) return;
     const nativeIdx = opt.index;
     const isSelected = nativeIdx === selectedNativeIdx;
     const btn = document.createElement('button');
@@ -393,6 +398,7 @@ function renderPortalOptions(controller: SelectController): void {
 
   for (const child of Array.from(select.children)) {
     if (child instanceof HTMLOptGroupElement) {
+      if (child.hidden) continue;
       if (child.label) {
         const grp = document.createElement('div');
         grp.className = 'c-select-group-label';
@@ -440,7 +446,7 @@ function handleTypeahead(controller: SelectController, ch: string, whenOpen: boo
   for (let offset = 1; offset <= opts.length; offset += 1) {
     const idx = (start + offset) % opts.length;
     const opt = opts.item(idx);
-    if (!opt || opt.matches(':disabled')) continue;
+    if (!opt || opt.matches(':disabled') || opt.hidden || opt.closest('optgroup[hidden]')) continue;
     if ((opt.textContent || '').trim().toLowerCase().startsWith(query)) {
       selectOptionByNativeIndex(controller, idx);
       return;
@@ -650,7 +656,7 @@ export function enhanceSelect(select: HTMLSelectElement): void {
       else trigger.removeAttribute('title');
 
       if (activeController === controller) {
-        if (hidden || disabled || select.options.length === 0) {
+        if (hidden || disabled || !hasVisibleOptions(select)) {
           controller.closeMenu(false);
         } else {
           const value = activeOptionButtons[activeHighlightIdx]?.dataset.value;
@@ -658,12 +664,13 @@ export function enhanceSelect(select: HTMLSelectElement): void {
           ensurePortal().classList.add('open');
           positionActiveMenu();
           const index = activeOptionButtons.findIndex((btn) => !btn.disabled && btn.dataset.value === value);
-          setHighlightIndex(index >= 0 ? index : findEnabledOptionIndex(Math.max(0, select.selectedIndex), 1), true);
+          const selected = activeOptionButtons.findIndex((btn) => btn.classList.contains('is-selected'));
+          setHighlightIndex(index >= 0 ? index : findEnabledOptionIndex(Math.max(0, selected), 1), true);
         }
       }
     },
     openMenu(focusMode: 'selected' | 'first' | 'last' = 'selected'): void {
-      if (select.disabled || isNativeHidden(select) || select.options.length === 0) return;
+      if (select.disabled || isNativeHidden(select) || !hasVisibleOptions(select)) return;
       if (beforeOpenHook) beforeOpenHook(wrapper);
       if (activeController && activeController !== controller) {
         activeController.closeMenu(false);
