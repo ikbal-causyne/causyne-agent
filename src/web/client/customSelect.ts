@@ -185,6 +185,7 @@ let activeOptionButtons: HTMLButtonElement[] = [];
 let activeHighlightIdx = -1;
 let globalsBound = false;
 let typeaheadBuffer = '';
+let typeaheadSelect: HTMLSelectElement | null = null;
 let typeaheadTimer: ReturnType<typeof setTimeout> | null = null;
 let beforeOpenHook: ((wrapper: HTMLElement) => void) | null = null;
 
@@ -409,10 +410,13 @@ function renderPortalOptions(controller: SelectController): void {
 
 function handleTypeahead(controller: SelectController, ch: string, whenOpen: boolean): void {
   if (typeaheadTimer) clearTimeout(typeaheadTimer);
+  if (typeaheadSelect !== controller.select) typeaheadBuffer = '';
+  typeaheadSelect = controller.select;
   typeaheadBuffer = (typeaheadBuffer + ch.toLowerCase()).slice(0, 24);
   typeaheadTimer = setTimeout(() => {
     typeaheadBuffer = '';
     typeaheadTimer = null;
+    typeaheadSelect = null;
   }, TYPEAHEAD_RESET_MS);
 
   const query = typeaheadBuffer;

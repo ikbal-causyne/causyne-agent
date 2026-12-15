@@ -101,6 +101,7 @@ let activeOptionButtons = [];
 let activeHighlightIdx = -1;
 let globalsBound = false;
 let typeaheadBuffer = '';
+let typeaheadSelect = null;
 let typeaheadTimer = null;
 let beforeOpenHook = null;
 export function configureCustomSelectHooks(hooks) {
@@ -314,10 +315,14 @@ function renderPortalOptions(controller) {
 function handleTypeahead(controller, ch, whenOpen) {
     if (typeaheadTimer)
         clearTimeout(typeaheadTimer);
+    if (typeaheadSelect !== controller.select)
+        typeaheadBuffer = '';
+    typeaheadSelect = controller.select;
     typeaheadBuffer = (typeaheadBuffer + ch.toLowerCase()).slice(0, 24);
     typeaheadTimer = setTimeout(() => {
         typeaheadBuffer = '';
         typeaheadTimer = null;
+        typeaheadSelect = null;
     }, TYPEAHEAD_RESET_MS);
     const query = typeaheadBuffer;
     if (whenOpen && activeOptionButtons.length > 0) {
