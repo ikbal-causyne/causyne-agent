@@ -1510,6 +1510,7 @@ export class ChatPrompt {
       return true;
     }
     if (key.name === 'tab') {
+      if (key.shift && this.onCycleMode) return false;
       if (this.completion.kind !== 'file' && this.completion.inline) {
         this.notice = 'Press Enter to run the selected command; your unsent draft is preserved.';
         this.scheduleDraw();

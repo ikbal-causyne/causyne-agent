@@ -29,3 +29,13 @@ test('moving the cursor out of a slash query cancels the obsolete picker', () =>
   assert.equal(prompt.completion, null);
   assert.equal(prompt.editor.getText(), '/he');
 });
+
+test('Shift+Tab cycles the configured mode without completing a partial command', () => {
+  let cycles = 0;
+  const prompt = new ChatPrompt({ onCycleMode: () => { cycles++; } });
+  prompt.flushCharBatch('/he');
+  assert.ok(prompt.completion);
+  prompt.handleKey({ name: 'tab', shift: true });
+  assert.equal(cycles, 1);
+  assert.equal(prompt.editor.getText(), '/he');
+});
