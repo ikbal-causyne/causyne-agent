@@ -249,6 +249,7 @@ export function bindComposerEvents(): void {
     void checkAtMention();
   });
   dom.promptInput.addEventListener('keydown', (e) => {
+    if (e.isComposing || state.isComposing) return;
     if (dom.mentionPopover.classList.contains('open') && state.mentionItems.length > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
@@ -278,7 +279,7 @@ export function bindComposerEvents(): void {
         return;
       }
     }
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !state.isComposing) {
+    if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       dom.chatForm.requestSubmit();
     }
