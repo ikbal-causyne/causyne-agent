@@ -37,7 +37,7 @@ export function detectImageMimeType(buffer) {
         return 'image/jpeg';
     }
     // GIF: 47 49 46 38
-    if (buffer[0] === 0x47 && buffer[1] === 0x49 && buffer[2] === 0x46 && buffer[3] === 0x38) {
+    if (buffer.length >= 6 && buffer[0] === 0x47 && buffer[1] === 0x49 && buffer[2] === 0x46 && buffer[3] === 0x38 && (buffer[4] === 0x37 || buffer[4] === 0x39) && buffer[5] === 0x61) {
         return 'image/gif';
     }
     // WebP: 52 49 46 46 ... 57 45 42 50
