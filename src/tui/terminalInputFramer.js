@@ -77,7 +77,7 @@ export function shouldTreatAsAtomicPaste(raw, decoder) {
         // Classifying an incomplete UTF-8 byte stream as a bulk paste would
         // replace a split emoji with U+FFFD. Let KeyDecoder buffer its tail.
         try {
-            text = new TextDecoder('utf-8', { fatal: true }).decode(raw);
+            text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(raw);
         }
         catch {
             return false;
