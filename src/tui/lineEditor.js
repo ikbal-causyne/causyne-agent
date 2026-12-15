@@ -69,7 +69,7 @@ export class LineEditor {
     // -------------------------------------------------------------------------
     setText(text) {
         const normalized = normalizeNewlines(text);
-        const bounded = normalized.length > MAX_BUFFER_CHARS ? normalized.slice(0, MAX_BUFFER_CHARS) : normalized;
+        const bounded = normalized.length > MAX_BUFFER_CHARS ? normalized.slice(0, MAX_BUFFER_CHARS).replace(/[\uD800-\uDBFF]$/, '') : normalized;
         this.lines = bounded.split('\n').map(toCodePoints);
         if (this.lines.length === 0)
             this.lines = [[]];
@@ -165,7 +165,7 @@ export class LineEditor {
         if (remaining === 0)
             return;
         const rawNormalized = normalizeNewlines(text);
-        const normalized = rawNormalized.length > remaining ? rawNormalized.slice(0, remaining) : rawNormalized;
+        const normalized = rawNormalized.length > remaining ? rawNormalized.slice(0, remaining).replace(/[\uD800-\uDBFF]$/, '') : rawNormalized;
         const parts = normalized.split('\n');
         const current = this.lines[this.line] ?? [];
         const before = current.slice(0, this.col);
