@@ -250,6 +250,7 @@ export function bindComposerEvents(): void {
   });
   dom.promptInput.addEventListener('keydown', (e) => {
     if (e.isComposing || state.isComposing) return;
+    if (e.key === 'Enter' && e.altKey && (e.ctrlKey || e.metaKey)) return;
     if (dom.mentionPopover.classList.contains('open') && state.mentionItems.length > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
