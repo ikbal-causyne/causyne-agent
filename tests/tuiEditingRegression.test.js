@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ChatPrompt } from '../src/tui/prompt.js';
+import { LineEditor } from '../src/tui/lineEditor.js';
 
 test('Ctrl+Alt+D scrolls even when the editor is empty', () => {
   let scrolled = false;
@@ -38,4 +39,14 @@ test('Shift+Tab cycles the configured mode without completing a partial command'
   prompt.handleKey({ name: 'tab', shift: true });
   assert.equal(cycles, 1);
   assert.equal(prompt.editor.getText(), '/he');
+});
+
+test('typing after shrinking a selection to zero leaves new text unselected', () => {
+  const editor = new LineEditor('abc');
+  editor.moveLeft(true);
+  editor.moveRight(true);
+  editor.insert('x');
+  editor.insert('y');
+  assert.equal(editor.getText(), 'abcxy');
+  assert.equal(editor.hasSelection, false);
 });

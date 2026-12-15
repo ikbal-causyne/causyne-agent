@@ -189,6 +189,7 @@ export class LineEditor {
   /** Insert text at the cursor. Embedded newlines split the line, as a paste does. */
   insert(text: unknown): void {
     if (this.hasSelection) this.deleteSelection();
+    else this.clearSelection();
     const currentLength = this.getText().length;
     const remaining = Math.max(0, MAX_BUFFER_CHARS - currentLength);
     if (remaining === 0) return;
@@ -220,6 +221,7 @@ export class LineEditor {
 
   newline(): void {
     if (this.hasSelection) this.deleteSelection();
+    else this.clearSelection();
     if (this.getText().length >= MAX_BUFFER_CHARS) return;
     const current = this.lines[this.line] ?? [];
     const before = current.slice(0, this.col);
@@ -234,6 +236,7 @@ export class LineEditor {
       this.deleteSelection();
       return;
     }
+    this.clearSelection();
     const current = this.lines[this.line] ?? [];
     if (this.col > 0) {
       current.splice(this.col - 1, 1);
@@ -254,6 +257,7 @@ export class LineEditor {
       this.deleteSelection();
       return;
     }
+    this.clearSelection();
     const current = this.lines[this.line] ?? [];
     if (this.col < current.length) {
       current.splice(this.col, 1);
@@ -381,6 +385,7 @@ export class LineEditor {
       this._killSelection();
       return;
     }
+    this.clearSelection();
     const line = this.lines[this.line] ?? [];
     const killed = line.slice(this.col).join('');
     this.lines[this.line] = line.slice(0, this.col);
@@ -395,6 +400,7 @@ export class LineEditor {
       this._killSelection();
       return;
     }
+    this.clearSelection();
     const line = this.lines[this.line] ?? [];
     const killed = line.slice(0, this.col).join('');
     this.lines[this.line] = line.slice(this.col);
