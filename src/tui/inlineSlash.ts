@@ -28,8 +28,8 @@ export interface RemovedSlashToken {
   readonly cursor: number;
 }
 
-const ARGUMENT = /(?:^|[ \t\r\n])\/([a-z0-9_?-]+)[ \t]+([^\s]*)$/i;
-const COMMAND = /(?:^|[ \t\r\n])\/([a-z0-9_?-]*)$/i;
+const ARGUMENT = /(?:^|[ \t\r\n])\/([a-z0-9_?-]+)[ \t]+([^\s]*)(?![\s\S])/i;
+const COMMAND = /(?:^|[ \t\r\n])\/([a-z0-9_?-]*)(?![\s\S])/i;
 
 /**
  * Find a complete slash prefix at the caret, even when other prose precedes it.

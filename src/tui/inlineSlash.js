@@ -5,8 +5,8 @@
  * command. Only an explicit picker selection can hand a command to ChatPrompt.
  * Existing command dispatch keeps its beginning-of-input parser unchanged.
  */
-const ARGUMENT = /(?:^|[ \t\r\n])\/([a-z0-9_?-]+)[ \t]+([^\s]*)$/i;
-const COMMAND = /(?:^|[ \t\r\n])\/([a-z0-9_?-]*)$/i;
+const ARGUMENT = /(?:^|[ \t\r\n])\/([a-z0-9_?-]+)[ \t]+([^\s]*)(?![\s\S])/i;
+const COMMAND = /(?:^|[ \t\r\n])\/([a-z0-9_?-]*)(?![\s\S])/i;
 /**
  * Find a complete slash prefix at the caret, even when other prose precedes it.
  * A slash must start a whitespace-delimited token: URLs, division, and paths
