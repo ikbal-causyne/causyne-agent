@@ -120,10 +120,12 @@ function applySlashChoice(cmdName) {
 }
 function applyMentionChoice(relPath) {
     const pos = dom.promptInput.selectionStart;
+    attachWorkspaceFile(relPath);
+    if (!state.attachments.includes(relPath))
+        return;
     if (state.mentionStart >= 0 && pos >= state.mentionStart) {
         dom.promptInput.setRangeText('', state.mentionStart, pos, 'start');
     }
-    attachWorkspaceFile(relPath);
     state.mentionItems = [];
     state.mentionStart = -1;
     dom.mentionPopover.classList.remove('open');
