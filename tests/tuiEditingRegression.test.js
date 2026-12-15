@@ -11,3 +11,12 @@ test('Ctrl+Alt+D scrolls even when the editor is empty', () => {
   prompt.handleKey({ name: 'd', ctrl: true, alt: true });
   assert.equal(scrolled, true);
 });
+
+test('Shift+PageDown without a viewport selects to the end of the last line', () => {
+  const prompt = new ChatPrompt();
+  prompt.editor.setText('a\nlonger');
+  prompt.editor.moveTo(0, 0);
+  prompt.handleKey({ name: 'pagedown', shift: true });
+  assert.equal(prompt.editor.getSelectedText(), 'a\nlonger');
+  assert.equal(prompt.editor.col, 6);
+});

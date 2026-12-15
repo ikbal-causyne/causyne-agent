@@ -1075,8 +1075,7 @@ export class ChatPrompt {
                 break;
             case 'pagedown':
                 if (key.shift) {
-                    this.editor.moveEnd(true);
-                    this.editor.line = this.editor.lines.length - 1;
+                    this.editor.moveTo(this.editor.lines.length - 1, this.editor.lines.at(-1)?.length ?? 0, true);
                     return;
                 }
                 break;

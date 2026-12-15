@@ -1066,7 +1066,7 @@ export class ChatPrompt {
         if (key.shift) { this.editor.moveHome(true); this.editor.line = 0; return; }
         break;
       case 'pagedown':
-        if (key.shift) { this.editor.moveEnd(true); this.editor.line = this.editor.lines.length - 1; return; }
+        if (key.shift) { this.editor.moveTo(this.editor.lines.length - 1, this.editor.lines.at(-1)?.length ?? 0, true); return; }
         break;
       case 'char': this.editor.insert(key.text); return this.refreshCompletion();
       default: break;
