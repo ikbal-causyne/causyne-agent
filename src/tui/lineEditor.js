@@ -189,6 +189,8 @@ export class LineEditor {
     newline() {
         if (this.hasSelection)
             this.deleteSelection();
+        if (this.getText().length >= MAX_BUFFER_CHARS)
+            return;
         const current = this.lines[this.line] ?? [];
         const before = current.slice(0, this.col);
         const after = current.slice(this.col);
