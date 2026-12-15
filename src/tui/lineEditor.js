@@ -373,6 +373,8 @@ export class LineEditor {
         }
         this.clearSelection();
         const line = this.lines[this.line] ?? [];
+        if (this.col === line.length)
+            return;
         const killed = line.slice(this.col).join('');
         this.lines[this.line] = line.slice(0, this.col);
         if (!this.disableClipboard) {
@@ -387,6 +389,8 @@ export class LineEditor {
         }
         this.clearSelection();
         const line = this.lines[this.line] ?? [];
+        if (this.col === 0)
+            return;
         const killed = line.slice(0, this.col).join('');
         this.lines[this.line] = line.slice(this.col);
         this.col = 0;

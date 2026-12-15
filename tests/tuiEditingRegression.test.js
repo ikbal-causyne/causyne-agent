@@ -50,3 +50,13 @@ test('typing after shrinking a selection to zero leaves new text unselected', ()
   assert.equal(editor.getText(), 'abcxy');
   assert.equal(editor.hasSelection, false);
 });
+
+test('an empty Ctrl+K or Ctrl+U preserves the previous yank buffer', () => {
+  const editor = new LineEditor('abc');
+  editor.killRing = 'saved';
+  editor.killToEnd();
+  assert.equal(editor.killRing, 'saved');
+  editor.moveHome();
+  editor.killToStart();
+  assert.equal(editor.killRing, 'saved');
+});
