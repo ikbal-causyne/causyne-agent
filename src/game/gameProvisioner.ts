@@ -330,7 +330,9 @@ async function readArchiveBytes(url: string, base: string, signal?: AbortSignal)
     const file = fileURLToPath(resolved);
     const stat = await fs.stat(file);
     if (!stat.isFile() || stat.size > ARCHIVE_LIMIT) throw new Error('Causyne Game archive is missing or too large');
-    return await fs.readFile(file, { signal });
+    const buffer = await fs.readFile(file, { ...(signal ? { signal } : {}) });
+    if (buffer.byteLength > ARCHIVE_LIMIT) throw new Error('Causyne Game archive is too large');
+    return buffer;
   }
   const { buffer } = await fetchHttpsBounded(
     resolved,
