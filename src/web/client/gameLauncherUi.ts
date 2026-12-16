@@ -17,7 +17,7 @@ export async function loadGameStatus(): Promise<void> {
     const r = await fetch(apiUrl('/api/game/status'), { headers: authHeaders() });
     if (!r.ok) return;
     const d = await r.json() as GameStatusPayload;
-    if (state.gameLaunching) return;
+    if (state.gameLaunching || !d || typeof d !== 'object' || Array.isArray(d)) return;
     state.gameStatus = d as Record<string, unknown>;
     if (d && d.running) {
       dom.navGameBadge.textContent = 'Live';
