@@ -199,7 +199,7 @@ async function waitForHealth(
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (!isProcessAlive(child)) {
+    if (child.pid === undefined || !isProcessAlive(child)) {
       const detail = getStderr().trim().split('\n').filter(Boolean).slice(-4).join(' | ');
       throw new Error(detail ? `Causyne Game exited during startup: ${detail}` : 'Causyne Game server exited during startup.');
     }
@@ -290,6 +290,9 @@ export async function launchGameStudio(options: LaunchGameStudioOptions = {}): P
     }
 
     let stderrBuf = '';
+    child.once('error', (error) => {
+      stderrBuf = (stderrBuf + error.message).slice(-4096);
+    });
     child.stderr?.setEncoding('utf8');
     child.stderr?.on('data', (chunk: string) => {
       stderrBuf = (stderrBuf + chunk).slice(-4096);
