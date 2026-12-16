@@ -211,6 +211,7 @@ async function fetchHttpsBounded(
     }
     const declared = Number(response.headers.get('content-length') || 0);
     if (Number.isFinite(declared) && declared > limit) {
+      await response.body?.cancel().catch(() => {});
       throw new Error(`Response exceeds maximum allowed size (${limit} bytes)`);
     }
     if (!response.body) {
