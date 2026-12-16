@@ -105,6 +105,10 @@ function readPackageVersionSync(pkgPath: string): string | undefined {
   }
 }
 
+function candidateStat(file: string): fsSync.Stats | undefined {
+  try { return fsSync.statSync(file, { throwIfNoEntry: false }); } catch { return undefined; }
+}
+
 function inspectCandidateDir(dir: string, source: GameInstallSource): LocatedGameStudio | null {
   if (!dir || dir.includes('\0')) return null;
   const resolved = path.resolve(dir);
@@ -118,9 +122,9 @@ function inspectCandidateDir(dir: string, source: GameInstallSource): LocatedGam
     return null;
   }
   const hasStudioBuild =
-    fsSync.statSync(path.join(resolved, 'studio', 'build', 'index.html'), { throwIfNoEntry: false })?.isFile() === true
-    || fsSync.statSync(path.join(resolved, 'build', 'index.html'), { throwIfNoEntry: false })?.isFile() === true;
-  const hasNodeModules = fsSync.statSync(path.join(resolved, 'node_modules'), { throwIfNoEntry: false })?.isDirectory() === true;
+    candidateStat(path.join(resolved, 'studio', 'build', 'index.html'))?.isFile() === true
+    || candidateStat(path.join(resolved, 'build', 'index.html'))?.isFile() === true;
+  const hasNodeModules = candidateStat(path.join(resolved, 'node_modules'))?.isDirectory() === true;
   const version = readPackageVersionSync(packageJson);
   return {
     dir: resolved,
