@@ -459,7 +459,7 @@ export async function startCausyneCoreBridge(): Promise<CausyneCoreBridgeHandle>
           turn.pendingDecisions.clear();
           try { turn.loop?.abort(); } catch { /* ignore */ }
         };
-        req.once('close', onClientClose);
+        res.once('close', onClientClose);
 
         let lastAssistantStreamKey = '';
         let lastAssistantText = '';
@@ -622,7 +622,7 @@ export async function startCausyneCoreBridge(): Promise<CausyneCoreBridgeHandle>
           }
         } finally {
           clearInterval(heartbeat);
-          req.off('close', onClientClose);
+          res.off('close', onClientClose);
           for (const pending of turn.pendingDecisions.values()) {
             clearTimeout(pending.timer);
             pending.resolve(null);

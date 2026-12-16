@@ -434,7 +434,7 @@ export async function startCausyneCoreBridge() {
                     }
                     catch { /* ignore */ }
                 };
-                req.once('close', onClientClose);
+                res.once('close', onClientClose);
                 let lastAssistantStreamKey = '';
                 let lastAssistantText = '';
                 let lastReasoningText = '';
@@ -603,7 +603,7 @@ export async function startCausyneCoreBridge() {
                 }
                 finally {
                     clearInterval(heartbeat);
-                    req.off('close', onClientClose);
+                    res.off('close', onClientClose);
                     for (const pending of turn.pendingDecisions.values()) {
                         clearTimeout(pending.timer);
                         pending.resolve(null);
