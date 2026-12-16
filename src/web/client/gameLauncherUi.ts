@@ -59,7 +59,7 @@ export async function launchCausyneGameFromUi(): Promise<void> {
         try { window.open(d.url, '_blank', 'noopener,noreferrer'); } catch { /* ignore */ }
       }
     } else {
-      dom.navGameBadge.textContent = prevLabel || 'Setup';
+      dom.navGameBadge.textContent = prevLabel ?? 'Setup';
       const errText = d?.error || 'Could not launch Causyne Game. Run causyne game install --yes.';
       announceAlert(errText);
     }

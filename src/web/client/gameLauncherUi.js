@@ -58,7 +58,7 @@ export async function launchCausyneGameFromUi() {
             }
         }
         else {
-            dom.navGameBadge.textContent = prevLabel || 'Setup';
+            dom.navGameBadge.textContent = prevLabel ?? 'Setup';
             const errText = d?.error || 'Could not launch Causyne Game. Run causyne game install --yes.';
             announceAlert(errText);
         }
