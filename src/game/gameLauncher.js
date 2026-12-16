@@ -23,7 +23,7 @@ function causyneCliBinPath() {
     return path.resolve(here, '..', '..', 'bin', 'causyne.js');
 }
 function isProcessAlive(child) {
-    return child.exitCode === null && child.signalCode === null && !child.killed;
+    return child.exitCode === null && child.signalCode === null;
 }
 function ensureExitHook() {
     if (exitHookInstalled)

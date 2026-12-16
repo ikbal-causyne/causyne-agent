@@ -84,7 +84,7 @@ function causyneCliBinPath(): string {
 }
 
 function isProcessAlive(child: ChildProcess): boolean {
-  return child.exitCode === null && child.signalCode === null && !child.killed;
+  return child.exitCode === null && child.signalCode === null;
 }
 
 function ensureExitHook(): void {
