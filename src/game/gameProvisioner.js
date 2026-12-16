@@ -70,7 +70,7 @@ function inspectCandidateDir(dir, source) {
     }
     const hasStudioBuild = fsSync.statSync(path.join(resolved, 'studio', 'build', 'index.html'), { throwIfNoEntry: false })?.isFile() === true
         || fsSync.statSync(path.join(resolved, 'build', 'index.html'), { throwIfNoEntry: false })?.isFile() === true;
-    const hasNodeModules = fsSync.existsSync(path.join(resolved, 'node_modules'));
+    const hasNodeModules = fsSync.statSync(path.join(resolved, 'node_modules'), { throwIfNoEntry: false })?.isDirectory() === true;
     const version = readPackageVersionSync(packageJson);
     return {
         dir: resolved,
