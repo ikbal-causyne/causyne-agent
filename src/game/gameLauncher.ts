@@ -208,6 +208,7 @@ async function waitForHealth(
         redirect: 'error',
         signal: AbortSignal.timeout(1500)
       });
+      await res.body?.cancel().catch(() => {});
       if (res.ok) return;
     } catch {
       // Server still booting.
