@@ -1,5 +1,5 @@
 import { announceAlert, announceStatus, dom } from './dom.js';
-import { apiUrl, authHeaders, setLiveness, state } from './state.js';
+import { apiUrl, authHeaders, state } from './state.js';
 export async function loadGameStatus() {
     if (!dom.navGameBtn || !dom.navGameBadge)
         return;
@@ -61,9 +61,6 @@ export async function launchCausyneGameFromUi() {
             dom.navGameBadge.textContent = prevLabel || 'Setup';
             const errText = d?.error || 'Could not launch Causyne Game. Run causyne game install --yes.';
             announceAlert(errText);
-            if (!state.activeController) {
-                setLiveness(false, errText);
-            }
         }
     }
     catch (err) {
