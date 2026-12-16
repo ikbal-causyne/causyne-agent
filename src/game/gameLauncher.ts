@@ -205,6 +205,7 @@ async function waitForHealth(
     }
     try {
       const res = await fetch(`${origin}/api/health`, {
+        redirect: 'error',
         signal: AbortSignal.timeout(1500)
       });
       if (res.ok) return;
