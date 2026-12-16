@@ -244,7 +244,7 @@ export async function launchGameStudio(options: LaunchGameStudioOptions = {}): P
   if (activeGame && isProcessAlive(activeGame.child)) {
     const sameDir = path.resolve(activeGame.dir) === path.resolve(located.dir);
     const samePort = requestedPort === 0 || activeGame.port === requestedPort;
-    if (sameDir && samePort) {
+    if (sameDir && samePort && path.resolve(activeGame.dataDir) === targetDataDir) {
       reused = true;
     } else {
       await stopGameStudio();
