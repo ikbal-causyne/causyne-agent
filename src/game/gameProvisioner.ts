@@ -258,7 +258,7 @@ async function readManifestLocation(location: string, signal?: AbortSignal): Pro
   const file = location.startsWith('file:') ? fileURLToPath(location) : path.resolve(location);
   const stat = await fs.stat(file);
   if (!stat.isFile() || stat.size > MANIFEST_LIMIT) throw new Error('Manifest is missing or larger than 1 MB');
-  const text = await fs.readFile(file, 'utf8');
+  const text = await fs.readFile(file, { encoding: 'utf8', signal });
   return { text, base: location.startsWith('file:') ? location : pathToFileURL(file).href };
 }
 
