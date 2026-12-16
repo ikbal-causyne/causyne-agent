@@ -8,6 +8,7 @@ export async function loadGameStatus() {
         if (!r.ok)
             return;
         const d = await r.json();
+    if (state.gameLaunching) return;
         state.gameStatus = d;
         if (d && d.running) {
             dom.navGameBadge.textContent = 'Live';
