@@ -102,7 +102,7 @@ export function renderSessionList() {
         return;
     }
     let currentGroup = '';
-    for (const s of filtered) {
+    for (const s of filtered.slice().sort((a, b) => (Number(b.updatedAt || b.createdAt) || 0) - (Number(a.updatedAt || a.createdAt) || 0))) {
         const grp = bucketLabel(s.updatedAt || s.createdAt || 0);
         if (grp !== currentGroup) {
             currentGroup = grp;
