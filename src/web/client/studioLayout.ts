@@ -46,7 +46,7 @@ export function isValidStudioTab(tab: unknown): tab is string {
 }
 
 export function clampSplitRatio(raw: unknown): number {
-  const n = Number(raw);
+  const n = typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() ? Number(raw) : NaN;
   if (!Number.isFinite(n)) return 0.5;
   return Math.max(MIN_SPLIT_FRACTION, Math.min(MAX_SPLIT_FRACTION, n));
 }
