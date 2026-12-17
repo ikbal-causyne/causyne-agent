@@ -172,9 +172,8 @@ export function renderSessionList() {
                     announceAlert('Could not delete conversation.');
                     return;
                 }
-                state.sessionWorkspaces.delete(s.id);
-                if (state.sessionId === s.id)
-                    void startFreshChat();
+                if (state.sessionId === s.id) void startFreshChat();
+        state.sessionWorkspaces.delete(s.id);
                 announceStatus('Conversation deleted.');
                 void loadSessions();
             }
