@@ -1180,6 +1180,7 @@ export function endStudioResize(cancelled: boolean): void {
 
 export function bindStudioResizer(): void {
   dom.studioResizer.addEventListener('pointerdown', (e) => {
+    if (resizing || e.button !== 0 || !e.isPrimary) return;
     if (!dom.appEl.classList.contains('studio-open') || state.studioExpanded) return;
     e.preventDefault();
     resizing = true;
@@ -1243,6 +1244,7 @@ export function bindStudioSplitDivider(): void {
   };
 
   divider.addEventListener('pointerdown', (e) => {
+    if (splitDragging || e.button !== 0 || !e.isPrimary) return;
     if (!state.studioSplit) return;
     e.preventDefault();
     splitDragging = true;

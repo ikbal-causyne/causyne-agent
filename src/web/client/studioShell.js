@@ -1119,6 +1119,7 @@ export function endStudioResize(cancelled) {
 }
 export function bindStudioResizer() {
     dom.studioResizer.addEventListener('pointerdown', (e) => {
+    if (resizing || e.button !== 0 || !e.isPrimary) return;
         if (!dom.appEl.classList.contains('studio-open') || state.studioExpanded)
             return;
         e.preventDefault();
@@ -1190,6 +1191,7 @@ export function bindStudioSplitDivider() {
         tabHandlers.onLayoutResized();
     };
     divider.addEventListener('pointerdown', (e) => {
+    if (splitDragging || e.button !== 0 || !e.isPrimary) return;
         if (!state.studioSplit)
             return;
         e.preventDefault();
