@@ -198,7 +198,7 @@ export async function loadSessions() {
     // Keep the current sidebar instead of blanking it on a transient bad response.
     if (requestSeq !== sessionListRequestSeq || !data || !Array.isArray(data.sessions))
         return;
-    state.sessions = data.sessions;
+    state.sessions = data.sessions.filter(s => s && typeof s.id === 'string' && s.id.trim().length > 0);
     renderSessionList();
 }
 export function saveCurrentSessionWorkspace() {
