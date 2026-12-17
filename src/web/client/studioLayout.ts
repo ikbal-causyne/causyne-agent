@@ -130,7 +130,7 @@ export function loadPersistedStudioLayout(): StudioLayoutState {
     if (!rawParsed || typeof rawParsed !== 'object' || Array.isArray(rawParsed)) return defaults;
     const parsed = rawParsed as Partial<StudioLayoutState>;
     const primaryTab = isValidStudioTab(parsed.primaryTab) ? parsed.primaryTab : defaults.primaryTab;
-    const splitActive = Boolean(parsed.splitActive);
+    const splitActive = parsed.splitActive === true;
     const openSeed = Array.isArray(parsed.openTabs)
       ? parsed.openTabs.filter((t): t is string => isValidStudioTab(t))
       : [];

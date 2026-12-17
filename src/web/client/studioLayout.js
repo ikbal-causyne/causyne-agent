@@ -109,7 +109,7 @@ export function loadPersistedStudioLayout() {
             return defaults;
         const parsed = rawParsed;
         const primaryTab = isValidStudioTab(parsed.primaryTab) ? parsed.primaryTab : defaults.primaryTab;
-        const splitActive = Boolean(parsed.splitActive);
+        const splitActive = parsed.splitActive === true;
         const openSeed = Array.isArray(parsed.openTabs)
             ? parsed.openTabs.filter((t) => isValidStudioTab(t))
             : [];
