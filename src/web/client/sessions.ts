@@ -44,10 +44,11 @@ function sessionKey(id: string | null): string {
 function bucketLabel(ts: number): string {
   const now = new Date();
   const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  const dayMs = 86400000;
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime();
+    const weekAgo = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 7).getTime();
   if (ts >= startToday) return 'Today';
-  if (ts >= startToday - dayMs) return 'Yesterday';
-  if (ts >= startToday - 7 * dayMs) return 'Previous 7 days';
+  if (ts >= yesterday) return 'Yesterday';
+  if (ts >= weekAgo) return 'Previous 7 days';
   return 'Older';
 }
 
