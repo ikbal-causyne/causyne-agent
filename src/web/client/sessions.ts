@@ -205,12 +205,14 @@ export function renderSessionList(): void {
   dom.sessionListEl.scrollTop = prevScroll;
 }
 
+let sessionListRequestSeq = 0;
 export async function loadSessions(): Promise<void> {
+    const requestSeq = ++sessionListRequestSeq;
   const res = await fetch(apiUrl('/api/sessions'), { headers: authHeaders() }).catch(() => null);
   if (!res || !res.ok) return;
   const data = await res.json().catch(() => null) as { sessions?: SessionSummary[] } | null;
   // Keep the current sidebar instead of blanking it on a transient bad response.
-  if (!data || !Array.isArray(data.sessions)) return;
+  if (requestSeq !== sessionListRequestSeq || !data || !Array.isArray(data.sessions)) return;
   state.sessions = data.sessions;
   renderSessionList();
 }
