@@ -71,6 +71,7 @@ export function toggleExpandedPathSet(expanded, dirPath) {
     return true;
 }
 export function normalizeOpenTabs(rawTabs, primaryTab, splitActive, secondaryTab) {
+    primaryTab = isValidStudioTab(primaryTab) ? primaryTab : 'start';
     const out = [];
     const seen = new Set();
     if (Array.isArray(rawTabs)) {

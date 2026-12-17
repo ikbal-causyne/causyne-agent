@@ -93,6 +93,7 @@ export function normalizeOpenTabs(
   splitActive: boolean,
   secondaryTab: string
 ): string[] {
+    primaryTab = isValidStudioTab(primaryTab) ? primaryTab : 'start';
   const out: string[] = [];
   const seen = new Set<string>();
   if (Array.isArray(rawTabs)) {
