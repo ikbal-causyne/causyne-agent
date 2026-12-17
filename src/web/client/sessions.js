@@ -81,7 +81,7 @@ export function startInlineSessionRename(item, titleBtn, s) {
             ev.stopPropagation();
             void finish(true);
         }
-        else if (ev.key === 'Escape') {
+        else if (ev.key === 'Escape' && !ev.isComposing) {
             ev.preventDefault();
             ev.stopPropagation();
             void finish(false);

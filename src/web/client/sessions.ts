@@ -102,7 +102,7 @@ export function startInlineSessionRename(
   input.addEventListener('click', (ev) => ev.stopPropagation());
   input.addEventListener('keydown', (ev) => {
     if (ev.key === 'Enter' && !ev.isComposing) { ev.preventDefault(); ev.stopPropagation(); void finish(true); }
-    else if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); void finish(false); }
+    else if (ev.key === 'Escape' && !ev.isComposing) { ev.preventDefault(); ev.stopPropagation(); void finish(false); }
   });
   input.addEventListener('blur', () => { void finish(true); });
 }
