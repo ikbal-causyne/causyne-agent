@@ -107,7 +107,7 @@ export function startInlineSessionRename(
 export function renderSessionList(): void {
   const prevScroll = dom.sessionListEl.scrollTop;
   const q = (dom.sessionSearchEl.value || '').trim().toLowerCase();
-  const filtered = state.sessions.filter((s) => !q || String(s.title || '').toLowerCase().includes(q));
+  const filtered = state.sessions.filter((s) => !q || String(s.title || 'Untitled').toLowerCase().includes(q));
   dom.sessionListEl.textContent = '';
   if (filtered.length === 0) {
     const empty = document.createElement('div');
