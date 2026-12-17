@@ -85,6 +85,7 @@ export function startInlineSessionRename(
     const next = (input.value || '').trim();
     input.remove();
     titleBtn.style.display = '';
+    if (!save) titleBtn.focus();
     const prevTitle = s.title || '';
     if (!save || !next || next === prevTitle) return;
     s.title = next;
