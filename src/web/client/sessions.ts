@@ -62,6 +62,8 @@ export function startInlineSessionRename(
   titleBtn: HTMLButtonElement,
   s: SessionSummary
 ): void {
+    const existing = item.querySelector('input.session-rename-input');
+    if (existing instanceof HTMLInputElement) { existing.focus(); return; }
   const input = document.createElement('input');
   input.type = 'text';
   input.className = 'session-rename-input';

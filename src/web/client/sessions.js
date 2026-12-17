@@ -35,6 +35,8 @@ function updateActiveSessionRow(activeId) {
     });
 }
 export function startInlineSessionRename(item, titleBtn, s) {
+    const existing = item.querySelector('input.session-rename-input');
+    if (existing instanceof HTMLInputElement) { existing.focus(); return; }
     const input = document.createElement('input');
     input.type = 'text';
     input.className = 'session-rename-input';
