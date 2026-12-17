@@ -271,7 +271,8 @@ function bindShellAndNavigationEvents() {
         }
         else if (mod && e.key.toLowerCase() === 'b') {
             e.preventDefault();
-            dom.appEl.classList.toggle('sidebar-collapsed');
+            if (window.innerWidth <= 960 && dom.appEl.classList.contains('sidebar-collapsed') && dom.appEl.classList.contains('studio-open')) closeStudio();
+      dom.appEl.classList.toggle('sidebar-collapsed');
             if (dom.appEl.classList.contains('studio-open'))
                 applyStudioWidth(state.studioWidth, false);
         }

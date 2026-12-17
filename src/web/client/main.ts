@@ -386,6 +386,7 @@ function bindShellAndNavigationEvents(): void {
       toggleStudioMaximize();
     } else if (mod && e.key.toLowerCase() === 'b') {
       e.preventDefault();
+      if (window.innerWidth <= 960 && dom.appEl.classList.contains('sidebar-collapsed') && dom.appEl.classList.contains('studio-open')) closeStudio();
       dom.appEl.classList.toggle('sidebar-collapsed');
       if (dom.appEl.classList.contains('studio-open')) applyStudioWidth(state.studioWidth, false);
     } else if (mod && e.key === '\\') {
