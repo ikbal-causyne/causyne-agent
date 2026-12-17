@@ -27,8 +27,8 @@ export function isValidStudioTab(tab) {
         return rel.length > 0
             && rel.length <= 512
             && !rel.includes('\0')
-            && !rel.startsWith('/')
-            && !/^[A-Za-z]:[\\/]/.test(rel)
+            && !rel.startsWith('/') && !rel.startsWith('\\')
+            && !/^[A-Za-z]:/.test(rel)
             && !rel.split(/[\\/]/).includes('..');
     }
     return false;
