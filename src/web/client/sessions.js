@@ -32,7 +32,11 @@ function bucketLabel(ts) {
 }
 function updateActiveSessionRow(activeId) {
     dom.sessionListEl.querySelectorAll('.session-item').forEach((elItem) => {
-        elItem.classList.toggle('active', Boolean(activeId && elItem.dataset.sessionId === activeId));
+        const active = Boolean(activeId && elItem.dataset.sessionId === activeId);
+    elItem.classList.toggle('active', active);
+    const button = elItem.querySelector('.session-title');
+    if (active) button?.setAttribute('aria-current', 'true');
+    else button?.removeAttribute('aria-current');
     });
 }
 export function startInlineSessionRename(item, titleBtn, s) {
@@ -126,6 +130,7 @@ export function renderSessionList() {
         titleBtn.className = 'session-title';
         titleBtn.textContent = s.title || 'Untitled';
         titleBtn.title = s.title || 'Untitled';
+    if (s.id === state.sessionId) titleBtn.setAttribute('aria-current', 'true');
         const actions = document.createElement('div');
         actions.className = 'session-actions';
         const forkBtn = document.createElement('button');

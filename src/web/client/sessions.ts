@@ -54,7 +54,11 @@ function bucketLabel(ts: number): string {
 
 function updateActiveSessionRow(activeId: string | null): void {
   dom.sessionListEl.querySelectorAll<HTMLElement>('.session-item').forEach((elItem) => {
-    elItem.classList.toggle('active', Boolean(activeId && elItem.dataset.sessionId === activeId));
+    const active = Boolean(activeId && elItem.dataset.sessionId === activeId);
+    elItem.classList.toggle('active', active);
+    const button = elItem.querySelector('.session-title');
+    if (active) button?.setAttribute('aria-current', 'true');
+    else button?.removeAttribute('aria-current');
   });
 }
 
@@ -144,6 +148,7 @@ export function renderSessionList(): void {
     titleBtn.className = 'session-title';
     titleBtn.textContent = s.title || 'Untitled';
     titleBtn.title = s.title || 'Untitled';
+    if (s.id === state.sessionId) titleBtn.setAttribute('aria-current', 'true');
 
     const actions = document.createElement('div');
     actions.className = 'session-actions';
