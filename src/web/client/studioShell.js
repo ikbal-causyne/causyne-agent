@@ -1135,7 +1135,7 @@ export function bindStudioResizer() {
         catch { /* ignore */ }
     });
     dom.studioResizer.addEventListener('pointermove', (e) => {
-        if (!resizing)
+        if (!resizing || e.pointerId !== resizePointerId)
             return;
         const rawW = window.innerWidth - e.clientX;
         if (rawW < 210) {
@@ -1205,7 +1205,7 @@ export function bindStudioSplitDivider() {
         catch { /* ignore */ }
     });
     divider.addEventListener('pointermove', (e) => {
-        if (!splitDragging)
+        if (!splitDragging || e.pointerId !== splitPointerId)
             return;
         const rect = grid.getBoundingClientRect();
         if (rect.width <= 0)

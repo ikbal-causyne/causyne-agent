@@ -1192,7 +1192,7 @@ export function bindStudioResizer(): void {
     try { dom.studioResizer.setPointerCapture(e.pointerId); } catch { /* ignore */ }
   });
   dom.studioResizer.addEventListener('pointermove', (e) => {
-    if (!resizing) return;
+    if (!resizing || e.pointerId !== resizePointerId) return;
     const rawW = window.innerWidth - e.clientX;
     if (rawW < 210) {
       snapClosePending = true;
@@ -1254,7 +1254,7 @@ export function bindStudioSplitDivider(): void {
     try { divider.setPointerCapture(e.pointerId); } catch { /* ignore */ }
   });
   divider.addEventListener('pointermove', (e) => {
-    if (!splitDragging) return;
+    if (!splitDragging || e.pointerId !== splitPointerId) return;
     const rect = grid.getBoundingClientRect();
     if (rect.width <= 0) return;
     const rawRatio = (e.clientX - rect.left) / rect.width;
