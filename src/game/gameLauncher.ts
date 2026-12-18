@@ -132,13 +132,14 @@ export async function stopGameStudio(): Promise<boolean> {
   activeGame = null;
   if (!current) return false;
   try {
-    if (isProcessAlive(current.child)) {
+    if (current.child.pid !== undefined && isProcessAlive(current.child)) {
       await new Promise<void>((resolve) => {
         let settled = false;
         const done = () => {
           if (settled) return;
           settled = true;
           clearTimeout(forceTimer);
+          current.child.off('exit', done);
           resolve();
         };
         const forceTimer = setTimeout(() => {
