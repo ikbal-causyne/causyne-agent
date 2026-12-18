@@ -52,6 +52,8 @@ export function getGameStudioStatus() {
         activeGame = null;
         return { running: false };
     }
+    if (!activeGame.ready)
+        return { running: false };
     return {
         running: true,
         url: activeGame.url,
@@ -238,6 +240,7 @@ async function ensureGameStudio(options) {
         ensureExitHook();
         const record = {
             child,
+            ready: false,
             coreBridge,
             url,
             origin,
@@ -256,9 +259,14 @@ async function ensureGameStudio(options) {
         });
         try {
             await waitForHealth(origin, child, () => stderrBuf, options.startupTimeoutMs ?? 25_000);
+            if (activeGame !== record || !isProcessAlive(child)) {
+                throw new Error('Causyne Game stopped before startup completed.');
+            }
+            record.ready = true;
         }
         catch (error) {
-            await stopGameStudio();
+            if (activeGame === record)
+                await stopGameStudio();
             throw error;
         }
     }
