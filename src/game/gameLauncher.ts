@@ -200,8 +200,8 @@ async function waitForHealth(
   getStderr: () => string,
   timeoutMs: number
 ): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
+  const deadline = performance.now() + timeoutMs;
+  for (let remaining = deadline - performance.now(); remaining > 0; remaining = deadline - performance.now()) {
     if (child.pid === undefined || !isProcessAlive(child)) {
       const detail = getStderr().trim().split('\n').filter(Boolean).slice(-4).join(' | ');
       throw new Error(detail ? `Causyne Game exited during startup: ${detail}` : 'Causyne Game server exited during startup.');
@@ -209,16 +209,17 @@ async function waitForHealth(
     try {
       const res = await fetch(`${origin}/api/health`, {
         redirect: 'error',
-        signal: AbortSignal.timeout(1500)
+        signal: AbortSignal.timeout(Math.ceil(Math.min(1500, remaining)))
       });
       await res.body?.cancel().catch(() => {});
-      if (res.ok) return;
+      if (res.ok && performance.now() < deadline) return;
     } catch {
       // Server still booting.
     }
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    const pause = Math.min(250, deadline - performance.now());
+    if (pause > 0) await new Promise((resolve) => setTimeout(resolve, pause));
   }
-  throw new Error(`Causyne Game did not become ready at ${origin}/api/health within ${Math.round(timeoutMs / 1000)}s.`);
+  throw new Error(`Causyne Game did not become ready at ${origin}/api/health within ${timeoutMs} ms.`);
 }
 
 function assertRunnableInstallation(located: LocatedGameStudio | null, explicitDir?: string): LocatedGameStudio {
