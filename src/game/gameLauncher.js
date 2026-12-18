@@ -18,6 +18,7 @@ import { defaultGameManifestUrl, gameDataDir, locateGameStudio } from './gamePro
 import { startCausyneCoreBridge } from './causyneCoreBridge.js';
 let activeGame = null;
 let exitHookInstalled = false;
+let launchQueue = Promise.resolve();
 function causyneCliBinPath() {
     const here = path.dirname(fileURLToPath(import.meta.url));
     return path.resolve(here, '..', '..', 'bin', 'causyne.js');
@@ -172,13 +173,12 @@ function assertRunnableInstallation(located, explicitDir) {
     }
     return located;
 }
-export async function launchGameStudio(options = {}) {
+async function ensureGameStudio(options) {
     const located = assertRunnableInstallation(locateGameStudio(options.dir), options.dir);
     const targetDataDir = options.dataDir ? path.resolve(options.dataDir) : gameDataDir();
     const requestedPort = typeof options.port === 'number' && Number.isInteger(options.port) && options.port >= 0 && options.port <= 65535
         ? options.port
         : 0;
-    const openFn = options.opener ?? ((url) => openBrowserUrl(url, { noOpen: options.openBrowser === false }));
     let reused = false;
     if (activeGame && isProcessAlive(activeGame.child)) {
         const sameDir = path.resolve(activeGame.dir) === path.resolve(located.dir);
@@ -262,7 +262,14 @@ export async function launchGameStudio(options = {}) {
             throw error;
         }
     }
-    const running = activeGame;
+    return { running: activeGame, reused };
+}
+export async function launchGameStudio(options = {}) {
+    // Serialize slot selection and startup, not caller-provided browser callbacks.
+    const startup = launchQueue.then(() => ensureGameStudio(options));
+    launchQueue = startup.then(() => { }, () => { });
+    const { running, reused } = await startup;
+    const openFn = options.opener ?? ((url) => openBrowserUrl(url, { noOpen: options.openBrowser === false }));
     const openResult = options.openBrowser === false
         ? { opened: false, reason: 'disabled' }
         : await Promise.resolve(openFn(running.url));

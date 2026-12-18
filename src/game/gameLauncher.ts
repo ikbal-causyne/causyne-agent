@@ -77,6 +77,7 @@ interface ActiveGameProcess {
 
 let activeGame: ActiveGameProcess | null = null;
 let exitHookInstalled = false;
+let launchQueue: Promise<void> = Promise.resolve();
 
 function causyneCliBinPath(): string {
   const here = path.dirname(fileURLToPath(import.meta.url));
@@ -234,13 +235,12 @@ function assertRunnableInstallation(located: LocatedGameStudio | null, explicitD
   return located;
 }
 
-export async function launchGameStudio(options: LaunchGameStudioOptions = {}): Promise<LaunchGameStudioResult> {
+async function ensureGameStudio(options: LaunchGameStudioOptions): Promise<{ running: ActiveGameProcess; reused: boolean }> {
   const located = assertRunnableInstallation(locateGameStudio(options.dir), options.dir);
   const targetDataDir = options.dataDir ? path.resolve(options.dataDir) : gameDataDir();
   const requestedPort = typeof options.port === 'number' && Number.isInteger(options.port) && options.port >= 0 && options.port <= 65535
     ? options.port
     : 0;
-  const openFn = options.opener ?? ((url: string) => openBrowserUrl(url, { noOpen: options.openBrowser === false }));
 
   let reused = false;
   if (activeGame && isProcessAlive(activeGame.child)) {
@@ -327,7 +327,15 @@ export async function launchGameStudio(options: LaunchGameStudioOptions = {}): P
     }
   }
 
-  const running = activeGame!;
+  return { running: activeGame!, reused };
+}
+
+export async function launchGameStudio(options: LaunchGameStudioOptions = {}): Promise<LaunchGameStudioResult> {
+  // Serialize slot selection and startup, not caller-provided browser callbacks.
+  const startup = launchQueue.then(() => ensureGameStudio(options));
+  launchQueue = startup.then(() => {}, () => {});
+  const { running, reused } = await startup;
+  const openFn = options.opener ?? ((url: string) => openBrowserUrl(url, { noOpen: options.openBrowser === false }));
   const openResult = options.openBrowser === false
     ? { opened: false as const, reason: 'disabled' as const }
     : await Promise.resolve(openFn(running.url));
