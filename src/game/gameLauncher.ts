@@ -105,6 +105,8 @@ export function cleanupGameStudioSync(): void {
     if (isProcessAlive(current.child)) current.child.kill('SIGTERM');
   } catch {
     // Best-effort cleanup on process exit.
+  } finally {
+    void current.coreBridge?.close().catch(() => {});
   }
 }
 

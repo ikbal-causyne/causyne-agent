@@ -46,6 +46,9 @@ export function cleanupGameStudioSync() {
     catch {
         // Best-effort cleanup on process exit.
     }
+    finally {
+        void current.coreBridge?.close().catch(() => { });
+    }
 }
 export function getGameStudioStatus() {
     if (!activeGame || !isProcessAlive(activeGame.child)) {
