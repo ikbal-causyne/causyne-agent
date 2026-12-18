@@ -384,11 +384,11 @@ export async function installGameStudio(options) {
         }
         const versionsDir = path.join(root, 'versions');
         await fs.mkdir(versionsDir, { recursive: true, mode: 0o700 });
-        const stageRoot = path.join(versionsDir, `.stage-${manifest.version}-${process.pid}-${Date.now()}`);
+        const stageRoot = await fs.mkdtemp(path.join(versionsDir, `.stage-${manifest.version}-`));
         const archivePath = path.join(stageRoot, 'bundle.tar.gz');
         const extractDir = path.join(stageRoot, 'extract');
-        await fs.mkdir(extractDir, { recursive: true, mode: 0o700 });
         try {
+            await fs.mkdir(extractDir, { mode: 0o700 });
             await fs.writeFile(archivePath, bytes, { mode: 0o600 });
             await verifyTarSafety(archivePath);
             await execFileAsync(resolveTarExecutable(), ['-xzf', path.basename(archivePath), '-C', path.basename(extractDir)], {
