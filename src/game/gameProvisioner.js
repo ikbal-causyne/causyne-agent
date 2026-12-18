@@ -12,7 +12,7 @@
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -408,19 +408,18 @@ export async function installGameStudio(options) {
             await fs.rm(stageRoot, { recursive: true, force: true }).catch(() => { });
         }
         const pointerFile = path.join(root, 'current.json');
-        const pointerTmp = `${pointerFile}.tmp-${process.pid}-${Date.now()}`;
-        await fs.writeFile(pointerTmp, JSON.stringify({
-            product: 'causyne-game',
-            version: manifest.version,
-            sha256: manifest.archive.sha256,
-            installedAt: new Date().toISOString()
-        }, null, 2), { mode: 0o600 });
+        const pointerTmp = `${pointerFile}.tmp-${randomUUID()}`;
         try {
+            await fs.writeFile(pointerTmp, JSON.stringify({
+                product: 'causyne-game',
+                version: manifest.version,
+                sha256: manifest.archive.sha256,
+                installedAt: new Date().toISOString()
+            }, null, 2), { mode: 0o600 });
             await fs.rename(pointerTmp, pointerFile);
         }
-        catch (error) {
+        finally {
             await fs.rm(pointerTmp, { force: true }).catch(() => { });
-            throw error;
         }
         return {
             ...details,
