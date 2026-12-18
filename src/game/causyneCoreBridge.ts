@@ -676,13 +676,15 @@ export async function startCausyneCoreBridge(): Promise<CausyneCoreBridgeHandle>
   }, 50);
   warmupTimer.unref();
 
+  let closing: Promise<void> | undefined;
   const origin = `http://127.0.0.1:${boundPort}`;
   return {
     url: origin,
     origin,
     port: boundPort,
     token,
-    close: async () => {
+    close: () => {
+      if (closing) return closing;
       clearTimeout(warmupTimer);
       for (const turn of activeTurns.values()) {
         turn.aborted = true;
@@ -694,10 +696,11 @@ export async function startCausyneCoreBridge(): Promise<CausyneCoreBridgeHandle>
         try { turn.loop?.abort(); } catch { /* ignore */ }
       }
       activeTurns.clear();
-      await new Promise<void>((resolve) => {
-        server.closeAllConnections?.();
+      closing = new Promise<void>((resolve) => {
         server.close(() => resolve());
+        server.closeAllConnections?.();
       });
+      return closing;
     }
   };
 }

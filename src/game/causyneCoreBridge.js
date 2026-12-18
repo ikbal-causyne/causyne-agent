@@ -15,7 +15,7 @@
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import http, {} from 'node:http';
+import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AgentLoop } from '../agentLoop.js';
@@ -657,13 +657,16 @@ export async function startCausyneCoreBridge() {
         catch { /* best-effort warmup */ }
     }, 50);
     warmupTimer.unref();
+    let closing;
     const origin = `http://127.0.0.1:${boundPort}`;
     return {
         url: origin,
         origin,
         port: boundPort,
         token,
-        close: async () => {
+        close: () => {
+            if (closing)
+                return closing;
             clearTimeout(warmupTimer);
             for (const turn of activeTurns.values()) {
                 turn.aborted = true;
@@ -678,10 +681,11 @@ export async function startCausyneCoreBridge() {
                 catch { /* ignore */ }
             }
             activeTurns.clear();
-            await new Promise((resolve) => {
-                server.closeAllConnections?.();
+            closing = new Promise((resolve) => {
                 server.close(() => resolve());
+                server.closeAllConnections?.();
             });
+            return closing;
         }
     };
 }
