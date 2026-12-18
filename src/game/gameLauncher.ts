@@ -347,9 +347,14 @@ export async function launchGameStudio(options: LaunchGameStudioOptions = {}): P
   launchQueue = startup.then(() => {}, () => {});
   const { running, reused } = await startup;
   const openFn = options.opener ?? ((url: string) => openBrowserUrl(url, { noOpen: options.openBrowser === false }));
-  const openResult = options.openBrowser === false
-    ? { opened: false as const, reason: 'disabled' as const }
-    : await Promise.resolve(openFn(running.url));
+  let openResult: OpenBrowserResult = { opened: false, reason: 'disabled' };
+  if (options.openBrowser !== false) {
+    try {
+      openResult = await openFn(running.url);
+    } catch {
+      openResult = { opened: false, reason: 'spawn-error', hint: 'Open the Causyne Game URL manually.' };
+    }
+  }
 
   let copiedToClipboard = false;
   if (options.copyToClipboard !== false && process.env.CI !== 'true' && process.env.CI !== '1' && process.env.NODE_ENV !== 'test') {
