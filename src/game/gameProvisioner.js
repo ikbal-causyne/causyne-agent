@@ -290,9 +290,10 @@ function resolveTarExecutable() {
     }
     return 'tar';
 }
-async function verifyTarSafety(archivePath) {
+async function verifyTarSafety(archivePath, signal) {
     const { stdout } = await execFileAsync(resolveTarExecutable(), ['-tzf', path.basename(archivePath)], {
         cwd: path.dirname(archivePath),
+        signal,
         maxBuffer: 16 * 1024 * 1024,
         windowsHide: true
     });
@@ -390,14 +391,16 @@ export async function installGameStudio(options) {
         try {
             await fs.mkdir(extractDir, { mode: 0o700 });
             await fs.writeFile(archivePath, bytes, { mode: 0o600 });
-            await verifyTarSafety(archivePath);
+            await verifyTarSafety(archivePath, options.signal);
             await execFileAsync(resolveTarExecutable(), ['-xzf', path.basename(archivePath), '-C', path.basename(extractDir)], {
                 cwd: stageRoot,
+                signal: options.signal,
                 maxBuffer: 16 * 1024 * 1024,
                 windowsHide: true
             });
             await assertNoEscapingSymlinks(extractDir);
             const validRoot = await resolveExtractedRoot(extractDir);
+            options.signal?.throwIfAborted();
             await fs.rm(targetDir, { recursive: true, force: true });
             await fs.rename(validRoot, targetDir);
         }
