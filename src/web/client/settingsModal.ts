@@ -190,6 +190,14 @@ function utf8ByteLength(text: string): number {
   return new TextEncoder().encode(text).length;
 }
 
+export function parseFiniteSettingNumber(raw: string | undefined, fallback: number, min = 0): number {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return fallback;
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed) || parsed < min) return fallback;
+  return parsed;
+}
+
 function clearChildren(el: HTMLElement | null): void {
   if (!el) return;
   while (el.firstChild) el.removeChild(el.firstChild);
@@ -571,10 +579,12 @@ export async function loadSettingsOverview(): Promise<void> {
   if (!data) return;
   overviewData = data;
   if (data.personalization) {
+    const projectDirty = draftInstructions.project !== savedInstructions.project;
+    const globalDirty = draftInstructions.global !== savedInstructions.global;
     savedInstructions.project = data.personalization.project.content;
     savedInstructions.global = data.personalization.global.content;
-    draftInstructions.project = data.personalization.project.content;
-    draftInstructions.global = data.personalization.global.content;
+    if (!projectDirty) draftInstructions.project = data.personalization.project.content;
+    if (!globalDirty) draftInstructions.global = data.personalization.global.content;
   }
   renderGeneralMeta();
   renderConfigurationView();
@@ -597,13 +607,13 @@ async function saveConfigurationSettings(): Promise<void> {
       tokenBudget: {
         enabled: Boolean(dom.settingsBudgetEnabled?.checked),
         hardStop: Boolean(dom.settingsBudgetHardstop?.checked),
-        maxTokensPerTask: Number(dom.settingsBudgetTask?.value || 150000),
-        maxTokensPerDay: Number(dom.settingsBudgetDay?.value || 1000000),
-        maxCostUsd: Number(dom.settingsBudgetCost?.value || 5)
+        maxTokensPerTask: parseFiniteSettingNumber(dom.settingsBudgetTask?.value, 150000, 1),
+        maxTokensPerDay: parseFiniteSettingNumber(dom.settingsBudgetDay?.value, 1000000, 1),
+        maxCostUsd: parseFiniteSettingNumber(dom.settingsBudgetCost?.value, 5, 0)
       },
       autoCompact: {
         enabled: Boolean(dom.settingsAutoCompactEnabled?.checked),
-        thresholdPercent: Number(dom.settingsCompactPct?.value || 78)
+        thresholdPercent: parseFiniteSettingNumber(dom.settingsCompactPct?.value, 78, 1)
       }
     };
     const res = await fetch(apiUrl('/api/settings/configuration'), {
@@ -913,7 +923,9 @@ export function openSettingsModal(initialSection?: SettingsSectionId): void {
     selectSettingsSection(activeSection);
   }
   void loadSettingsOverview();
-  void loadLicenseStatus(false);
+  if (activeSection !== 'billing') {
+    void loadLicenseStatus(false);
+  }
 }
 
 export function bindSettingsModalEvents(): void {
