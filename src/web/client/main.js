@@ -12,8 +12,8 @@ import { bindCliPanelEvents, configureCliPanelCallbacks, loadCliCommands, loadCl
 import { bindGameLauncherEvents, loadGameStatus } from './gameLauncherUi.js';
 import { bindModelPickerEvents, configureModelPickerCallbacks, loadHealth, loadModels } from './modelPicker.js';
 import { applyPermissionPresetUi, bindPermissionPresetEvents, closePermissionConfirmModal, loadPermissionPresets } from './permissionPresetsUi.js';
-import { bindSettingsModalEvents, configureSettingsModalCallbacks, loadDoctorReport, openSettingsModal } from './settingsModal.js';
-import { appendUserTurn, configureTurnViewCallbacks, createAssistantTurn } from './turnView.js';
+import { bindSettingsModalEvents, configureSettingsModalCallbacks, openSettingsModal } from './settingsModal.js';
+import { appendUserTurn, closeRewindPopover, configureTurnViewCallbacks, createAssistantTurn, isRewindPopoverOpen } from './turnView.js';
 import { addInlineCommentRef, attachWorkspaceFile, bindComposerEvents, configureComposerCallbacks } from './composer.js';
 import { bindInlineCommentEvents, configureInlineCommentCallbacks, hideInlineCommentPopover, isInlineCommentPopoverOpen } from './inlineComments.js';
 import { closeAllCustomSelects, enhanceAllCustomSelects, isInsideCustomSelectMenu } from './customSelect.js';
@@ -200,7 +200,6 @@ function bindShellAndNavigationEvents() {
     byId('plus-open-doctor').addEventListener('click', () => {
         closeAllPopovers();
         openSettingsModal('diagnostics');
-        void loadDoctorReport();
     });
     document.addEventListener('click', (e) => {
         const target = e.target;
@@ -294,6 +293,8 @@ function bindShellAndNavigationEvents() {
             void saveFile();
         }
         else if (e.key === 'Escape') {
+            if (e.defaultPrevented)
+                return;
             if (isStudioResizing()) {
                 endStudioResize(true);
                 return;
@@ -312,6 +313,10 @@ function bindShellAndNavigationEvents() {
             if (dom.filesSearchSettingsPop && !dom.filesSearchSettingsPop.hidden) {
                 dom.filesSearchSettingsPop.hidden = true;
                 dom.filesSearchSettingsBtn?.setAttribute('aria-expanded', 'false');
+                return;
+            }
+            if (isRewindPopoverOpen()) {
+                closeRewindPopover();
                 return;
             }
             if (isInlineCommentPopoverOpen()) {
@@ -335,6 +340,12 @@ function bindShellAndNavigationEvents() {
                 || document.activeElement === dom.cdpPortInput
                 || document.activeElement === dom.browserImportInput) {
                 document.activeElement.blur();
+                return;
+            }
+            const escTarget = e.target;
+            const inEditable = escTarget instanceof HTMLElement
+                && (escTarget.tagName === 'INPUT' || escTarget.tagName === 'TEXTAREA' || escTarget.tagName === 'SELECT' || escTarget.isContentEditable);
+            if (!inEditable && document.querySelector('.decision-card:not(.is-settled)')) {
                 return;
             }
             if (dom.appEl.classList.contains('studio-open')) {

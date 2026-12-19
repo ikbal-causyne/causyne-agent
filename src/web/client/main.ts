@@ -98,13 +98,14 @@ import {
 import {
   bindSettingsModalEvents,
   configureSettingsModalCallbacks,
-  loadDoctorReport,
   openSettingsModal
 } from './settingsModal.js';
 import {
   appendUserTurn,
+  closeRewindPopover,
   configureTurnViewCallbacks,
-  createAssistantTurn
+  createAssistantTurn,
+  isRewindPopoverOpen
 } from './turnView.js';
 import {
   addInlineCommentRef,
@@ -313,7 +314,6 @@ function bindShellAndNavigationEvents(): void {
   byId('plus-open-doctor').addEventListener('click', () => {
     closeAllPopovers();
     openSettingsModal('diagnostics');
-    void loadDoctorReport();
   });
 
   document.addEventListener('click', (e) => {
@@ -401,6 +401,7 @@ function bindShellAndNavigationEvents(): void {
       e.preventDefault();
       void saveFile();
     } else if (e.key === 'Escape') {
+      if (e.defaultPrevented) return;
       if (isStudioResizing()) { endStudioResize(true); return; }
       if (closeAllCustomSelects(true)) return;
       if (dom.permConfirmModal.classList.contains('open')) { closePermissionConfirmModal(); return; }
@@ -412,6 +413,10 @@ function bindShellAndNavigationEvents(): void {
       if (dom.filesSearchSettingsPop && !dom.filesSearchSettingsPop.hidden) {
         dom.filesSearchSettingsPop.hidden = true;
         dom.filesSearchSettingsBtn?.setAttribute('aria-expanded', 'false');
+        return;
+      }
+      if (isRewindPopoverOpen()) {
+        closeRewindPopover();
         return;
       }
       if (isInlineCommentPopoverOpen()) {
@@ -439,6 +444,12 @@ function bindShellAndNavigationEvents(): void {
         || document.activeElement === dom.browserImportInput
       ) {
         (document.activeElement as HTMLElement).blur();
+        return;
+      }
+      const escTarget = e.target;
+      const inEditable = escTarget instanceof HTMLElement
+        && (escTarget.tagName === 'INPUT' || escTarget.tagName === 'TEXTAREA' || escTarget.tagName === 'SELECT' || escTarget.isContentEditable);
+      if (!inEditable && document.querySelector('.decision-card:not(.is-settled)')) {
         return;
       }
       if (dom.appEl.classList.contains('studio-open')) { closeStudio(); return; }
