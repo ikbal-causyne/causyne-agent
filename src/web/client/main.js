@@ -100,7 +100,8 @@ function wireModuleCallbacks() {
             const turn = createAssistantTurn('');
             turn.addError(message);
             return turn;
-        }
+        },
+        openVaultSettings: () => openSettingsModal('vault')
     });
     configureSettingsModalCallbacks({
         loadHealth,
@@ -271,8 +272,9 @@ function bindShellAndNavigationEvents() {
         }
         else if (mod && e.key.toLowerCase() === 'b') {
             e.preventDefault();
-            if (window.innerWidth <= 960 && dom.appEl.classList.contains('sidebar-collapsed') && dom.appEl.classList.contains('studio-open')) closeStudio();
-      dom.appEl.classList.toggle('sidebar-collapsed');
+            if (window.innerWidth <= 960 && dom.appEl.classList.contains('sidebar-collapsed') && dom.appEl.classList.contains('studio-open'))
+                closeStudio();
+            dom.appEl.classList.toggle('sidebar-collapsed');
             if (dom.appEl.classList.contains('studio-open'))
                 applyStudioWidth(state.studioWidth, false);
         }

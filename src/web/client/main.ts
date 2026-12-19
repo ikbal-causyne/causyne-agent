@@ -216,7 +216,8 @@ function wireModuleCallbacks(): void {
       const turn = createAssistantTurn('');
       turn.addError(message);
       return turn;
-    }
+    },
+    openVaultSettings: () => openSettingsModal('vault')
   });
   configureSettingsModalCallbacks({
     loadHealth,

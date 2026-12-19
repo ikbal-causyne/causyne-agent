@@ -200,7 +200,12 @@ function activateModelPickerItem(item) {
     }
     if ((v.type === 'byok' || v.type === 'free') && !v.isConfigured && v.providerId !== 'ollama') {
         closeAllPopovers();
-        dom.settingsModal.classList.add('open');
+        if (callbacks.openVaultSettings) {
+            callbacks.openVaultSettings();
+        }
+        else {
+            dom.settingsModal.classList.add('open');
+        }
         if (dom.vaultProviderSelect && v.providerId) {
             const opt = Array.from(dom.vaultProviderSelect.options).find((o) => o.value === v.providerId);
             if (opt)
@@ -307,7 +312,9 @@ export function ensureModelPickerShell() {
         }
         if (e.key === 'Escape') {
             e.preventDefault();
+            e.stopPropagation();
             closeAllPopovers();
+            dom.modelTriggerBtn.focus();
         }
     });
     head.appendChild(topRow);
@@ -393,7 +400,13 @@ function renderModelListOnly(scrollFocused) {
         st.textContent = item.description || '';
         btn.appendChild(lbl);
         btn.appendChild(st);
-        btn.addEventListener('mouseenter', () => { state.modelSelectedIndex = idx; });
+        btn.addEventListener('mouseenter', () => {
+            if (state.modelSelectedIndex === idx)
+                return;
+            state.modelSelectedIndex = idx;
+            listEl.querySelectorAll('.mp-row.focused').forEach((row) => row.classList.remove('focused'));
+            btn.classList.add('focused');
+        });
         btn.addEventListener('click', () => activateModelPickerItem(item));
         listEl.appendChild(btn);
         if (isFocused)
