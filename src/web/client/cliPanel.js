@@ -180,15 +180,20 @@ export async function runZeroSpendProbe() {
     }
 }
 export function bindCliPanelEvents() {
-    dom.cliRunBtn.addEventListener('click', () => {
-        void runCliCommand(dom.cliCmdInput.value, 'studio');
+    const submitStudioCliInput = () => {
+        if (dom.cliRunBtn.disabled)
+            return;
+        const raw = (dom.cliCmdInput.value || '').trim();
+        if (!raw)
+            return;
         dom.cliCmdInput.value = '';
-    });
+        void runCliCommand(raw, 'studio');
+    };
+    dom.cliRunBtn.addEventListener('click', submitStudioCliInput);
     dom.cliCmdInput.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') {
+        if (e.key === 'Enter' && !e.isComposing) {
             e.preventDefault();
-            void runCliCommand(dom.cliCmdInput.value, 'studio');
-            dom.cliCmdInput.value = '';
+            submitStudioCliInput();
         }
     });
     dom.cliProbeBtn.addEventListener('click', () => { void runZeroSpendProbe(); });
