@@ -49,6 +49,7 @@ const FOCUS_REPORTS = new Set(['\x1b[I', '\x1b[O']);
 const TERMINAL_FONT_STACK = 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace';
 
 const mountedTerminals = new Map<string, MountedTerminal>();
+const closingTerminalIds = new Set<string>();
 let viewportResizeObserver: ResizeObserver | null = null;
 let themeObserver: MutationObserver | null = null;
 let streamAbort: AbortController | null = null;
@@ -209,10 +210,10 @@ function flushInputQueue(inst: MountedTerminal): void {
 
   void (async () => {
     try {
-      while (inst.pendingInput.length > 0) {
+      while (inst.pendingInput.length > 0 && mountedTerminals.get(inst.sessionId) === inst) {
         const first = inst.pendingInput.shift()!;
         let combined = first.data;
-        let typed = first.typed;
+        const typed = first.typed;
         while (inst.pendingInput.length > 0 && inst.pendingInput[0]!.typed === typed) {
           combined += inst.pendingInput.shift()!.data;
         }
@@ -221,6 +222,7 @@ function flushInputQueue(inst: MountedTerminal): void {
           headers: authHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({ id: inst.sessionId, data: combined, typed })
         }).catch(() => null);
+        if (mountedTerminals.get(inst.sessionId) !== inst) break;
         if (res && res.ok) {
           const body = await res.json().catch(() => ({})) as { control?: 'user' | 'agent' };
           const target = state.terminalSessions.find((s) => s.id === inst.sessionId);
@@ -246,6 +248,7 @@ function enqueueTerminalInput(sessionId: string, data: string, typed: boolean): 
 function disposeMountedTerminal(sessionId: string): void {
   const inst = mountedTerminals.get(sessionId);
   if (!inst) return;
+  inst.pendingInput.length = 0;
   if (inst.resizeTimer) clearTimeout(inst.resizeTimer);
   inst.cleanupGestures();
   inst.dataSub.dispose();
@@ -354,8 +357,11 @@ function renderTerminalTabs(): void {
   for (const sess of state.terminalSessions) {
     const pill = document.createElement('div');
     pill.className = `btab${sess.id === state.activeTerminalId ? ' active' : ''}`;
+    pill.addEventListener('mousedown', (e) => {
+      if (e.button === 1) e.preventDefault();
+    });
     pill.addEventListener('auxclick', (e) => {
-      if (e.button === 1) {
+      if (e.button === 1 && e.buttons === 0) {
         e.preventDefault();
         void closeTerminalSession(sess.id);
       }
@@ -371,7 +377,10 @@ function renderTerminalTabs(): void {
     cls.textContent = '×';
     cls.title = 'Close terminal';
     cls.setAttribute('aria-label', `Close ${sess.name}`);
-    cls.addEventListener('click', () => { void closeTerminalSession(sess.id); });
+    cls.addEventListener('click', (e) => {
+      e.stopPropagation();
+      void closeTerminalSession(sess.id);
+    });
     pill.appendChild(lbl);
     pill.appendChild(cls);
     dom.termTabs.appendChild(pill);
@@ -546,20 +555,30 @@ export async function openNewTerminalSession(shell?: string): Promise<void> {
 }
 
 export async function closeTerminalSession(sessionId: string): Promise<void> {
-  await fetch(apiUrl(`/api/terminal/sessions/${encodeURIComponent(sessionId)}`), {
-    method: 'DELETE',
-    headers: authHeaders()
-  }).catch(() => null);
-  disposeMountedTerminal(sessionId);
-  state.terminalSessions = state.terminalSessions.filter((s) => s.id !== sessionId);
-  if (state.activeTerminalId === sessionId) {
-    stopTerminalStream();
-    state.activeTerminalId = state.terminalSessions[0]?.id ?? null;
-  }
-  renderTerminalTabs();
-  if (state.activeTerminalId) {
-    startTerminalStream(state.activeTerminalId);
-    fitActiveTerminal();
+  if (!sessionId || closingTerminalIds.has(sessionId)) return;
+  closingTerminalIds.add(sessionId);
+  try {
+    const closingIdx = state.terminalSessions.findIndex((s) => s.id === sessionId);
+    await fetch(apiUrl(`/api/terminal/sessions/${encodeURIComponent(sessionId)}`), {
+      method: 'DELETE',
+      headers: authHeaders()
+    }).catch(() => null);
+    disposeMountedTerminal(sessionId);
+    state.terminalSessions = state.terminalSessions.filter((s) => s.id !== sessionId);
+    if (state.activeTerminalId === sessionId) {
+      stopTerminalStream();
+      const nextIdx = closingIdx > 0
+        ? Math.min(closingIdx - 1, state.terminalSessions.length - 1)
+        : 0;
+      state.activeTerminalId = state.terminalSessions[nextIdx]?.id ?? null;
+    }
+    renderTerminalTabs();
+    if (state.activeTerminalId) {
+      startTerminalStream(state.activeTerminalId);
+      fitActiveTerminal();
+    }
+  } finally {
+    closingTerminalIds.delete(sessionId);
   }
 }
 
