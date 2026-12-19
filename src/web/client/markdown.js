@@ -46,7 +46,10 @@ export function createInlineFileChip(label, fileInfo) {
     const nameEl = document.createElement('span');
     nameEl.className = 'md-file-chip-name';
     const cleanLabel = String(label || '').replace(/^`|`$/g, '').trim();
-    const showLabel = (cleanLabel && !cleanLabel.startsWith('/Users/') && !cleanLabel.startsWith('/home/'))
+    const isAbsoluteLabel = cleanLabel.startsWith('/Users/')
+        || cleanLabel.startsWith('/home/')
+        || /^[A-Za-z]:[\\/]/.test(cleanLabel);
+    const showLabel = (cleanLabel && !isAbsoluteLabel)
         ? cleanLabel
         : fileInfo.display;
     nameEl.textContent = showLabel;
@@ -314,7 +317,7 @@ function createCodeCard(block) {
     head.className = 'code-head';
     const langSpan = document.createElement('span');
     const lineCount = block.code ? block.code.split('\n').length : 0;
-    langSpan.textContent = `${block.lang || 'code'} · ${lineCount} lines`;
+    langSpan.textContent = `${block.lang || 'code'} · ${lineCount} ${lineCount === 1 ? 'line' : 'lines'}`;
     const actions = document.createElement('div');
     actions.className = 'code-head-actions';
     head.appendChild(langSpan);
@@ -343,7 +346,7 @@ function updateCodeCard(card, block, wasClosed) {
         return;
     refs.latestCode = block.code;
     const lineCount = block.code ? block.code.split('\n').length : 0;
-    refs.langSpan.textContent = `${block.lang || 'code'} · ${lineCount} lines`;
+    refs.langSpan.textContent = `${block.lang || 'code'} · ${lineCount} ${lineCount === 1 ? 'line' : 'lines'}`;
     if (refs.codeEl.textContent !== block.code) {
         refs.codeEl.textContent = block.code;
     }

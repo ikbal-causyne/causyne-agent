@@ -200,7 +200,8 @@ function parseListPrefix(line: string): ParsedListPrefix | null {
     if (digits > 0 && (delim === '.' || delim === ')') && (space === ' ' || space === '\t')) {
       ordered = true;
       markerChar = delim;
-      start = Number.parseInt(rest.slice(0, digits), 10) || 1;
+      const parsedStart = Number.parseInt(rest.slice(0, digits), 10);
+      start = Number.isNaN(parsedStart) ? 1 : parsedStart;
       afterMarker = digits + 2;
     }
   }
@@ -215,12 +216,21 @@ function parseListPrefix(line: string): ParsedListPrefix | null {
   return { indent, ordered, markerChar, start, content, checked };
 }
 
+function parseBlockquoteLine(line: string): string | null {
+  const indent = countLeadingSpaces(line);
+  if (indent > 3) return null;
+  const rest = line.slice(indent);
+  if (rest === '>') return '';
+  if (rest.startsWith('> ') || rest.startsWith('>\t')) return rest.slice(2);
+  return null;
+}
+
 function isBlockStartLine(line: string, nextLine?: string): boolean {
   if (!line.trim()) return true;
   if (parseFenceOpen(line)) return true;
   if (parseHeadingLine(line)) return true;
   if (isHrLine(line)) return true;
-  if (line.trimStart().startsWith('> ')) return true;
+  if (parseBlockquoteLine(line) !== null) return true;
   if (parseListPrefix(line)) return true;
   if (line.includes('|') && nextLine !== undefined && isTableDivider(nextLine)) return true;
   return false;
@@ -444,13 +454,15 @@ export function parseMarkdownBlocks(source: string): ParsedMdBlock[] {
       continue;
     }
 
-    if (line.trimStart().startsWith('> ')) {
+    if (parseBlockquoteLine(line) !== null) {
       const quoteLines: string[] = [];
       const rawLines: string[] = [];
-      while (i < lines.length && (lines[i] ?? '').trimStart().startsWith('> ')) {
+      while (i < lines.length) {
         const cur = lines[i] ?? '';
+        const parsed = parseBlockquoteLine(cur);
+        if (parsed === null) break;
         rawLines.push(cur);
-        quoteLines.push(cur.trimStart().slice(2));
+        quoteLines.push(parsed);
         i += 1;
       }
       blocks.push({

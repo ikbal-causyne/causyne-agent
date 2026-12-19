@@ -141,7 +141,8 @@ function parseListPrefix(line) {
         if (digits > 0 && (delim === '.' || delim === ')') && (space === ' ' || space === '\t')) {
             ordered = true;
             markerChar = delim;
-            start = Number.parseInt(rest.slice(0, digits), 10) || 1;
+            const parsedStart = Number.parseInt(rest.slice(0, digits), 10);
+            start = Number.isNaN(parsedStart) ? 1 : parsedStart;
             afterMarker = digits + 2;
         }
     }
@@ -155,6 +156,17 @@ function parseListPrefix(line) {
     }
     return { indent, ordered, markerChar, start, content, checked };
 }
+function parseBlockquoteLine(line) {
+    const indent = countLeadingSpaces(line);
+    if (indent > 3)
+        return null;
+    const rest = line.slice(indent);
+    if (rest === '>')
+        return '';
+    if (rest.startsWith('> ') || rest.startsWith('>\t'))
+        return rest.slice(2);
+    return null;
+}
 function isBlockStartLine(line, nextLine) {
     if (!line.trim())
         return true;
@@ -164,7 +176,7 @@ function isBlockStartLine(line, nextLine) {
         return true;
     if (isHrLine(line))
         return true;
-    if (line.trimStart().startsWith('> '))
+    if (parseBlockquoteLine(line) !== null)
         return true;
     if (parseListPrefix(line))
         return true;
@@ -376,13 +388,16 @@ export function parseMarkdownBlocks(source) {
             i += 1;
             continue;
         }
-        if (line.trimStart().startsWith('> ')) {
+        if (parseBlockquoteLine(line) !== null) {
             const quoteLines = [];
             const rawLines = [];
-            while (i < lines.length && (lines[i] ?? '').trimStart().startsWith('> ')) {
+            while (i < lines.length) {
                 const cur = lines[i] ?? '';
+                const parsed = parseBlockquoteLine(cur);
+                if (parsed === null)
+                    break;
                 rawLines.push(cur);
-                quoteLines.push(cur.trimStart().slice(2));
+                quoteLines.push(parsed);
                 i += 1;
             }
             blocks.push({
