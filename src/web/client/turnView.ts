@@ -423,6 +423,10 @@ function syncLatestAssistantReveal(latestTurn: HTMLElement): void {
 
 let activeRewindPopover: { el: HTMLDivElement; anchor: HTMLElement; cleanup: () => void } | null = null;
 
+export function isRewindPopoverOpen(): boolean {
+  return activeRewindPopover !== null && activeRewindPopover.el.isConnected;
+}
+
 export function closeRewindPopover(): void {
   if (!activeRewindPopover) return;
   const current = activeRewindPopover;
@@ -489,14 +493,23 @@ async function openTurnRewindPopover(
   const onKeyDown = (ev: KeyboardEvent): void => {
     if (ev.key === 'Escape') {
       ev.preventDefault();
+      ev.stopPropagation();
       closeRewindPopover();
-      anchor.focus();
+      if (anchor.isConnected) anchor.focus();
     }
   };
   const onScroll = (): void => {
-    if (activeRewindPopover?.el === pop) positionRewindPopover(pop, anchor);
+    if (activeRewindPopover?.el !== pop) return;
+    if (!anchor.isConnected) {
+      closeRewindPopover();
+      return;
+    }
+    positionRewindPopover(pop, anchor);
   };
-  window.setTimeout(() => {
+  let docClickBound = false;
+  const docClickTimer = window.setTimeout(() => {
+    if (activeRewindPopover?.el !== pop || !pop.isConnected) return;
+    docClickBound = true;
     document.addEventListener('mousedown', onDocClick);
   }, 0);
   document.addEventListener('keydown', onKeyDown);
@@ -504,7 +517,11 @@ async function openTurnRewindPopover(
   window.addEventListener('resize', onScroll, { passive: true });
 
   const cleanup = (): void => {
-    document.removeEventListener('mousedown', onDocClick);
+    window.clearTimeout(docClickTimer);
+    if (docClickBound) {
+      docClickBound = false;
+      document.removeEventListener('mousedown', onDocClick);
+    }
     document.removeEventListener('keydown', onKeyDown);
     dom.threadWrapEl.removeEventListener('scroll', onScroll);
     window.removeEventListener('resize', onScroll);
