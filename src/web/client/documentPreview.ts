@@ -78,6 +78,15 @@ let loadSeq = 0;
 let htmlPreviewSeq = 0;
 let suppressNextActivateLoad: string | null = null;
 
+function saveShortcutLabel(): string {
+  const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent || '');
+  return isMac ? '⌘S' : 'Ctrl+S';
+}
+
+function fileBasename(rawPath: string): string {
+  return rawPath.split(/[\\/]/).pop() || rawPath;
+}
+
 function teardownCanvasHtmlFrame(): void {
   dom.canvasHtmlFrame.style.display = 'none';
   if (dom.canvasHtmlFrame.hasAttribute('srcdoc')) {
@@ -586,7 +595,7 @@ export function renderActiveDocument(): void {
       dom.docBinaryIcon.textContent = '';
       dom.docBinaryIcon.appendChild(createFileIconSvg(rec.path, false, false, 'doc-binary-svg'));
     }
-    if (dom.docBinaryName) dom.docBinaryName.textContent = rec.path.split('/').pop() || rec.path;
+    if (dom.docBinaryName) dom.docBinaryName.textContent = fileBasename(rec.path);
     if (dom.docBinaryMeta) {
       const sz = formatShortSize(rec.size);
       dom.docBinaryMeta.textContent = `${sz ? `${sz} · ` : ''}${rec.mimeType || 'Binary asset'} · Inline preview is not available for this format.`;
@@ -598,7 +607,7 @@ export function renderActiveDocument(): void {
   if (rec.mode === 'edit') {
     dom.fileContentInput.value = rec.content;
     dom.fileContentInput.style.display = 'block';
-    dom.fileStatusEl.textContent = `${rec.path}${rec.dirty ? ' · Unsaved changes (⌘S)' : ` · ${formatShortSize(rec.size)}`}`;
+    dom.fileStatusEl.textContent = `${rec.path}${rec.dirty ? ` · Unsaved changes (${saveShortcutLabel()})` : ` · ${formatShortSize(rec.size)}`}`;
     return;
   }
 
@@ -965,7 +974,7 @@ export function openDraftInDocumentTab(suggestedPath: string, content: string, p
   suppressNextActivateLoad = targetPath;
   openStudio(makeFileTabId(targetPath));
   suppressNextActivateLoad = null;
-  setStudioTabDynamicTitle(makeFileTabId(targetPath), targetPath.split('/').pop() || targetPath);
+  setStudioTabDynamicTitle(makeFileTabId(targetPath), fileBasename(targetPath));
   recordDocVersion(targetPath, rec.content);
   renderActiveDocument();
 }
@@ -1178,7 +1187,7 @@ export function bindDocumentPreviewEvents(): void {
       rec.content = dom.fileContentInput.value || '';
       rec.dirty = true;
       syncHeaderControls(rec);
-      dom.fileStatusEl.textContent = `${rec.path} · Unsaved changes (⌘S)`;
+      dom.fileStatusEl.textContent = `${rec.path} · Unsaved changes (${saveShortcutLabel()})`;
     } else {
       state.canvasDirty = true;
       const p = (dom.filePathInput.value || '').trim();
@@ -1193,10 +1202,15 @@ export function bindDocumentPreviewEvents(): void {
     if (!chosen) return;
     const rec = currentDocPath ? openDocs.get(currentDocPath) : null;
     if (rec) {
-      rec.content = chosen.content;
+      if (rec.content !== chosen.content) {
+        rec.content = chosen.content;
+        rec.dirty = true;
+        state.canvasDirty = true;
+      }
       renderActiveDocument();
     } else {
       dom.fileContentInput.value = chosen.content;
+      state.canvasDirty = true;
     }
   });
 
@@ -1313,7 +1327,7 @@ export function bindDocumentPreviewEvents(): void {
       void downloadWorkspaceFile(currentDocPath);
       return;
     }
-    const name = ((dom.filePathInput.value || 'causyne-artifact.md').split('/').pop()) || 'artifact.md';
+    const name = fileBasename(dom.filePathInput.value || 'causyne-artifact.md') || 'artifact.md';
     triggerBlobDownload(new Blob([dom.fileContentInput.value || ''], { type: 'text/plain;charset=utf-8' }), name);
   });
 

@@ -249,7 +249,7 @@ async function runWorkspaceSearch(query) {
         searchIncomplete = Boolean(data.incomplete);
         searchExpandedDirs.clear();
         for (const m of searchMatches) {
-            const parts = m.path.split('/');
+            const parts = m.path.split(/[\\/]/);
             for (let i = 1; i < parts.length; i += 1) {
                 searchExpandedDirs.add(parts.slice(0, i).join('/'));
             }
@@ -268,6 +268,10 @@ async function runWorkspaceSearch(query) {
         searchError = 'Search request interrupted.';
         updateSearchStatusBanner();
         renderAllTrees();
+    }
+    finally {
+        if (activeSearchAbort === ctrl)
+            activeSearchAbort = null;
     }
 }
 function updateSearchStatusBanner() {
@@ -322,7 +326,7 @@ function buildSearchLevelMap(matches) {
         list.push(entry);
     };
     for (const m of matches) {
-        const parts = m.path.split('/');
+        const parts = m.path.split(/[\\/]/);
         for (let i = 0; i < parts.length - 1; i += 1) {
             const ancestorPath = parts.slice(0, i + 1).join('/');
             const ancestorParent = i === 0 ? '' : parts.slice(0, i).join('/');
@@ -580,7 +584,7 @@ export async function revealActiveFileInTree(relPath) {
         return;
     }
     activeFilePath = relPath;
-    const parts = relPath.split('/');
+    const parts = relPath.split(/[\\/]/);
     if (parts.length > 1) {
         for (let i = 1; i < parts.length; i += 1) {
             const dir = parts.slice(0, i).join('/');
@@ -736,6 +740,7 @@ export function bindFileTreeEvents() {
     });
     dom.filesCollapseBtn?.addEventListener('click', () => {
         expandedDirs.clear();
+        searchExpandedDirs.clear();
         renderAllTrees();
     });
     dom.refreshFilesBtn.addEventListener('click', () => {

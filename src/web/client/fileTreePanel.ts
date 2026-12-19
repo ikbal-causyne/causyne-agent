@@ -276,7 +276,7 @@ async function runWorkspaceSearch(query: string): Promise<void> {
     searchIncomplete = Boolean(data.incomplete);
     searchExpandedDirs.clear();
     for (const m of searchMatches) {
-      const parts = m.path.split('/');
+      const parts = m.path.split(/[\\/]/);
       for (let i = 1; i < parts.length; i += 1) {
         searchExpandedDirs.add(parts.slice(0, i).join('/'));
       }
@@ -291,6 +291,8 @@ async function runWorkspaceSearch(query: string): Promise<void> {
     searchError = 'Search request interrupted.';
     updateSearchStatusBanner();
     renderAllTrees();
+  } finally {
+    if (activeSearchAbort === ctrl) activeSearchAbort = null;
   }
 }
 
@@ -343,7 +345,7 @@ function buildSearchLevelMap(matches: readonly WorkspaceEntry[]): Map<string, Wo
   };
 
   for (const m of matches) {
-    const parts = m.path.split('/');
+    const parts = m.path.split(/[\\/]/);
     for (let i = 0; i < parts.length - 1; i += 1) {
       const ancestorPath = parts.slice(0, i + 1).join('/');
       const ancestorParent = i === 0 ? '' : parts.slice(0, i).join('/');
@@ -632,7 +634,7 @@ export async function revealActiveFileInTree(relPath: string | null): Promise<vo
     return;
   }
   activeFilePath = relPath;
-  const parts = relPath.split('/');
+  const parts = relPath.split(/[\\/]/);
   if (parts.length > 1) {
     for (let i = 1; i < parts.length; i += 1) {
       const dir = parts.slice(0, i).join('/');
@@ -782,6 +784,7 @@ export function bindFileTreeEvents(): void {
 
   dom.filesCollapseBtn?.addEventListener('click', () => {
     expandedDirs.clear();
+    searchExpandedDirs.clear();
     renderAllTrees();
   });
 

@@ -52,8 +52,8 @@ function makeRefId(): string {
   return `ref-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 }
 
-function formatLocationLabel(draft: PendingSelectionDraft): string {
-  const shortFile = draft.path ? (draft.path.split('/').pop() || draft.path) : 'Selection';
+export function formatLocationLabel(draft: Pick<PendingSelectionDraft, 'kind' | 'path' | 'startLine' | 'endLine' | 'selector' | 'tag'>): string {
+  const shortFile = draft.path ? (draft.path.split(/[\\/]/).pop() || draft.path) : 'Selection';
   if (draft.kind === 'element') {
     const tagPart = draft.selector || (draft.tag ? `<${draft.tag}>` : 'Element');
     const shortSel = tagPart.length > 34 ? `${tagPart.slice(0, 33)}…` : tagPart;

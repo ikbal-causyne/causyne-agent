@@ -18,8 +18,8 @@ export function configureComposerCallbacks(cbs: ComposerCallbacks): void {
   callbacks = cbs;
 }
 
-function formatInlineChipLabel(ref: InlineCommentRef): string {
-  const shortFile = ref.path ? (ref.path.split('/').pop() || ref.path) : 'Selection';
+export function formatInlineChipLabel(ref: InlineCommentRef): string {
+  const shortFile = ref.path ? (ref.path.split(/[\\/]/).pop() || ref.path) : 'Selection';
   if (ref.kind === 'element') {
     const sel = ref.selector || (ref.tag ? `<${ref.tag}>` : 'element');
     const shortSel = sel.length > 24 ? `${sel.slice(0, 23)}…` : sel;
