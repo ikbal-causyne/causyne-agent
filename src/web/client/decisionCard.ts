@@ -132,6 +132,20 @@ function isEditableElement(target: EventTarget | null): boolean {
   return target.isContentEditable;
 }
 
+export function formatMultiStepDecisionSummary(
+  questions: readonly { readonly header?: string }[],
+  answers: readonly { readonly skipped: boolean; readonly label: string }[]
+): string {
+  const parts: string[] = [];
+  for (let i = 0; i < answers.length; i += 1) {
+    const a = answers[i];
+    if (!a || a.skipped || !a.label) continue;
+    const heading = questions[i]?.header?.trim() || `Q${i + 1}`;
+    parts.push(`${heading}: ${a.label}`);
+  }
+  return parts.join(' | ');
+}
+
 export function mountDecisionCard(
   reqObj: DecisionRequestPayload,
   onSubmit: (payload: DecisionSubmitPayload) => Promise<void> | void
@@ -319,17 +333,15 @@ export function mountDecisionCard(
       };
     } else {
       const allAnswers = questions.map((_, idx) => buildAnswerForStep(idx));
-      const answeredParts = allAnswers
-        .filter((a) => !a.skipped && a.label)
-        .map((a, i) => `${questions[i]?.header || `Q${i + 1}`}: ${a.label}`);
-      const first = allAnswers[0];
+      const summaryLabel = formatMultiStepDecisionSummary(questions, allAnswers);
+      const firstAnswered = allAnswers.find((a) => !a.skipped && a.label);
       payload = {
         requestId,
-        optionId: first?.optionId ?? null,
+        optionId: firstAnswered?.optionId ?? null,
         selectedOptionIds: allAnswers.flatMap((a) => a.selectedOptionIds),
-        label: answeredParts.join(' | '),
+        label: summaryLabel,
         custom: allAnswers.some((a) => a.custom),
-        skipped: answeredParts.length === 0,
+        skipped: summaryLabel.length === 0,
         answers: allAnswers
       };
     }
@@ -526,6 +538,15 @@ export function mountDecisionCard(
     optsWrap.setAttribute('role', q.multiSelect ? 'group' : 'radiogroup');
     optsWrap.setAttribute('aria-label', q.question);
 
+    const choiceCards: HTMLElement[] = [];
+    const syncFocusedCard = (nextIdx: number): void => {
+      if (focusedIndex === nextIdx) return;
+      focusedIndex = nextIdx;
+      choiceCards.forEach((card, cardIdx) => {
+        card.classList.toggle('is-focused', cardIdx === nextIdx);
+      });
+    };
+
     for (let idx = 0; idx < q.options.length; idx += 1) {
       const opt = q.options[idx]!;
       const isSelected = d.selectedIds.includes(opt.id);
@@ -576,11 +597,12 @@ export function mountDecisionCard(
       }
       btn.appendChild(content);
 
-      btn.addEventListener('mouseenter', () => { focusedIndex = idx; });
+      btn.addEventListener('mouseenter', () => syncFocusedCard(idx));
       btn.addEventListener('click', () => {
         focusedIndex = idx;
         selectOption(activeStep, opt);
       });
+      choiceCards.push(btn);
       optsWrap.appendChild(btn);
     }
 
@@ -623,7 +645,7 @@ export function mountDecisionCard(
       otherContent.appendChild(otherDesc);
       otherTrigger.appendChild(otherContent);
 
-      otherTrigger.addEventListener('mouseenter', () => { focusedIndex = otherIdx; });
+      otherTrigger.addEventListener('mouseenter', () => syncFocusedCard(otherIdx));
       otherTrigger.addEventListener('click', () => {
         if (d.otherOpen) {
           otherInputEl?.focus();
@@ -631,6 +653,7 @@ export function mountDecisionCard(
         }
         activateOther(activeStep);
       });
+      choiceCards.push(otherWrap);
       otherWrap.appendChild(otherTrigger);
 
       if (d.otherOpen) {

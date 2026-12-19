@@ -79,6 +79,17 @@ function isEditableElement(target) {
         return true;
     return target.isContentEditable;
 }
+export function formatMultiStepDecisionSummary(questions, answers) {
+    const parts = [];
+    for (let i = 0; i < answers.length; i += 1) {
+        const a = answers[i];
+        if (!a || a.skipped || !a.label)
+            continue;
+        const heading = questions[i]?.header?.trim() || `Q${i + 1}`;
+        parts.push(`${heading}: ${a.label}`);
+    }
+    return parts.join(' | ');
+}
 export function mountDecisionCard(reqObj, onSubmit) {
     const requestId = String(reqObj.id || `dec-${Date.now()}`);
     const kindLabel = formatKindLabel(reqObj.kind);
@@ -240,17 +251,15 @@ export function mountDecisionCard(reqObj, onSubmit) {
         }
         else {
             const allAnswers = questions.map((_, idx) => buildAnswerForStep(idx));
-            const answeredParts = allAnswers
-                .filter((a) => !a.skipped && a.label)
-                .map((a, i) => `${questions[i]?.header || `Q${i + 1}`}: ${a.label}`);
-            const first = allAnswers[0];
+            const summaryLabel = formatMultiStepDecisionSummary(questions, allAnswers);
+            const firstAnswered = allAnswers.find((a) => !a.skipped && a.label);
             payload = {
                 requestId,
-                optionId: first?.optionId ?? null,
+                optionId: firstAnswered?.optionId ?? null,
                 selectedOptionIds: allAnswers.flatMap((a) => a.selectedOptionIds),
-                label: answeredParts.join(' | '),
+                label: summaryLabel,
                 custom: allAnswers.some((a) => a.custom),
-                skipped: answeredParts.length === 0,
+                skipped: summaryLabel.length === 0,
                 answers: allAnswers
             };
         }
@@ -438,6 +447,15 @@ export function mountDecisionCard(reqObj, onSubmit) {
         optsWrap.className = 'decision-options';
         optsWrap.setAttribute('role', q.multiSelect ? 'group' : 'radiogroup');
         optsWrap.setAttribute('aria-label', q.question);
+        const choiceCards = [];
+        const syncFocusedCard = (nextIdx) => {
+            if (focusedIndex === nextIdx)
+                return;
+            focusedIndex = nextIdx;
+            choiceCards.forEach((card, cardIdx) => {
+                card.classList.toggle('is-focused', cardIdx === nextIdx);
+            });
+        };
         for (let idx = 0; idx < q.options.length; idx += 1) {
             const opt = q.options[idx];
             const isSelected = d.selectedIds.includes(opt.id);
@@ -483,11 +501,12 @@ export function mountDecisionCard(reqObj, onSubmit) {
                 content.appendChild(desc);
             }
             btn.appendChild(content);
-            btn.addEventListener('mouseenter', () => { focusedIndex = idx; });
+            btn.addEventListener('mouseenter', () => syncFocusedCard(idx));
             btn.addEventListener('click', () => {
                 focusedIndex = idx;
                 selectOption(activeStep, opt);
             });
+            choiceCards.push(btn);
             optsWrap.appendChild(btn);
         }
         // 4. "Other" choice card (automatically appended as last numbered option)
@@ -524,7 +543,7 @@ export function mountDecisionCard(reqObj, onSubmit) {
             otherDesc.textContent = 'Type your own direction, constraints, or custom answer';
             otherContent.appendChild(otherDesc);
             otherTrigger.appendChild(otherContent);
-            otherTrigger.addEventListener('mouseenter', () => { focusedIndex = otherIdx; });
+            otherTrigger.addEventListener('mouseenter', () => syncFocusedCard(otherIdx));
             otherTrigger.addEventListener('click', () => {
                 if (d.otherOpen) {
                     otherInputEl?.focus();
@@ -532,6 +551,7 @@ export function mountDecisionCard(reqObj, onSubmit) {
                 }
                 activateOther(activeStep);
             });
+            choiceCards.push(otherWrap);
             otherWrap.appendChild(otherTrigger);
             if (d.otherOpen) {
                 const inputRow = document.createElement('div');
