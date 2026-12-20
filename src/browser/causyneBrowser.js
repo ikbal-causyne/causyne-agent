@@ -282,6 +282,44 @@ export function isNavigationTimeoutError(err) {
     const lower = errorMessage(err).toLowerCase();
     return lower.includes('timeout') && (lower.includes('exceeded') || lower.includes('timed out'));
 }
+const NON_DOMAIN_DOTTED_EXTS = new Set([
+    'js', 'ts', 'tsx', 'jsx', 'mjs', 'cjs', 'py', 'json', 'md', 'css', 'scss',
+    'yml', 'yaml', 'toml', 'rs', 'java', 'cpp', 'hpp', 'c', 'h', 'sh', 'env',
+    'txt', 'log', 'lock', 'csv', 'xml', 'sql', 'pdf', 'png', 'jpg', 'jpeg',
+    'svg', 'zip', 'tar', 'gz', 'exe', 'dmg', 'apk'
+]);
+function looksLikeSchemelessPublicUrl(trimmed) {
+    if (!trimmed.includes('.') || /\s/.test(trimmed))
+        return false;
+    const slashIdx = trimmed.indexOf('/');
+    const queryIdx = trimmed.indexOf('?');
+    const hashIdx = trimmed.indexOf('#');
+    let hostEnd = trimmed.length;
+    if (slashIdx >= 0)
+        hostEnd = Math.min(hostEnd, slashIdx);
+    if (queryIdx >= 0)
+        hostEnd = Math.min(hostEnd, queryIdx);
+    if (hashIdx >= 0)
+        hostEnd = Math.min(hostEnd, hashIdx);
+    const hostPort = trimmed.slice(0, hostEnd);
+    const hasExplicitPathOrPort = hostEnd < trimmed.length || /:\d{1,5}$/.test(hostPort);
+    const host = hostPort.replace(/:\d{1,5}$/, '').toLowerCase();
+    if (!host || host.startsWith('.') || host.endsWith('.') || host.includes('..'))
+        return false;
+    if (/^\d+(?:\.\d+){3}$/.test(host))
+        return true; // IPv4 literal
+    if (!hasExplicitPathOrPort) {
+        // Reject version strings like "v1.20.138" or "1.2.3"
+        if (/^v?\d+(?:\.\d+)+$/i.test(host))
+            return false;
+        const tld = host.slice(host.lastIndexOf('.') + 1);
+        if (!/^[a-z]{2,24}$/.test(tld) && !/^xn--[a-z0-9-]{2,}$/.test(tld))
+            return false;
+        if (NON_DOMAIN_DOTTED_EXTS.has(tld) && host.split('.').length === 2)
+            return false;
+    }
+    return true;
+}
 export function classifyBrowserNavigationInput(raw) {
     const trimmed = String(raw || '').trim();
     if (!trimmed)
@@ -304,7 +342,7 @@ export function classifyBrowserNavigationInput(raw) {
     if (isLocal) {
         return { kind: 'url', url: `http://${trimmed}` };
     }
-    if (trimmed.includes('.') && !/\s/.test(trimmed)) {
+    if (looksLikeSchemelessPublicUrl(trimmed)) {
         return { kind: 'url', url: `https://${trimmed}` };
     }
     const fallbackUrl = expandSearchMacro('@duckduckgo_search', trimmed)
@@ -492,13 +530,35 @@ function matchAriaNodeLine(line) {
             rest = rest.slice(1, closingQuote).replace(/''/g, "'");
         }
     }
-    const roleMatch = rest.match(/^([a-z][\w-]*)(?:\s+"([^"]*)")?/i);
-    if (!roleMatch)
+    const rolePrefix = rest.match(/^([a-z][\w-]*)/i);
+    if (!rolePrefix)
         return null;
-    return {
-        role: (roleMatch[1] ?? '').toLowerCase(),
-        name: roleMatch[2] ?? ''
-    };
+    const role = (rolePrefix[1] ?? '').toLowerCase();
+    let cursor = rolePrefix[0].length;
+    while (cursor < rest.length && (rest[cursor] === ' ' || rest[cursor] === '\t'))
+        cursor += 1;
+    let name = '';
+    if (rest[cursor] === '"') {
+        cursor += 1;
+        let out = '';
+        while (cursor < rest.length) {
+            const ch = rest[cursor];
+            if (ch === '\\' && cursor + 1 < rest.length) {
+                const next = rest[cursor + 1];
+                if (next === '"' || next === '\\') {
+                    out += next;
+                    cursor += 2;
+                    continue;
+                }
+            }
+            if (ch === '"')
+                break;
+            out += ch;
+            cursor += 1;
+        }
+        name = out;
+    }
+    return { role, name };
 }
 export function parseAriaRefs(snapshot) {
     const refs = new Map();
@@ -2020,30 +2080,32 @@ export class CausyneBrowser {
         return this.captureLiveFrameUnlocked({ ensureStarted: false });
     }
     async closeLiveTab(tabId) {
-        if (!this.isSessionHealthy()) {
-            return this.captureLiveFrameUnlocked({ ensureStarted: false });
-        }
-        const target = this.tabs.get(tabId);
-        if (target) {
-            this.tabs.delete(tabId);
-            if (this.activeTabId === tabId)
-                this.activeTabId = null;
-            if (!target.page.isClosed()) {
-                await Promise.race([
-                    target.page.close().catch(() => { }),
-                    new Promise((resolve) => setTimeout(resolve, 2000))
-                ]);
+        return this.enqueueOperation(async () => {
+            if (!this.isSessionHealthy()) {
+                return this.captureLiveFrameUnlocked({ ensureStarted: false });
             }
-        }
-        const liveTabs = [...this.tabs.values()].filter((t) => !t.page.isClosed() && !t.crashed);
-        if (liveTabs.length === 0) {
-            await this.close();
+            const target = this.tabs.get(tabId);
+            if (target) {
+                this.tabs.delete(tabId);
+                if (this.activeTabId === tabId)
+                    this.activeTabId = null;
+                if (!target.page.isClosed()) {
+                    await Promise.race([
+                        target.page.close().catch(() => { }),
+                        new Promise((resolve) => setTimeout(resolve, 2000))
+                    ]);
+                }
+            }
+            const liveTabs = [...this.tabs.values()].filter((t) => !t.page.isClosed() && !t.crashed);
+            if (liveTabs.length === 0) {
+                await this.close();
+                return this.captureLiveFrameUnlocked({ ensureStarted: false });
+            }
+            if (!this.activeTabId || !this.tabs.has(this.activeTabId)) {
+                this.activeTabId = liveTabs[liveTabs.length - 1].id;
+            }
             return this.captureLiveFrameUnlocked({ ensureStarted: false });
-        }
-        if (!this.activeTabId || !this.tabs.has(this.activeTabId)) {
-            this.activeTabId = liveTabs[liveTabs.length - 1].id;
-        }
-        return this.captureLiveFrameUnlocked({ ensureStarted: false });
+        });
     }
     async captureLiveFrameUnlocked(options = {}) {
         const status = this.getRuntimeStatus();
@@ -3001,11 +3063,10 @@ export class CausyneBrowser {
                         for (const line of String(frameYaml).split('\n')) {
                             if (nextCounter > MAX_SNAPSHOT_NODES)
                                 break;
-                            const match = line.match(/^\s*-\s+([a-z][\w-]*)(?:\s+"([^"]*)")?/i);
-                            if (!match)
+                            const parsedNode = matchAriaNodeLine(line);
+                            if (!parsedNode)
                                 continue;
-                            const role = (match[1] ?? '').toLowerCase();
-                            const name = match[2] ?? '';
+                            const { role, name } = parsedNode;
                             if (name && SKIP_PATTERNS.some(pattern => pattern.test(name)))
                                 continue;
                             if (!INTERACTIVE_ROLES.has(role))
@@ -3025,11 +3086,13 @@ export class CausyneBrowser {
                                 queues.set(key, [...(queues.get(key) ?? []), id]);
                             }
                             const annotatedFrame = String(frameYaml).split('\n').map(line => {
-                                const match = line.match(/^(\s*-\s+)([a-z][\w-]*)(?:\s+"([^"]*)")?/i);
-                                if (!match)
+                                const parsedNode = matchAriaNodeLine(line);
+                                if (!parsedNode)
                                     return line;
-                                const name = match[3] ?? '';
-                                const key = `${(match[2] ?? '').toLowerCase()}:${name}`;
+                                const { role, name } = parsedNode;
+                                if (name && SKIP_PATTERNS.some(pattern => pattern.test(name)))
+                                    return line;
+                                const key = `${role}:${name}`;
                                 const id = queues.get(key)?.shift();
                                 return id ? `${line} [${id}]` : line;
                             }).join('\n');
@@ -3363,7 +3426,25 @@ export class CausyneBrowser {
             await state.page.keyboard.type(action.text, { delay });
         }
         else {
-            await locator.fill(action.text, { timeout: ACTION_TIMEOUT_MS });
+            try {
+                await locator.fill(action.text, { timeout: ACTION_TIMEOUT_MS });
+            }
+            catch (fillErr) {
+                const msg = errorMessage(fillErr);
+                // ARIA combobox/searchbox wrappers often wrap an inner <input>; fall back cleanly to focus + text input.
+                if (!/not an <input>, <textarea>|contenteditable/i.test(msg))
+                    throw fillErr;
+                await this.performClick(state, locator, false);
+                if (typeof state.page.keyboard.insertText === 'function') {
+                    await state.page.keyboard.insertText(action.text);
+                }
+                else if (typeof state.page.keyboard.type === 'function') {
+                    await state.page.keyboard.type(action.text, { delay: 15 });
+                }
+                else {
+                    throw fillErr;
+                }
+            }
         }
         if (action.submit || action.pressEnter) {
             await state.page.keyboard.press('Enter');
