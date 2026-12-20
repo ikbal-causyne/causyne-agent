@@ -358,6 +358,11 @@ export function isRecoverableNavigationAbortError(err: unknown): boolean {
     || lower.includes('navigation interrupted');
 }
 
+export function isNavigationTimeoutError(err: unknown): boolean {
+  const lower = errorMessage(err).toLowerCase();
+  return lower.includes('timeout') && (lower.includes('exceeded') || lower.includes('timed out'));
+}
+
 export type ClassifiedBrowserInput =
   | { kind: 'url'; url: string }
   | { kind: 'search'; query: string; fallbackUrl: string };
@@ -3291,7 +3296,7 @@ export class CausyneBrowser {
     url: string,
     isNavigationRequest: boolean
   ): Promise<void> {
-    if (!url || /^(about:|data:|blob:|moz-extension:)/i.test(url)) {
+    if (!url || /^(about:|data:|blob:|moz-extension:|chrome:|chrome-extension:|devtools:)/i.test(url)) {
       await cdp.send('Fetch.continueRequest', { requestId }).catch(() => {});
       return;
     }
@@ -3342,7 +3347,7 @@ export class CausyneBrowser {
 
   private async guardRoute(route: BrowserRoute): Promise<void> {
     const url = route.request().url();
-    if (/^(about:|data:|blob:|moz-extension:)/i.test(url)) return route.continue();
+    if (/^(about:|data:|blob:|moz-extension:|chrome:|chrome-extension:|devtools:)/i.test(url)) return route.continue();
     try {
       const preview = await this.workspacePreview.response(url);
       if (preview) {
@@ -3548,17 +3553,34 @@ export class CausyneBrowser {
     try {
       response = await state.page.goto(url.href, { waitUntil: 'domcontentloaded', timeout: NAVIGATION_TIMEOUT_MS });
     } catch (gotoErr) {
-      if (isRecoverableNavigationAbortError(gotoErr)) {
+      const alive = this.isSessionHealthy() && !state.page.isClosed() && !state.crashed;
+      if (alive && isRecoverableNavigationAbortError(gotoErr)) {
         // Fast redirects or SPA navigations sometimes trigger ERR_ABORTED while landing cleanly on a new URL.
-        const alive = this.isSessionHealthy() && !state.page.isClosed() && !state.crashed;
-        if (alive) {
-          await state.page.waitForLoadState('domcontentloaded', { timeout: 5_000 }).catch(() => {});
-          const afterUrl = state.page.url();
-          if (afterUrl && afterUrl !== beforeUrl && /^https?:\/\//i.test(afterUrl)) {
-            response = null;
-          } else {
-            throw gotoErr;
-          }
+        await state.page.waitForLoadState('domcontentloaded', { timeout: 5_000 }).catch(() => {});
+        const afterUrl = state.page.url();
+        if (afterUrl && afterUrl !== beforeUrl && /^https?:\/\//i.test(afterUrl)) {
+          response = null;
+        } else {
+          throw gotoErr;
+        }
+      } else if (alive && isNavigationTimeoutError(gotoErr)) {
+        // Heavy e-commerce/SPA pages often commit and render visible DOM while a slow
+        // third-party script delays domcontentloaded past 30s. Recover if content rendered.
+        const afterUrl = state.page.url();
+        const committed = Boolean(afterUrl && /^https?:\/\//i.test(afterUrl) && (afterUrl !== beforeUrl || beforeUrl === url.href));
+        let rendered = false;
+        if (committed && typeof state.page.evaluate === 'function') {
+          rendered = await Promise.race([
+            state.page.evaluate<boolean>(`(() => {
+              const rs = document.readyState;
+              const txt = ((document.body && (document.body.innerText || document.body.textContent)) || '').trim();
+              return rs === 'interactive' || rs === 'complete' || txt.length > 0;
+            })()`).catch(() => false),
+            new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 1500))
+          ]);
+        }
+        if (rendered) {
+          response = null;
         } else {
           throw gotoErr;
         }
@@ -3580,7 +3602,7 @@ export class CausyneBrowser {
       ]);
     }
     const landedUrl = state.page.url();
-    if (landedUrl && !/^(about:|chrome-error:|data:|blob:)/i.test(landedUrl)) {
+    if (landedUrl && !/^(about:|chrome-error:|edge-error:|chrome:|data:|blob:)/i.test(landedUrl)) {
       await this.validateUrl(landedUrl);
     }
     state.refs.clear();
@@ -4241,16 +4263,20 @@ export class CausyneBrowser {
       try {
         await state.page.goBack({ waitUntil: 'domcontentloaded', timeout: NAVIGATION_TIMEOUT_MS });
       } catch (error) {
-        if (!errorMessage(error).includes('NS_BINDING_CANCELLED')) throw error;
+        if (!errorMessage(error).includes('NS_BINDING_CANCELLED') && !isRecoverableNavigationAbortError(error)) throw error;
       }
     } else if (action.type === 'forward') {
       try {
         await state.page.goForward({ waitUntil: 'domcontentloaded', timeout: NAVIGATION_TIMEOUT_MS });
       } catch (error) {
-        if (!errorMessage(error).includes('NS_BINDING_CANCELLED')) throw error;
+        if (!errorMessage(error).includes('NS_BINDING_CANCELLED') && !isRecoverableNavigationAbortError(error)) throw error;
       }
     } else if (action.type === 'reload' || action.type === 'refresh') {
-      await state.page.reload({ waitUntil: 'domcontentloaded', timeout: NAVIGATION_TIMEOUT_MS });
+      try {
+        await state.page.reload({ waitUntil: 'domcontentloaded', timeout: NAVIGATION_TIMEOUT_MS });
+      } catch (error) {
+        if (!errorMessage(error).includes('NS_BINDING_CANCELLED') && !isRecoverableNavigationAbortError(error)) throw error;
+      }
     } else if (action.type === 'extract') {
       if (action.schema) {
         const check = validateExtractSchema(action.schema);
