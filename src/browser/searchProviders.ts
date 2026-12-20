@@ -115,7 +115,7 @@ interface AnchorHit {
   innerHtml: string;
 }
 
-function findResultAnchorsLinear(html: string): AnchorHit[] {
+function findResultAnchorsLinear(html: string, classPattern: RegExp): AnchorHit[] {
   const hits: AnchorHit[] = [];
   const lower = html.toLowerCase();
   let cursor = 0;
@@ -135,7 +135,7 @@ function findResultAnchorsLinear(html: string): AnchorHit[] {
     cursor = closeStart + 4;
     const classMatch = /\bclass\s*=\s*(?:"([^"]{0,512})"|'([^']{0,512})')/i.exec(attrs);
     const classVal = classMatch?.[1] ?? classMatch?.[2] ?? '';
-    if (!/\bresult__a\b/.test(classVal)) continue;
+    if (!classPattern.test(classVal)) continue;
     const hrefMatch = /\bhref\s*=\s*(?:"([^"]{1,4096})"|'([^']{1,4096})')/i.exec(attrs);
     const href = hrefMatch?.[1] ?? hrefMatch?.[2] ?? '';
     if (!href) continue;
@@ -148,7 +148,7 @@ function findResultAnchorsLinear(html: string): AnchorHit[] {
 export function parseDuckDuckGoHtml(html: string): SearchResult[] {
   const results: SearchResult[] = [];
   const seen = new Set<string>();
-  const anchors = findResultAnchorsLinear(html);
+  const anchors = findResultAnchorsLinear(html, /\bresult__a\b/);
   for (const [index, anchor] of anchors.entries()) {
     let href = decodeEntities(anchor.href);
     try {
@@ -181,6 +181,40 @@ export function parseDuckDuckGoHtml(html: string): SearchResult[] {
   return results;
 }
 
+export function parseDuckDuckGoLite(html: string): SearchResult[] {
+  const results: SearchResult[] = [];
+  const seen = new Set<string>();
+  const anchors = findResultAnchorsLinear(html, /\bresult-link\b/);
+  for (const [index, anchor] of anchors.entries()) {
+    let href = decodeEntities(anchor.href);
+    try {
+      const candidate = new URL(href, 'https://lite.duckduckgo.com/');
+      if ((candidate.hostname === 'duckduckgo.com' || candidate.hostname.endsWith('.duckduckgo.com')) && candidate.pathname.startsWith('/l/')) {
+        href = candidate.searchParams.get('uddg') ?? href;
+      }
+    } catch {
+      continue;
+    }
+    const url = publicResultUrl(href);
+    const title = cleanMarkup(anchor.innerHtml);
+    const tail = html.slice(anchor.index, anchors[index + 1]?.index ?? html.length);
+    const snippetMarker = tail.indexOf('result-snippet');
+    let snippet = '';
+    if (snippetMarker !== -1) {
+      const tagEnd = tail.indexOf('>', snippetMarker);
+      if (tagEnd !== -1) {
+        const closeTd = tail.toLowerCase().indexOf('</td>', tagEnd + 1);
+        if (closeTd !== -1) snippet = cleanMarkup(tail.slice(tagEnd + 1, closeTd));
+      }
+    }
+    if (!title || !url || seen.has(url)) continue;
+    seen.add(url);
+    results.push({ title: title.slice(0, 300), url, snippet: snippet.slice(0, 500), engine: 'duckduckgo-lite' });
+    if (results.length >= MAX_RESULTS) break;
+  }
+  return results;
+}
+
 async function readBoundedText(response: Response): Promise<string> {
   const declared = Number(response.headers.get('content-length') ?? '0');
   if (Number.isFinite(declared) && declared > MAX_PROVIDER_BYTES) {
@@ -208,6 +242,54 @@ async function readBoundedText(response: Response): Promise<string> {
   return Buffer.concat(chunks.map(chunk => Buffer.from(chunk)), size).toString('utf8');
 }
 
+const MAX_PROVIDER_REDIRECTS = 3;
+
+function isAllowedProviderRedirect(rawLocation: string, currentUrl: string, allowedDomain: string): string | null {
+  try {
+    const next = new URL(rawLocation, currentUrl);
+    if (next.protocol !== 'https:' || next.username || next.password) return null;
+    const host = next.hostname.toLowerCase().replace(/\.$/, '');
+    if (host !== allowedDomain && !host.endsWith(`.${allowedDomain}`)) return null;
+    if (isIP(host) !== 0 && isPrivateAddress(host)) return null;
+    return next.href;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchProviderWithSafeRedirects(
+  fetchImpl: typeof fetch,
+  initialUrl: string,
+  allowedDomain: string,
+  headers: Record<string, string>,
+  signal: AbortSignal
+): Promise<Response> {
+  let currentUrl = initialUrl;
+  for (let hop = 0; hop <= MAX_PROVIDER_REDIRECTS; hop += 1) {
+    const response = await fetchImpl(currentUrl, {
+      method: 'GET',
+      redirect: 'manual',
+      signal,
+      headers
+    });
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get('location') ?? '';
+      await response.body?.cancel().catch(() => {});
+      if (!location || hop >= MAX_PROVIDER_REDIRECTS) {
+        throw new Error(`HTTP ${response.status} redirect rejected`);
+      }
+      const safeNext = isAllowedProviderRedirect(location, currentUrl, allowedDomain);
+      if (!safeNext) {
+        throw new Error('Search provider redirected to an unauthorized destination');
+      }
+      currentUrl = safeNext;
+      continue;
+    }
+    return response;
+  }
+  throw new Error('Too many search provider redirects');
+}
+
 export async function searchPublicWeb(query: string, options: SearchOptions = {}): Promise<SearchResult[]> {
   const cleaned = String(query ?? '').trim();
   if (!cleaned || cleaned.length > 1_000) throw new Error('Search query must contain 1-1000 characters');
@@ -215,15 +297,24 @@ export async function searchPublicWeb(query: string, options: SearchOptions = {}
   const providers = [
     {
       engine: 'duckduckgo-html',
+      allowedDomain: 'duckduckgo.com',
       url: `https://html.duckduckgo.com/html/?q=${encodeURIComponent(cleaned)}`,
       parse: parseDuckDuckGoHtml,
       accept: 'text/html,application/xhtml+xml'
     },
     {
       engine: 'bing-rss',
+      allowedDomain: 'bing.com',
       url: `https://www.bing.com/search?format=rss&q=${encodeURIComponent(cleaned)}`,
       parse: parseBingRss,
       accept: 'application/rss+xml,application/xml,text/xml'
+    },
+    {
+      engine: 'duckduckgo-lite',
+      allowedDomain: 'duckduckgo.com',
+      url: `https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(cleaned)}`,
+      parse: parseDuckDuckGoLite,
+      accept: 'text/html,application/xhtml+xml'
     }
   ];
   const failures: string[] = [];
@@ -233,23 +324,24 @@ export async function searchPublicWeb(query: string, options: SearchOptions = {}
     const timeout = setTimeout(() => controller.abort(), SEARCH_TIMEOUT_MS);
     const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal;
     try {
-        const response = await fetchImpl(provider.url, {
-          method: 'GET',
-          redirect: 'error',
-          signal,
-          headers: {
-            Accept: provider.accept,
-            'Accept-Language': 'en-US,en;q=0.8',
-            'User-Agent': 'Causyne-Agent/1.10 (+https://causyne.com)'
-          }
-        });
-        if (!response.ok) {
-          await response.body?.cancel().catch(() => {});
-          throw new Error(`HTTP ${response.status}`);
-        }
-        const results = provider.parse(await readBoundedText(response));
-        if (results.length > 0) return results;
-        failures.push(`${provider.engine}: no results`);
+      const response = await fetchProviderWithSafeRedirects(
+        fetchImpl,
+        provider.url,
+        provider.allowedDomain,
+        {
+          Accept: provider.accept,
+          'Accept-Language': 'en-US,en;q=0.8',
+          'User-Agent': 'Causyne-Agent/1.10 (+https://causyne.com)'
+        },
+        signal
+      );
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => {});
+        throw new Error(`HTTP ${response.status}`);
+      }
+      const results = provider.parse(await readBoundedText(response));
+      if (results.length > 0) return results;
+      failures.push(`${provider.engine}: no results`);
     } catch (error) {
       if (options.signal?.aborted) throw error;
       failures.push(`${provider.engine}: ${error instanceof Error ? error.message : String(error)}`);
