@@ -214,6 +214,16 @@ async function sendCdpBrowserClose(wsUrl: string): Promise<boolean> {
   });
 }
 
+function drainStderrWithoutPipeBreak(proc: ChildProcess): void {
+  const stderr = proc.stderr;
+  if (!stderr) return;
+  // Drain stderr instead of destroying the pipe so subsequent Chromium warnings
+  // never trigger SIGPIPE/EPIPE and crash the live browser process mid-session.
+  stderr.removeAllListeners('data');
+  stderr.resume();
+  (stderr as { unref?: () => void }).unref?.();
+}
+
 function signalProcessGroup(proc: ChildProcess, sig: NodeJS.Signals): void {
   if (typeof proc.pid !== 'number' || proc.pid <= 0) return;
   if (process.platform === 'win32') {
@@ -330,7 +340,7 @@ export async function launchDirectChromium(
       if (ws) {
         resolvedWs = ws;
         handle.wsEndpoint = ws;
-        proc.stderr?.destroy();
+        drainStderrWithoutPipeBreak(proc);
         proc.unref();
         return handle;
       }
@@ -341,7 +351,7 @@ export async function launchDirectChromium(
     if (fromStderr) {
       resolvedWs = fromStderr;
       handle.wsEndpoint = fromStderr;
-      proc.stderr?.destroy();
+      drainStderrWithoutPipeBreak(proc);
       proc.unref();
       return handle;
     }

@@ -317,17 +317,63 @@ const CHROMIUM_VARIATION_ARTIFACTS = [
     'VariationsSafeSeedV2',
     'Local State'
 ];
+const CHROMIUM_SINGLETON_ARTIFACTS = [
+    'SingletonLock',
+    'SingletonSocket',
+    'SingletonCookie'
+];
+function isPosixPidConfirmedDead(pid) {
+    if (!Number.isInteger(pid) || pid <= 1)
+        return false;
+    try {
+        process.kill(pid, 0);
+        return false;
+    }
+    catch (err) {
+        const code = err?.code;
+        return code === 'ESRCH';
+    }
+}
 /**
- * Remove stale root-level Chromium Finch field-trial seeds before launching a
- * persistent profile. Google Chrome v130+ activates downloaded Finch experiments
- * on subsequent launches that deadlock CDP Fetch interception (`context.route`)
- * on redirect chains (e.g. `google.com` -> `www.google.com`). Removing only the
- * root variation seeds and `Local State` preserves 100% of `Default/` user
- * cookies, storage, sessions, and history across macOS, Windows, and Linux.
+ * Remove stale Chromium SingletonLock/Socket/Cookie entries left behind when a
+ * previous browser process crashed or was SIGKILL'd. Never removes a lock owned
+ * by a still-running PID.
+ */
+export async function cleanupStaleChromiumSingletonLock(profileDir, pidDeadCheck = isPosixPidConfirmedDead) {
+    if (!profileDir || typeof profileDir !== 'string' || process.platform === 'win32')
+        return false;
+    const lockPath = path.join(profileDir, 'SingletonLock');
+    let target;
+    try {
+        target = await fs.readlink(lockPath);
+    }
+    catch {
+        return false;
+    }
+    const dashIdx = target.lastIndexOf('-');
+    if (dashIdx === -1)
+        return false;
+    const pid = Number.parseInt(target.slice(dashIdx + 1), 10);
+    if (!Number.isInteger(pid) || pid <= 1 || !pidDeadCheck(pid))
+        return false;
+    for (const name of CHROMIUM_SINGLETON_ARTIFACTS) {
+        await fs.rm(path.join(profileDir, name), { recursive: true, force: true }).catch(() => { });
+    }
+    return true;
+}
+/**
+ * Remove stale root-level Chromium Finch field-trial seeds and dead singleton
+ * locks before launching a persistent profile. Google Chrome v130+ activates
+ * downloaded Finch experiments on subsequent launches that deadlock CDP Fetch
+ * interception (`context.route`) on redirect chains (e.g. `google.com` ->
+ * `www.google.com`). Removing only the root variation seeds, `Local State`,
+ * and confirmed-dead singleton locks preserves 100% of `Default/` user cookies,
+ * storage, sessions, and history across macOS, Windows, and Linux.
  */
 export async function sanitizeChromiumProfileForLaunch(profileDir) {
     if (!profileDir || typeof profileDir !== 'string')
         return;
+    await cleanupStaleChromiumSingletonLock(profileDir);
     for (const name of CHROMIUM_VARIATION_ARTIFACTS) {
         await fs.rm(path.join(profileDir, name), { recursive: true, force: true }).catch(() => { });
     }
