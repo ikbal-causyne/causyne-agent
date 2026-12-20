@@ -13,7 +13,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import readline from 'node:readline';
-import { causyneBrowser, resolveBrowserNavigationInput } from '../browser/causyneBrowser.js';
+import { causyneBrowser, classifyBrowserNavigationInput } from '../browser/causyneBrowser.js';
 import { detectVerificationGate } from '../browser/cdpBrowserEngine.js';
 import { ensureSafeWorkspaceOutputPath } from '../browser/workspacePathSafety.js';
 import { auditLog } from '../auditLog.js';
@@ -156,6 +156,23 @@ export const CAUSYNE_BROWSER_MCP_TOOLS = [
                 text: {
                     type: 'string',
                     description: 'Text to enter (for action="type").'
+                },
+                submit: {
+                    type: 'boolean',
+                    description: 'Press Enter after typing (for action="type").'
+                },
+                pressEnter: {
+                    type: 'boolean',
+                    description: 'Alias for submit: press Enter after typing (for action="type").'
+                },
+                doubleClick: {
+                    type: 'boolean',
+                    description: 'Perform a double-click instead of a single click (for action="click").'
+                },
+                button: {
+                    type: 'string',
+                    enum: ['left', 'right', 'middle'],
+                    description: 'Mouse button to use for coordinate click (default "left").'
                 },
                 key: {
                     type: 'string',
@@ -400,14 +417,30 @@ async function executeBrowserMcpTool(toolName, args, options) {
         return { content };
     }
     if (toolName === 'browser_navigate') {
-        const action = cleanStr(args.action, 32);
+        const rawAction = cleanStr(args.action, 32);
+        const actionMap = {
+            open: 'goto',
+            navigate: 'goto',
+            refresh: 'reload',
+            new_tab: 'newTab',
+            switch_tab: 'switchTab',
+            close_tab: 'closeTab'
+        };
+        const action = actionMap[rawAction] ?? rawAction;
         const rawUrl = cleanStr(args.url, 2000);
-        const url = rawUrl ? resolveBrowserNavigationInput(rawUrl) : '';
+        const classified = rawUrl ? classifyBrowserNavigationInput(rawUrl) : null;
+        const url = classified && classified.kind === 'url' ? classified.url : '';
         const query = cleanStr(args.query, 500);
-        if (action === 'search') {
-            if (!query)
+        const routedAsSearch = action === 'search'
+            || ((action === 'goto' || action === 'newTab') && classified?.kind === 'search');
+        if (routedAsSearch) {
+            const effectiveQuery = query || (classified?.kind === 'search' ? classified.query : rawUrl);
+            if (!effectiveQuery)
                 throw new Error('browser_navigate action="search" requires query.');
-            const results = await browser.searchAndDisplay(query);
+            if (action === 'newTab') {
+                await browser.run([{ type: 'newTab' }], { workspace: options.workspaceRoot });
+            }
+            const results = await browser.searchAndDisplay(effectiveQuery);
             const ctx = browser.getLiveAwarenessContext();
             return {
                 content: [{
@@ -415,7 +448,7 @@ async function executeBrowserMcpTool(toolName, args, options) {
                         text: JSON.stringify({
                             ok: true,
                             action: 'search',
-                            query,
+                            query: effectiveQuery,
                             resultsCount: results.length,
                             results: results.map((r, idx) => ({
                                 rank: idx + 1,
@@ -489,21 +522,46 @@ async function executeBrowserMcpTool(toolName, args, options) {
         };
     }
     if (toolName === 'browser_interact') {
-        const action = cleanStr(args.action, 32);
+        const rawAction = cleanStr(args.action, 32);
+        const isDoubleClick = args.doubleClick === true || rawAction === 'dblclick' || rawAction === 'doubleClick';
+        const interactActionMap = {
+            dblclick: 'click',
+            doubleClick: 'click',
+            fill: 'type',
+            keyPress: 'key',
+            press: 'key',
+            selectOption: 'select'
+        };
+        const action = interactActionMap[rawAction] ?? rawAction;
         const ref = cleanStr(args.ref, 40).replace(/^@+/, '');
         const selector = cleanStr(args.selector, 400);
         const text = typeof args.text === 'string' ? args.text.slice(0, 4000) : '';
         const key = cleanStr(args.key, 64);
         const value = cleanStr(args.value, 400);
+        const shouldSubmit = args.submit === true || args.pressEnter === true;
+        const rawButton = cleanStr(args.button, 16);
+        const button = rawButton === 'left' || rawButton === 'right' || rawButton === 'middle' ? rawButton : undefined;
         if (tabId) {
             await browser.run([{ type: 'switchTab', tabId }], { workspace: options.workspaceRoot });
         }
         if (action === 'click' && typeof args.x === 'number' && typeof args.y === 'number' && !ref && !selector) {
-            const frame = await browser.interactAt({ kind: 'click', x: args.x, y: args.y });
+            const frame = await browser.interactAt({
+                kind: isDoubleClick ? 'dblclick' : 'click',
+                x: args.x,
+                y: args.y,
+                ...(button ? { button } : {})
+            });
             return {
                 content: [{
                         type: 'text',
-                        text: JSON.stringify({ ok: true, action: 'click', x: args.x, y: args.y, url: frame.url, title: frame.title })
+                        text: JSON.stringify({
+                            ok: true,
+                            action: isDoubleClick ? 'dblclick' : 'click',
+                            x: args.x,
+                            y: args.y,
+                            url: frame.url,
+                            title: frame.title
+                        })
                     }]
             };
         }
@@ -547,13 +605,20 @@ async function executeBrowserMcpTool(toolName, args, options) {
             }
             await browser.run([{
                     type: action,
-                    ...(ref ? { ref } : { selector })
+                    ...(ref ? { ref } : { selector }),
+                    ...(action === 'click' && isDoubleClick ? { doubleClick: true } : {})
                 }], { workspace: options.workspaceRoot });
             const ctx = browser.getLiveAwarenessContext();
             return {
                 content: [{
                         type: 'text',
-                        text: JSON.stringify({ ok: true, action, target: ref || selector, url: ctx.url, title: ctx.title })
+                        text: JSON.stringify({
+                            ok: true,
+                            action: action === 'click' && isDoubleClick ? 'dblclick' : action,
+                            target: ref || selector,
+                            url: ctx.url,
+                            title: ctx.title
+                        })
                     }]
             };
         }
@@ -564,17 +629,28 @@ async function executeBrowserMcpTool(toolName, args, options) {
                 await browser.run([{
                         type: 'type',
                         text,
-                        ...(ref ? { ref } : { selector })
+                        ...(ref ? { ref } : { selector }),
+                        ...(shouldSubmit ? { submit: true } : {})
                     }], { workspace: options.workspaceRoot });
             }
             else {
                 await browser.interactAt({ kind: 'type', text });
+                if (shouldSubmit) {
+                    await browser.interactAt({ kind: 'key', key: 'Enter' });
+                }
             }
             const ctx = browser.getLiveAwarenessContext();
             return {
                 content: [{
                         type: 'text',
-                        text: JSON.stringify({ ok: true, action: 'type', length: text.length, url: ctx.url, title: ctx.title })
+                        text: JSON.stringify({
+                            ok: true,
+                            action: 'type',
+                            length: text.length,
+                            ...(shouldSubmit ? { submitted: true } : {}),
+                            url: ctx.url,
+                            title: ctx.title
+                        })
                     }]
             };
         }
