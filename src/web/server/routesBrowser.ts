@@ -1,6 +1,8 @@
 import type http from 'node:http';
 import { auditLog } from '../../auditLog.js';
 import {
+  BrowserBatchError,
+  BrowserCapabilityError,
   causyneBrowser,
   classifyBrowserNavigationInput,
   expandSearchMacro,
@@ -22,6 +24,42 @@ import type { SkybridgeContext } from './types.js';
 const ALLOWED_INPUT_KINDS = new Set([
   'click', 'dblclick', 'contextmenu', 'mousedown', 'mousemove', 'mouseup', 'wheel', 'type', 'key', 'keydown', 'keyup', 'paste'
 ]);
+
+export function classifyBrowserRouteError(err: unknown): {
+  status: number;
+  body: Record<string, unknown>;
+} {
+  if (err instanceof BrowserCapabilityError) {
+    return {
+      status: 503,
+      body: {
+        ok: false,
+        error: err.message,
+        requiresConsent: err.requiresConsent
+      }
+    };
+  }
+  if (err instanceof BrowserBatchError) {
+    return {
+      status: 502,
+      body: {
+        ok: false,
+        error: err.message,
+        failedActionType: err.failedActionType,
+        failedActionIndex: err.failedActionIndex
+      }
+    };
+  }
+  const message = err instanceof Error ? err.message : String(err);
+  const isValidation = /refused|private network|invalid url|invalid protocol|credential|unsupported|requires|must stay inside/i.test(message);
+  return {
+    status: isValidation ? 400 : 502,
+    body: {
+      ok: false,
+      error: message || 'Browser operation failed.'
+    }
+  };
+}
 
 export async function handleBrowserRoutes(
   req: http.IncomingMessage,
@@ -96,14 +134,19 @@ export async function handleBrowserRoutes(
   if (req.method === 'GET' && pathname === '/api/browser/state') {
     const ensure = parsedUrl.searchParams.get('ensure') === '1';
     const browser = causyneBrowser({ workspace: workspaceRoot });
-    const frame = await browser.captureLiveFrame({ ensureStarted: ensure });
-    sendJson(res, 200, {
-      ok: true,
-      controlOwner: ctx.getBrowserControlOwner(),
-      agentActivity: ctx.getBrowserAgentActivity(),
-      computerUsePolicy: 'tiered-approval',
-      ...frame
-    });
+    try {
+      const frame = await browser.captureLiveFrame({ ensureStarted: ensure });
+      sendJson(res, 200, {
+        ok: true,
+        controlOwner: ctx.getBrowserControlOwner(),
+        agentActivity: ctx.getBrowserAgentActivity(),
+        computerUsePolicy: 'tiered-approval',
+        ...frame
+      });
+    } catch (err) {
+      const mapped = classifyBrowserRouteError(err);
+      sendJson(res, mapped.status, mapped.body);
+    }
     return true;
   }
 
@@ -182,8 +225,8 @@ export async function handleBrowserRoutes(
     const body = await readJsonBody(req);
     const action = typeof body.action === 'string' ? body.action.trim() : '';
     const browser = causyneBrowser({ workspace: workspaceRoot });
-
-    if (action === 'setMode') {
+    try {
+      if (action === 'setMode') {
       ctx.setBrowserControlOwner('human');
       const rawPref = typeof body.enginePreference === 'string' ? body.enginePreference.trim() : '';
       const enginePreference: BrowserEnginePreference | undefined = rawPref === 'camoufox'
@@ -463,6 +506,11 @@ export async function handleBrowserRoutes(
     }
     sendJson(res, 400, { error: 'Unsupported shared browser action.' });
     return true;
+    } catch (err) {
+      const mapped = classifyBrowserRouteError(err);
+      sendJson(res, mapped.status, mapped.body);
+      return true;
+    }
   }
 
   if (req.method === 'GET' && pathname === '/api/browser/cdp/tabs') {

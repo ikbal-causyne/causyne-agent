@@ -105,6 +105,7 @@ let viewportSyncTimer: ReturnType<typeof setTimeout> | null = null;
 let lastRequestedViewportW = 0;
 let lastRequestedViewportH = 0;
 let lastRenderedLiveTabsSig = '';
+let lastLiveBrowserUrl = '';
 let browserSessionEpoch = 0;
 let activeActionAbort: AbortController | null = null;
 let pendingClosePromise: Promise<void> | null = null;
@@ -699,6 +700,10 @@ export function applyLiveBrowserFrame(data: LiveBrowserFramePayload | null | und
   syncExternalButton(state.liveBrowserActive && liveUrl ? liveUrl : null);
 
   if (state.liveBrowserActive) {
+    if (liveUrl && liveUrl !== lastLiveBrowserUrl) {
+      lastLiveBrowserUrl = liveUrl;
+      showBrowserError(null);
+    }
     setStudioTabDynamicTitle('browser', extractDisplayLabel(activeTabTitle, liveUrl));
     if (document.activeElement !== dom.browserUrlInput) {
       dom.browserUrlInput.value = liveUrl;
@@ -713,6 +718,7 @@ export function applyLiveBrowserFrame(data: LiveBrowserFramePayload | null | und
       requestAnimationFrame(() => syncBrowserViewportToStage(false));
     }
   } else {
+    lastLiveBrowserUrl = '';
     setStudioTabDynamicTitle('browser', null);
     if (document.activeElement !== dom.browserUrlInput && wasActive) dom.browserUrlInput.value = '';
     dom.liveBrowserImg.style.display = 'none';
@@ -813,10 +819,23 @@ export async function refreshLiveBrowserState(ensureStarted: boolean): Promise<v
   const epoch = browserSessionEpoch;
   const qs = ensureStarted ? '?ensure=1' : '';
   const res = await fetch(apiUrl(`/api/browser/state${qs}`), { headers: authHeaders() }).catch(() => null);
-  if (!res || !res.ok || epoch !== browserSessionEpoch) return;
+  if (epoch !== browserSessionEpoch) return;
+  if (!res) {
+    if (ensureStarted && state.browserEngine === 'agent') {
+      showBrowserError('Live browser could not be reached. Check runtime availability or switch to Embed mode.');
+    }
+    return;
+  }
   const frame = await res.json().catch(() => null) as LiveBrowserFramePayload | null;
   // Re-check the epoch: the session can switch while the body is still being read.
-  if (!frame || epoch !== browserSessionEpoch) return;
+  if (epoch !== browserSessionEpoch) return;
+  if (!res.ok) {
+    if (ensureStarted && state.browserEngine === 'agent') {
+      showBrowserError(frame?.error || `Live browser failed to start (HTTP ${res.status}).`);
+    }
+    return;
+  }
+  if (!frame) return;
   applyLiveBrowserFrame(frame, epoch);
 }
 
@@ -900,6 +919,7 @@ export async function closeBrowserWorkspace(): Promise<void> {
   setBrowserLoading(false);
   showBrowserError(null);
   lastRenderedLiveTabsSig = '';
+  lastLiveBrowserUrl = '';
   lastRequestedViewportW = 0;
   lastRequestedViewportH = 0;
 
@@ -1527,7 +1547,10 @@ export function bindBrowserPanelEvents(): void {
     });
   };
   dom.browserUrlInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') { e.preventDefault(); triggerNavigate(); }
+    if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
+      e.preventDefault();
+      triggerNavigate();
+    }
   });
   dom.browserGoBtn?.addEventListener('click', triggerNavigate);
 

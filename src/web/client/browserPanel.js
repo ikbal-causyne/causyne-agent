@@ -56,6 +56,7 @@ let viewportSyncTimer = null;
 let lastRequestedViewportW = 0;
 let lastRequestedViewportH = 0;
 let lastRenderedLiveTabsSig = '';
+let lastLiveBrowserUrl = '';
 let browserSessionEpoch = 0;
 let activeActionAbort = null;
 let pendingClosePromise = null;
@@ -662,6 +663,10 @@ export function applyLiveBrowserFrame(data, expectedEpoch) {
     const liveUrl = isInternalLive ? '' : rawLiveUrl;
     syncExternalButton(state.liveBrowserActive && liveUrl ? liveUrl : null);
     if (state.liveBrowserActive) {
+        if (liveUrl && liveUrl !== lastLiveBrowserUrl) {
+            lastLiveBrowserUrl = liveUrl;
+            showBrowserError(null);
+        }
         setStudioTabDynamicTitle('browser', extractDisplayLabel(activeTabTitle, liveUrl));
         if (document.activeElement !== dom.browserUrlInput) {
             dom.browserUrlInput.value = liveUrl;
@@ -677,6 +682,7 @@ export function applyLiveBrowserFrame(data, expectedEpoch) {
         }
     }
     else {
+        lastLiveBrowserUrl = '';
         setStudioTabDynamicTitle('browser', null);
         if (document.activeElement !== dom.browserUrlInput && wasActive)
             dom.browserUrlInput.value = '';
@@ -780,11 +786,25 @@ export async function refreshLiveBrowserState(ensureStarted) {
     const epoch = browserSessionEpoch;
     const qs = ensureStarted ? '?ensure=1' : '';
     const res = await fetch(apiUrl(`/api/browser/state${qs}`), { headers: authHeaders() }).catch(() => null);
-    if (!res || !res.ok || epoch !== browserSessionEpoch)
+    if (epoch !== browserSessionEpoch)
         return;
+    if (!res) {
+        if (ensureStarted && state.browserEngine === 'agent') {
+            showBrowserError('Live browser could not be reached. Check runtime availability or switch to Embed mode.');
+        }
+        return;
+    }
     const frame = await res.json().catch(() => null);
     // Re-check the epoch: the session can switch while the body is still being read.
-    if (!frame || epoch !== browserSessionEpoch)
+    if (epoch !== browserSessionEpoch)
+        return;
+    if (!res.ok) {
+        if (ensureStarted && state.browserEngine === 'agent') {
+            showBrowserError(frame?.error || `Live browser failed to start (HTTP ${res.status}).`);
+        }
+        return;
+    }
+    if (!frame)
         return;
     applyLiveBrowserFrame(frame, epoch);
 }
@@ -873,6 +893,7 @@ export async function closeBrowserWorkspace() {
     setBrowserLoading(false);
     showBrowserError(null);
     lastRenderedLiveTabsSig = '';
+    lastLiveBrowserUrl = '';
     lastRequestedViewportW = 0;
     lastRequestedViewportH = 0;
     // Immediately clear both carriers optimistically so closing NEVER stalls or leaves ghosts
@@ -1502,7 +1523,7 @@ export function bindBrowserPanelEvents() {
         });
     };
     dom.browserUrlInput.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') {
+        if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
             e.preventDefault();
             triggerNavigate();
         }
