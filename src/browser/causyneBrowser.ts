@@ -360,7 +360,7 @@ export function isRecoverableNavigationAbortError(err: unknown): boolean {
 
 export function isNavigationTimeoutError(err: unknown): boolean {
   const lower = errorMessage(err).toLowerCase();
-  return lower.includes('timeout') && (lower.includes('exceeded') || lower.includes('timed out'));
+  return (lower.includes('timeout') && lower.includes('exceeded')) || lower.includes('timed out');
 }
 
 export type ClassifiedBrowserInput =

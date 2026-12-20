@@ -280,7 +280,7 @@ export function isRecoverableNavigationAbortError(err) {
 }
 export function isNavigationTimeoutError(err) {
     const lower = errorMessage(err).toLowerCase();
-    return lower.includes('timeout') && (lower.includes('exceeded') || lower.includes('timed out'));
+    return (lower.includes('timeout') && lower.includes('exceeded')) || lower.includes('timed out');
 }
 const NON_DOMAIN_DOTTED_EXTS = new Set([
     'js', 'ts', 'tsx', 'jsx', 'mjs', 'cjs', 'py', 'json', 'md', 'css', 'scss',
