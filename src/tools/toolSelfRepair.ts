@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { decodeFreeFormArguments } from './toolScanner.js';
+import { classifyBrowserNavigationInput } from '../browser/causyneBrowser.js';
 
 export interface RepairResult {
   args: Record<string, unknown>;
@@ -1272,23 +1273,33 @@ function repairBrowserActions(args: Record<string, unknown>, cwd: string): Repai
     if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
     const action = { ...(value as Record<string, unknown>) };
     const actionType = typeof action.type === 'string' ? 'type' : 'action';
-    if ((action[actionType] === 'goto' || action[actionType] === 'navigate' || action[actionType] === 'open')
-      && typeof action.url === 'string' && action.url.startsWith('file:')) {
-      try {
-        const target = fs.realpathSync.native(fileURLToPath(action.url));
-        const relative = path.relative(workspace, target);
-        if (relative && !relative.startsWith(`..${path.sep}`) && relative !== '..'
-          && !path.isAbsolute(relative) && /\.html?$/i.test(target)) {
-          action[actionType] = 'preview';
-          action.filePath = relative;
-          delete action.url;
-          repairs.push('Converted workspace HTML file navigation to browser preview');
+    const navType = action[actionType];
+    if ((navType === 'goto' || navType === 'navigate' || navType === 'open' || navType === 'newTab' || navType === 'new_tab')
+      && typeof action.url === 'string') {
+      const rawUrl = action.url.trim();
+      if ((navType === 'goto' || navType === 'navigate' || navType === 'open') && rawUrl.startsWith('file:')) {
+        try {
+          const target = fs.realpathSync.native(fileURLToPath(rawUrl));
+          const relative = path.relative(workspace, target);
+          if (relative && !relative.startsWith(`..${path.sep}`) && relative !== '..'
+            && !path.isAbsolute(relative) && /\.html?$/i.test(target)) {
+            action[actionType] = 'preview';
+            action.filePath = relative;
+            delete action.url;
+            repairs.push('Converted workspace HTML file navigation to browser preview');
+          }
+        } catch {
+          // Leave malformed or out-of-scope URLs for the browser sandbox to reject.
         }
-      } catch {
-        // Leave malformed or out-of-scope URLs for the browser sandbox to reject.
+      } else if (rawUrl && !rawUrl.startsWith('@') && !/^[A-Za-z][A-Za-z\d+.-]*:(?!\d+(?:[/?#]|$))/.test(rawUrl)) {
+        const classified = classifyBrowserNavigationInput(rawUrl);
+        if (classified.kind === 'url' && classified.url && classified.url !== rawUrl) {
+          action.url = classified.url;
+          repairs.push('Normalized schemeless browser URL to include scheme');
+        }
       }
     }
-    if (action[actionType] === 'screenshot' && !action.outputFile) {
+    if (action[actionType] === 'screenshot' && !action.outputFile && action.inline !== true) {
       action.outputFile = `browser-capture-${randomUUID()}.png`;
       repairs.push('Added a unique workspace screenshot destination');
     }

@@ -4487,6 +4487,11 @@ export function validateBrowserActSandbox(
           return { allowed: false, reason: 'Cannot navigate the agent browser to an internal or invalid URL', risk: 'forbidden' };
         }
         urlToCheck = expanded;
+      } else if (!/^[A-Za-z][A-Za-z\d+.-]*:(?!\d+(?:[/?#]|$))/.test(rawUrl)) {
+        const classified = classifyBrowserNavigationInput(rawUrl);
+        if (classified.kind === 'url' && classified.url) {
+          urlToCheck = classified.url;
+        }
       }
       if (isInternalUrl(urlToCheck)) {
         return { allowed: false, reason: 'Cannot navigate the agent browser to an internal or invalid URL', risk: 'forbidden' };
