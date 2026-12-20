@@ -88,7 +88,8 @@ export async function resolveHostAddressesCached(
   const lookupImpl = options.lookupImpl ?? defaultDnsLookup;
   const timeoutMs = Math.max(50, Math.min(30_000, options.timeoutMs ?? DNS_LOOKUP_TIMEOUT_MS));
 
-  const pending = (async (): Promise<string[]> => {
+  let pending: Promise<string[]> | undefined;
+  pending = (async (): Promise<string[]> => {
     let timer: NodeJS.Timeout | null = null;
     try {
       const results = await Promise.race([
@@ -113,7 +114,7 @@ export async function resolveHostAddressesCached(
       return addresses;
     } finally {
       if (timer) clearTimeout(timer);
-      if (inflightLookups.get(key) === pending) {
+      if (pending && inflightLookups.get(key) === pending) {
         inflightLookups.delete(key);
       }
     }
