@@ -2,8 +2,10 @@ import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 
 const DNS_CACHE_MS = 5 * 60_000;
+const DNS_LOOKUP_TIMEOUT_MS = 8_000;
 const MAX_DNS_CACHE_ENTRIES = 512;
 const hostCache = new Map<string, { expiresAt: number; addresses: string[] }>();
+const inflightLookups = new Map<string, Promise<string[]>>();
 
 function isPrivateIpv4(address: string): boolean {
   const parts = address.split('.').map(Number);
@@ -68,23 +70,61 @@ function blockedHostname(hostname: string): boolean {
     || host === 'metadata.google.internal';
 }
 
-async function resolvedAddresses(hostname: string): Promise<string[]> {
-  const cached = hostCache.get(hostname);
+type DnsLookupFn = (hostname: string) => Promise<Array<{ address: string }>>;
+
+const defaultDnsLookup: DnsLookupFn = (hostname) => lookup(hostname, { all: true, verbatim: true });
+
+export async function resolveHostAddressesCached(
+  hostname: string,
+  options: { lookupImpl?: DnsLookupFn; timeoutMs?: number } = {}
+): Promise<string[]> {
+  const key = hostname.toLowerCase().replace(/\.$/, '');
+  const cached = hostCache.get(key);
   if (cached && cached.expiresAt > Date.now()) return cached.addresses;
-  const results = await lookup(hostname, { all: true, verbatim: true });
-  const addresses = [...new Set(results.map(result => result.address))];
-  const now = Date.now();
-  for (const [key, value] of hostCache) {
-    if (value.expiresAt <= now) hostCache.delete(key);
-  }
-  hostCache.delete(hostname);
-  while (hostCache.size >= MAX_DNS_CACHE_ENTRIES) {
-    const oldest = hostCache.keys().next();
-    if (oldest.done) break;
-    hostCache.delete(oldest.value);
-  }
-  hostCache.set(hostname, { expiresAt: now + DNS_CACHE_MS, addresses });
-  return addresses;
+
+  const existing = inflightLookups.get(key);
+  if (existing) return existing;
+
+  const lookupImpl = options.lookupImpl ?? defaultDnsLookup;
+  const timeoutMs = Math.max(50, Math.min(30_000, options.timeoutMs ?? DNS_LOOKUP_TIMEOUT_MS));
+
+  const pending = (async (): Promise<string[]> => {
+    let timer: NodeJS.Timeout | null = null;
+    try {
+      const results = await Promise.race([
+        lookupImpl(key),
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => reject(new Error(`DNS lookup timed out for ${key}`)), timeoutMs);
+          timer.unref?.();
+        })
+      ]);
+      const addresses = [...new Set(results.map(result => result.address))];
+      const now = Date.now();
+      for (const [entryKey, value] of hostCache) {
+        if (value.expiresAt <= now) hostCache.delete(entryKey);
+      }
+      hostCache.delete(key);
+      while (hostCache.size >= MAX_DNS_CACHE_ENTRIES) {
+        const oldest = hostCache.keys().next();
+        if (oldest.done) break;
+        hostCache.delete(oldest.value);
+      }
+      hostCache.set(key, { expiresAt: now + DNS_CACHE_MS, addresses });
+      return addresses;
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (inflightLookups.get(key) === pending) {
+        inflightLookups.delete(key);
+      }
+    }
+  })();
+
+  inflightLookups.set(key, pending);
+  return pending;
+}
+
+async function resolvedAddresses(hostname: string): Promise<string[]> {
+  return resolveHostAddressesCached(hostname);
 }
 
 export function isLoopbackHost(hostname: string): boolean {
@@ -146,4 +186,5 @@ export async function assertBrowserNavigableUrl(value: string): Promise<URL> {
 
 export function clearUrlPolicyCache(): void {
   hostCache.clear();
+  inflightLookups.clear();
 }
