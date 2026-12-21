@@ -193,9 +193,10 @@ async function ensureGameStudio(options) {
     if (!Number.isSafeInteger(startupTimeoutMs) || startupTimeoutMs <= 0) {
         throw new RangeError('Causyne Game startup timeout must be a positive integer.');
     }
+    const canonicalDir = fsSync.realpathSync(located.dir);
     let reused = false;
     if (activeGame && isProcessAlive(activeGame.child)) {
-        const sameDir = path.resolve(activeGame.dir) === path.resolve(located.dir);
+        const sameDir = activeGame.canonicalDir === canonicalDir;
         const samePort = requestedPort === 0 || activeGame.port === requestedPort;
         if (sameDir && samePort && path.resolve(activeGame.dataDir) === targetDataDir) {
             reused = true;
@@ -252,6 +253,7 @@ async function ensureGameStudio(options) {
         ensureExitHook();
         const record = {
             child,
+            canonicalDir,
             ready: false,
             coreBridge,
             url,
