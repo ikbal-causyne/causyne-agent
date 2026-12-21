@@ -147,7 +147,9 @@ async function waitForHealth(origin, child, getStderr, timeoutMs) {
     for (let remaining = deadline - performance.now(); remaining > 0; remaining = deadline - performance.now()) {
         if (child.pid === undefined || !isProcessAlive(child)) {
             const detail = getStderr().trim().split('\n').filter(Boolean).slice(-4).join(' | ');
-            throw new Error(detail ? `Causyne Game exited during startup: ${detail}` : 'Causyne Game server exited during startup.');
+            const reason = child.signalCode ? `signal ${child.signalCode}` : child.exitCode !== null ? `code ${child.exitCode}` : '';
+            const context = reason ? ` (${reason})` : '';
+            throw new Error(`Causyne Game server exited during startup${context}${detail ? `: ${detail}` : '.'}`);
         }
         try {
             const res = await fetch(`${origin}/api/health`, {
