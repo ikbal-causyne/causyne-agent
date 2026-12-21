@@ -185,9 +185,10 @@ function assertRunnableInstallation(located, explicitDir) {
 async function ensureGameStudio(options) {
     const located = assertRunnableInstallation(locateGameStudio(options.dir), options.dir);
     const targetDataDir = options.dataDir ? path.resolve(options.dataDir) : gameDataDir();
-    const requestedPort = typeof options.port === 'number' && Number.isInteger(options.port) && options.port >= 0 && options.port <= 65535
-        ? options.port
-        : 0;
+    const requestedPort = options.port ?? 0;
+    if (!Number.isInteger(requestedPort) || requestedPort < 0 || requestedPort > 65535) {
+        throw new RangeError('Causyne Game port must be an integer from 0 to 65535.');
+    }
     let reused = false;
     if (activeGame && isProcessAlive(activeGame.child)) {
         const sameDir = path.resolve(activeGame.dir) === path.resolve(located.dir);
