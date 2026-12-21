@@ -189,6 +189,10 @@ async function ensureGameStudio(options) {
     if (!Number.isInteger(requestedPort) || requestedPort < 0 || requestedPort > 65535) {
         throw new RangeError('Causyne Game port must be an integer from 0 to 65535.');
     }
+    const startupTimeoutMs = options.startupTimeoutMs ?? 25_000;
+    if (!Number.isSafeInteger(startupTimeoutMs) || startupTimeoutMs <= 0) {
+        throw new RangeError('Causyne Game startup timeout must be a positive integer.');
+    }
     let reused = false;
     if (activeGame && isProcessAlive(activeGame.child)) {
         const sameDir = path.resolve(activeGame.dir) === path.resolve(located.dir);
@@ -266,7 +270,7 @@ async function ensureGameStudio(options) {
             }
         });
         try {
-            await waitForHealth(origin, child, () => stderrBuf, options.startupTimeoutMs ?? 25_000);
+            await waitForHealth(origin, child, () => stderrBuf, startupTimeoutMs);
             if (activeGame !== record || !isProcessAlive(child)) {
                 throw new Error('Causyne Game stopped before startup completed.');
             }
