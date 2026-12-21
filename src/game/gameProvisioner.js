@@ -350,6 +350,7 @@ export async function installGameStudio(options) {
     const manifestUrl = options.manifestUrl?.trim() || defaultGameManifestUrl();
     const baseResult = { success: false, manifestUrl };
     try {
+        options.signal?.throwIfAborted();
         const { manifest, base } = await parseGameManifest(manifestUrl, options.signal);
         const root = gameInstallRoot();
         const targetDir = path.join(root, 'versions', manifest.version);
