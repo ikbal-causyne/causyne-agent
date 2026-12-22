@@ -378,6 +378,12 @@ export async function launchGameStudio(options: LaunchGameStudioOptions = {}): P
   const startup = launchQueue.then(() => ensureGameStudio(options, generation)).finally(() => { pendingStarts--; });
   launchQueue = startup.then(() => {}, () => {});
   const { running, reused } = await startup;
+  const assertStillRunning = () => {
+    if (activeGame !== running || !isProcessAlive(running.child)) {
+      throw new Error('Causyne Game stopped before launch completed.');
+    }
+  };
+  assertStillRunning();
   const openFn = options.opener ?? ((url: string) => openBrowserUrl(url, { noOpen: options.openBrowser === false }));
   let openResult: OpenBrowserResult = { opened: false, reason: 'disabled' };
   if (options.openBrowser !== false) {
@@ -388,6 +394,7 @@ export async function launchGameStudio(options: LaunchGameStudioOptions = {}): P
     }
   }
 
+  assertStillRunning();
   let copiedToClipboard = false;
   if (options.copyToClipboard !== false && process.env.CI !== 'true' && process.env.CI !== '1' && process.env.NODE_ENV !== 'test') {
     try {
