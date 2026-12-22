@@ -80,6 +80,8 @@ interface ActiveGameProcess {
 let activeGame: ActiveGameProcess | null = null;
 let exitHookInstalled = false;
 let launchQueue: Promise<void> = Promise.resolve();
+let launchGeneration = 0;
+let pendingStarts = 0;
 
 function causyneCliBinPath(): string {
   const here = path.dirname(fileURLToPath(import.meta.url));
@@ -131,6 +133,15 @@ export function getGameStudioStatus(): ActiveGameStudioStatus {
 }
 
 export async function stopGameStudio(): Promise<boolean> {
+  const pending = pendingStarts > 0;
+  launchGeneration++;
+  const stopping = stopActiveGame();
+  const drained = launchQueue.then(() => stopping);
+  launchQueue = drained.then(() => {}, () => {});
+  return (await drained) || pending;
+}
+
+async function stopActiveGame(): Promise<boolean> {
   const current = activeGame;
   activeGame = null;
   if (!current) return false;
@@ -244,7 +255,12 @@ function assertRunnableInstallation(located: LocatedGameStudio | null, explicitD
   return located;
 }
 
-async function ensureGameStudio(options: LaunchGameStudioOptions): Promise<{ running: ActiveGameProcess; reused: boolean }> {
+function assertCurrentLaunch(generation: number): void {
+  if (generation !== launchGeneration) throw new Error('Causyne Game stopped before startup completed.');
+}
+
+async function ensureGameStudio(options: LaunchGameStudioOptions, generation: number): Promise<{ running: ActiveGameProcess; reused: boolean }> {
+  assertCurrentLaunch(generation);
   const located = assertRunnableInstallation(locateGameStudio(options.dir), options.dir);
   const targetDataDir = options.dataDir?.trim() ? path.resolve(options.dataDir) : gameDataDir();
   const requestedPort = options.port ?? 0;
@@ -264,7 +280,8 @@ async function ensureGameStudio(options: LaunchGameStudioOptions): Promise<{ run
     if (sameDir && samePort && path.resolve(activeGame.dataDir) === targetDataDir) {
       reused = true;
     } else {
-      await stopGameStudio();
+      await stopActiveGame();
+      assertCurrentLaunch(generation);
     }
   } else {
     activeGame = null;
@@ -273,6 +290,7 @@ async function ensureGameStudio(options: LaunchGameStudioOptions): Promise<{ run
   if (!activeGame) {
     fsSync.mkdirSync(targetDataDir, { recursive: true, mode: 0o700 });
     const port = await allocateLoopbackPort(requestedPort);
+    assertCurrentLaunch(generation);
     const origin = `http://127.0.0.1:${port}`;
     const url = `${origin}/`;
     const cliBin = causyneCliBinPath();
@@ -280,6 +298,7 @@ async function ensureGameStudio(options: LaunchGameStudioOptions): Promise<{ run
 
     let child: ChildProcess;
     try {
+      assertCurrentLaunch(generation);
       child = spawn(process.execPath, ['--experimental-strip-types', located.serverEntry], {
         cwd: located.dir,
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -338,12 +357,13 @@ async function ensureGameStudio(options: LaunchGameStudioOptions): Promise<{ run
 
     try {
       await waitForHealth(origin, child, () => stderrBuf, startupTimeoutMs);
+      assertCurrentLaunch(generation);
       if (activeGame !== record || !isProcessAlive(child)) {
         throw new Error('Causyne Game stopped before startup completed.');
       }
       record.ready = true;
     } catch (error) {
-      if (activeGame === record) await stopGameStudio();
+      if (activeGame === record) await stopActiveGame();
       throw error;
     }
   }
@@ -353,7 +373,9 @@ async function ensureGameStudio(options: LaunchGameStudioOptions): Promise<{ run
 
 export async function launchGameStudio(options: LaunchGameStudioOptions = {}): Promise<LaunchGameStudioResult> {
   // Serialize slot selection and startup, not caller-provided browser callbacks.
-  const startup = launchQueue.then(() => ensureGameStudio(options));
+  const generation = launchGeneration;
+  pendingStarts++;
+  const startup = launchQueue.then(() => ensureGameStudio(options, generation)).finally(() => { pendingStarts--; });
   launchQueue = startup.then(() => {}, () => {});
   const { running, reused } = await startup;
   const openFn = options.opener ?? ((url: string) => openBrowserUrl(url, { noOpen: options.openBrowser === false }));

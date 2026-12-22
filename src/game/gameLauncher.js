@@ -19,6 +19,8 @@ import { startCausyneCoreBridge } from './causyneCoreBridge.js';
 let activeGame = null;
 let exitHookInstalled = false;
 let launchQueue = Promise.resolve();
+let launchGeneration = 0;
+let pendingStarts = 0;
 function causyneCliBinPath() {
     const here = path.dirname(fileURLToPath(import.meta.url));
     return path.resolve(here, '..', '..', 'bin', 'causyne.js');
@@ -70,6 +72,14 @@ export function getGameStudioStatus() {
     };
 }
 export async function stopGameStudio() {
+    const pending = pendingStarts > 0;
+    launchGeneration++;
+    const stopping = stopActiveGame();
+    const drained = launchQueue.then(() => stopping);
+    launchQueue = drained.then(() => { }, () => { });
+    return (await drained) || pending;
+}
+async function stopActiveGame() {
     const current = activeGame;
     activeGame = null;
     if (!current)
@@ -184,7 +194,12 @@ function assertRunnableInstallation(located, explicitDir) {
     }
     return located;
 }
-async function ensureGameStudio(options) {
+function assertCurrentLaunch(generation) {
+    if (generation !== launchGeneration)
+        throw new Error('Causyne Game stopped before startup completed.');
+}
+async function ensureGameStudio(options, generation) {
+    assertCurrentLaunch(generation);
     const located = assertRunnableInstallation(locateGameStudio(options.dir), options.dir);
     const targetDataDir = options.dataDir?.trim() ? path.resolve(options.dataDir) : gameDataDir();
     const requestedPort = options.port ?? 0;
@@ -204,7 +219,8 @@ async function ensureGameStudio(options) {
             reused = true;
         }
         else {
-            await stopGameStudio();
+            await stopActiveGame();
+            assertCurrentLaunch(generation);
         }
     }
     else {
@@ -213,12 +229,14 @@ async function ensureGameStudio(options) {
     if (!activeGame) {
         fsSync.mkdirSync(targetDataDir, { recursive: true, mode: 0o700 });
         const port = await allocateLoopbackPort(requestedPort);
+        assertCurrentLaunch(generation);
         const origin = `http://127.0.0.1:${port}`;
         const url = `${origin}/`;
         const cliBin = causyneCliBinPath();
         const coreBridge = await startCausyneCoreBridge();
         let child;
         try {
+            assertCurrentLaunch(generation);
             child = spawn(process.execPath, ['--experimental-strip-types', located.serverEntry], {
                 cwd: located.dir,
                 stdio: ['ignore', 'pipe', 'pipe'],
@@ -244,9 +262,9 @@ async function ensureGameStudio(options) {
             throw spawnErr;
         }
         let stderrBuf = '';
-    child.once('error', (error) => {
-      stderrBuf = (stderrBuf + error.message).slice(-4096);
-    });
+        child.once('error', (error) => {
+            stderrBuf = (stderrBuf + error.message).slice(-4096);
+        });
         child.stderr?.setEncoding('utf8');
         child.stderr?.on('data', (chunk) => {
             stderrBuf = (stderrBuf + chunk).slice(-4096);
@@ -275,6 +293,7 @@ async function ensureGameStudio(options) {
         });
         try {
             await waitForHealth(origin, child, () => stderrBuf, startupTimeoutMs);
+            assertCurrentLaunch(generation);
             if (activeGame !== record || !isProcessAlive(child)) {
                 throw new Error('Causyne Game stopped before startup completed.');
             }
@@ -282,7 +301,7 @@ async function ensureGameStudio(options) {
         }
         catch (error) {
             if (activeGame === record)
-                await stopGameStudio();
+                await stopActiveGame();
             throw error;
         }
     }
@@ -290,7 +309,9 @@ async function ensureGameStudio(options) {
 }
 export async function launchGameStudio(options = {}) {
     // Serialize slot selection and startup, not caller-provided browser callbacks.
-    const startup = launchQueue.then(() => ensureGameStudio(options));
+    const generation = launchGeneration;
+    pendingStarts++;
+    const startup = launchQueue.then(() => ensureGameStudio(options, generation)).finally(() => { pendingStarts--; });
     launchQueue = startup.then(() => { }, () => { });
     const { running, reused } = await startup;
     const openFn = options.opener ?? ((url) => openBrowserUrl(url, { noOpen: options.openBrowser === false }));
