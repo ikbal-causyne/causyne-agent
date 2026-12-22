@@ -52,7 +52,12 @@ function readPackageVersionSync(pkgPath) {
     }
 }
 function candidateStat(file) {
-    try { return fsSync.statSync(file, { throwIfNoEntry: false }); } catch { return undefined; }
+    try {
+        return fsSync.statSync(file, { throwIfNoEntry: false });
+    }
+    catch {
+        return undefined;
+    }
 }
 function inspectCandidateDir(dir, source) {
     if (!dir || dir.includes('\0'))
@@ -146,19 +151,19 @@ async function fetchHttpsBounded(initialUrl, headers, limit, timeoutMs, signal) 
         });
         if (response.status >= 300 && response.status < 400) {
             const loc = response.headers.get('location');
-      await response.body?.cancel().catch(() => {});
+            await response.body?.cancel().catch(() => { });
             if (!loc)
                 throw new Error(`Causyne Game download redirect missing Location header (HTTP ${response.status})`);
             current = new URL(loc, verified).href;
             continue;
         }
         if (!response.ok) {
-      await response.body?.cancel().catch(() => {});
-      throw new Error(`Request failed with HTTP ${response.status}`);
-    }
+            await response.body?.cancel().catch(() => { });
+            throw new Error(`Request failed with HTTP ${response.status}`);
+        }
         const declared = Number(response.headers.get('content-length') || 0);
         if (Number.isFinite(declared) && declared > limit) {
-      await response.body?.cancel().catch(() => {});
+            await response.body?.cancel().catch(() => { });
             throw new Error(`Response exceeds maximum allowed size (${limit} bytes)`);
         }
         if (!response.body) {
@@ -204,8 +209,9 @@ async function readManifestLocation(location, signal) {
     if (!stat.isFile() || stat.size > MANIFEST_LIMIT)
         throw new Error('Manifest is missing or larger than 1 MB');
     const bytes = await fs.readFile(file, { ...(signal ? { signal } : {}) });
-  if (bytes.byteLength > MANIFEST_LIMIT) throw new Error('Manifest is larger than 1 MB');
-  const text = bytes.toString('utf8');
+    if (bytes.byteLength > MANIFEST_LIMIT)
+        throw new Error('Manifest is larger than 1 MB');
+    const text = bytes.toString('utf8');
     return { text, base: location.startsWith('file:') ? location : pathToFileURL(file).href };
 }
 async function parseGameManifest(location, signal) {
@@ -275,8 +281,9 @@ async function readArchiveBytes(url, base, signal) {
         if (!stat.isFile() || stat.size > ARCHIVE_LIMIT)
             throw new Error('Causyne Game archive is missing or too large');
         const buffer = await fs.readFile(file, { ...(signal ? { signal } : {}) });
-    if (buffer.byteLength > ARCHIVE_LIMIT) throw new Error('Causyne Game archive is too large');
-    return buffer;
+        if (buffer.byteLength > ARCHIVE_LIMIT)
+            throw new Error('Causyne Game archive is too large');
+        return buffer;
     }
     const { buffer } = await fetchHttpsBounded(resolved, { accept: 'application/octet-stream', 'user-agent': 'Causyne-Agent' }, ARCHIVE_LIMIT, 600_000, signal);
     return buffer;
@@ -355,7 +362,8 @@ export async function installGameStudio(options) {
         const root = gameInstallRoot();
         const targetDir = path.join(root, 'versions', manifest.version);
         const current = readManagedCurrentPointer();
-        if (current?.version === manifest.version && inspectCandidateDir(targetDir, 'managed')) {
+        const installed = current?.version === manifest.version ? inspectCandidateDir(targetDir, 'managed') : null;
+        if (installed?.hasNodeModules && installed.hasStudioBuild) {
             return {
                 ...baseResult,
                 success: true,

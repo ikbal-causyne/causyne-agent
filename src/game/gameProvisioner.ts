@@ -417,7 +417,8 @@ export async function installGameStudio(options: InstallGameStudioOptions): Prom
     const root = gameInstallRoot();
     const targetDir = path.join(root, 'versions', manifest.version);
     const current = readManagedCurrentPointer();
-    if (current?.version === manifest.version && inspectCandidateDir(targetDir, 'managed')) {
+    const installed = current?.version === manifest.version ? inspectCandidateDir(targetDir, 'managed') : null;
+    if (installed?.hasNodeModules && installed.hasStudioBuild) {
       return {
         ...baseResult,
         success: true,
