@@ -165,8 +165,9 @@ describe('Workspace @ mentions and file/folder scoping', () => {
 
       const result = await handleInput(`/cd "${gameDir}"`, { prompt: fakePrompt });
       assert.ok(result.ok);
-      assert.equal(fs.realpathSync(process.cwd()), fs.realpathSync(gameDir));
-      assert.equal(fs.realpathSync(promptUpdatedRoot), fs.realpathSync(gameDir));
+      const canonicalGameDir = fs.realpathSync.native(gameDir);
+      assert.equal(fs.realpathSync.native(process.cwd()), canonicalGameDir);
+      assert.equal(fs.realpathSync.native(promptUpdatedRoot), canonicalGameDir);
     } finally {
       process.chdir(origCwd);
       fs.rmSync(root, { recursive: true, force: true });

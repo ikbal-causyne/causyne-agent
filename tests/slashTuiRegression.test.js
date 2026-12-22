@@ -101,8 +101,9 @@ test('slash /cd emits explicit workspace-switch event rather than mutating stale
     const result = await runCommand('cd', [project], { surface: 'terminal', loop: oldLoop });
     assert.equal(result.ok, true, result.output);
     assert.equal(result.effect, 'workspace-changed');
-    assert.equal(result.workspaceRoot, fs.realpathSync(project));
-    assert.equal(process.cwd(), fs.realpathSync(project));
+    const canonicalProject = fs.realpathSync.native(project);
+    assert.equal(fs.realpathSync.native(result.workspaceRoot), canonicalProject);
+    assert.equal(fs.realpathSync.native(process.cwd()), canonicalProject);
     assert.equal(oldLoop.workspaceRoot, oldCwd);
     assert.deepEqual(oldLoop.sandbox.workspacePaths, [oldCwd]);
   } finally {
