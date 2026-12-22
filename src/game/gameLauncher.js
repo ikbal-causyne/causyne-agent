@@ -308,6 +308,7 @@ async function ensureGameStudio(options, generation) {
     return { running: activeGame, reused };
 }
 export async function launchGameStudio(options = {}) {
+    options = { ...options };
     // Serialize slot selection and startup, not caller-provided browser callbacks.
     const generation = launchGeneration;
     pendingStarts++;

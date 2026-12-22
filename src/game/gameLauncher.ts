@@ -372,6 +372,7 @@ async function ensureGameStudio(options: LaunchGameStudioOptions, generation: nu
 }
 
 export async function launchGameStudio(options: LaunchGameStudioOptions = {}): Promise<LaunchGameStudioResult> {
+  options = { ...options };
   // Serialize slot selection and startup, not caller-provided browser callbacks.
   const generation = launchGeneration;
   pendingStarts++;
