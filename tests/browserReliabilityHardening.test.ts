@@ -144,14 +144,20 @@ test('searchPublicWeb safely follows same-engine redirects and falls back to Duc
   assert.equal(parsedLite[0]?.url, 'https://example.org/docs');
   assert.equal(parsedLite[0]?.title, 'Example Docs');
 
+  const parseHttpsHost = (raw: string): string => {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'https:' ? parsed.hostname.toLowerCase() : '';
+  };
+
   const seenUrls: string[] = [];
   const results = await searchPublicWeb('causyne browser test', {
     fetchImpl: (async (input: string | URL) => {
       const url = String(input);
       seenUrls.push(url);
-      if (url.includes('html.duckduckgo.com')) {
+      const host = parseHttpsHost(url);
+      if (host === 'html.duckduckgo.com') {
         // Simulate same-engine HTTPS redirect followed by empty HTML
-        if (seenUrls.filter((u) => u.includes('html.duckduckgo.com')).length === 1) {
+        if (seenUrls.filter((u) => parseHttpsHost(u) === 'html.duckduckgo.com').length === 1) {
           return new Response('', {
             status: 302,
             headers: { location: 'https://html.duckduckgo.com/html/?q=causyne+browser+test&kl=wt-wt' }
@@ -159,10 +165,10 @@ test('searchPublicWeb safely follows same-engine redirects and falls back to Duc
         }
         return new Response('<html><body>No results</body></html>', { status: 200 });
       }
-      if (url.includes('bing.com')) {
+      if (host === 'bing.com' || host === 'www.bing.com') {
         return new Response('<rss><channel></channel></rss>', { status: 200 });
       }
-      if (url.includes('lite.duckduckgo.com')) {
+      if (host === 'lite.duckduckgo.com') {
         return new Response(liteHtml, { status: 200 });
       }
       return new Response('', { status: 404 });
@@ -171,8 +177,8 @@ test('searchPublicWeb safely follows same-engine redirects and falls back to Duc
 
   assert.equal(results.length, 1);
   assert.equal(results[0]?.url, 'https://example.org/docs');
-  assert.ok(seenUrls.some((u) => u.includes('kl=wt-wt')), 'must follow same-engine redirect');
-  assert.ok(seenUrls.some((u) => u.includes('lite.duckduckgo.com')), 'must fall back to DuckDuckGo Lite');
+  assert.ok(seenUrls.some((u) => new URL(u).searchParams.get('kl') === 'wt-wt'), 'must follow same-engine redirect');
+  assert.ok(seenUrls.some((u) => parseHttpsHost(u) === 'lite.duckduckgo.com'), 'must fall back to DuckDuckGo Lite');
 });
 
 test('inline browser_screenshot avoids workspace file clutter and schemeless URLs pass sandbox without weakening SSRF blocks', async () => {
