@@ -45,10 +45,13 @@ function packageRootDir() {
 function readPackageVersionSync(pkgPath) {
     try {
         const raw = JSON.parse(fsSync.readFileSync(pkgPath, 'utf8'));
-        return typeof raw.version === 'string' && raw.version.trim() ? raw.version.trim() : undefined;
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+            return null;
+        const version = raw.version;
+        return typeof version === 'string' && version.trim() ? version.trim() : undefined;
     }
     catch {
-        return undefined;
+        return null;
     }
 }
 function candidateStat(file) {
@@ -80,6 +83,8 @@ function inspectCandidateDir(dir, source) {
         || candidateStat(path.join(resolved, 'build', 'index.html'))?.isFile() === true;
     const hasNodeModules = candidateStat(path.join(resolved, 'node_modules'))?.isDirectory() === true;
     const version = readPackageVersionSync(packageJson);
+    if (version === null)
+        return null;
     return {
         dir: resolved,
         serverEntry,

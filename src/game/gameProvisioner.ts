@@ -96,12 +96,14 @@ function packageRootDir(): string {
   return path.resolve(here, '..', '..');
 }
 
-function readPackageVersionSync(pkgPath: string): string | undefined {
+function readPackageVersionSync(pkgPath: string): string | undefined | null {
   try {
-    const raw = JSON.parse(fsSync.readFileSync(pkgPath, 'utf8')) as Record<string, unknown>;
-    return typeof raw.version === 'string' && raw.version.trim() ? raw.version.trim() : undefined;
+    const raw: unknown = JSON.parse(fsSync.readFileSync(pkgPath, 'utf8'));
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const version = (raw as Record<string, unknown>).version;
+    return typeof version === 'string' && version.trim() ? version.trim() : undefined;
   } catch {
-    return undefined;
+    return null;
   }
 }
 
@@ -126,6 +128,7 @@ function inspectCandidateDir(dir: string, source: GameInstallSource): LocatedGam
     || candidateStat(path.join(resolved, 'build', 'index.html'))?.isFile() === true;
   const hasNodeModules = candidateStat(path.join(resolved, 'node_modules'))?.isDirectory() === true;
   const version = readPackageVersionSync(packageJson);
+  if (version === null) return null;
   return {
     dir: resolved,
     serverEntry,
