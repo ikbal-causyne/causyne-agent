@@ -211,11 +211,13 @@ async function ensureGameStudio(options, generation) {
         throw new RangeError('Causyne Game startup timeout must be a positive integer.');
     }
     const canonicalDir = fsSync.realpathSync(located.dir);
+    fsSync.mkdirSync(targetDataDir, { recursive: true, mode: 0o700 });
+    const canonicalDataDir = fsSync.realpathSync(targetDataDir);
     let reused = false;
     if (activeGame && isProcessAlive(activeGame.child)) {
         const sameDir = activeGame.canonicalDir === canonicalDir;
         const samePort = requestedPort === 0 || activeGame.port === requestedPort;
-        if (sameDir && samePort && path.resolve(activeGame.dataDir) === targetDataDir) {
+        if (sameDir && samePort && activeGame.canonicalDataDir === canonicalDataDir) {
             reused = true;
         }
         else {
@@ -227,7 +229,6 @@ async function ensureGameStudio(options, generation) {
         activeGame = null;
     }
     if (!activeGame) {
-        fsSync.mkdirSync(targetDataDir, { recursive: true, mode: 0o700 });
         const port = await allocateLoopbackPort(requestedPort);
         assertCurrentLaunch(generation);
         const origin = `http://127.0.0.1:${port}`;
@@ -274,6 +275,7 @@ async function ensureGameStudio(options, generation) {
         const record = {
             child,
             canonicalDir,
+            canonicalDataDir,
             ready: false,
             coreBridge,
             url,
