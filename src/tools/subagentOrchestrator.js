@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { TokenTracker } from '../tokenTracker.js';
-import { listAgentProfiles, loadAgentProfile } from '../agentProfiles.js';
+import { BUILTIN_SPECIALIST_PROFILES, listAgentProfiles, loadAgentProfile, resolveBuiltinSpecialistProfile } from '../agentProfiles.js';
+import { resolveRoute } from '../modelRouter.js';
 import { completeSubagentJournal, failSubagentJournal, startSubagentJournal } from '../subagentJournal.js';
 import { createWorktree, inspectWorktreeDiff, removeWorktree } from '../worktreeManager.js';
 import { getErrorMessage, resolveToolWorkspaceRoots, sanitizeToolError, sanitizeToolText } from './toolPathSafety.js';
@@ -31,6 +32,90 @@ function childTransport(parentLoop, subagentId, name) {
         }
     };
 }
+/**
+ * Extract a provider-valid, deeply cloned prefix of completed turns from a
+ * parent loop's message history for cache-friendly subagent seeding.
+ *
+ * Drops system messages (the child builds its own system message), excludes
+ * any dangling assistant `tool_calls` turn whose matching `tool` replies have
+ * not all arrived yet (including the active delegation turn itself), and keeps
+ * complete tool-call/result groups together within `maxMessages`.
+ */
+export function buildSafeParentPrefix(rawMessages, maxMessages = 24) {
+    if (!Array.isArray(rawMessages) || rawMessages.length === 0 || maxMessages <= 0)
+        return [];
+    const groups = [];
+    let i = 0;
+    while (i < rawMessages.length) {
+        const msg = rawMessages[i];
+        if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
+            i++;
+            continue;
+        }
+        const rec = msg;
+        const role = typeof rec.role === 'string' ? rec.role : '';
+        if (role === 'system' || role === 'tool') {
+            // Never copy system messages or orphaned tool outputs without a parent assistant tool_calls turn.
+            i++;
+            continue;
+        }
+        if (role === 'assistant' && Array.isArray(rec.tool_calls) && rec.tool_calls.length > 0) {
+            const expectedIds = new Set();
+            for (const tc of rec.tool_calls) {
+                if (tc && typeof tc === 'object' && typeof tc.id === 'string') {
+                    expectedIds.add(tc.id);
+                }
+            }
+            const group = [rec];
+            const matchedIds = new Set();
+            let j = i + 1;
+            while (j < rawMessages.length) {
+                const next = rawMessages[j];
+                if (!next || typeof next !== 'object' || Array.isArray(next))
+                    break;
+                const nextRec = next;
+                if (nextRec.role !== 'tool')
+                    break;
+                group.push(nextRec);
+                if (typeof nextRec.tool_call_id === 'string')
+                    matchedIds.add(nextRec.tool_call_id);
+                j++;
+            }
+            const complete = expectedIds.size > 0
+                ? [...expectedIds].every((id) => matchedIds.has(id))
+                : group.length > 1;
+            if (complete) {
+                groups.push(group);
+            }
+            i = j;
+            continue;
+        }
+        groups.push([rec]);
+        i++;
+    }
+    const selected = [];
+    let count = 0;
+    for (let g = groups.length - 1; g >= 0; g--) {
+        const grp = groups[g];
+        if (count + grp.length > maxMessages && selected.length > 0)
+            break;
+        selected.push(grp);
+        count += grp.length;
+    }
+    selected.reverse();
+    const flattened = selected.flat();
+    try {
+        return structuredClone(flattened);
+    }
+    catch {
+        try {
+            return JSON.parse(JSON.stringify(flattened));
+        }
+        catch {
+            return [];
+        }
+    }
+}
 async function executeSubagent(record, parentLoop, parentSignal) {
     const { AgentLoop } = await import('../agentLoop.js');
     const transport = childTransport(parentLoop, record.subagentId, record.name);
@@ -45,6 +130,25 @@ async function executeSubagent(record, parentLoop, parentSignal) {
         childOptions.provider = parentLoop.providerOverride;
     if (parentLoop?.modelOverride)
         childOptions.model = parentLoop.modelOverride;
+    let routedToUtilityModel = false;
+    if (record.routeClass === 'utility' && parentLoop?.config) {
+        const routeInput = {
+            ...parentLoop.config,
+            ...(parentLoop.providerOverride ? { provider: parentLoop.providerOverride } : {}),
+            ...(parentLoop.modelOverride ? { model: parentLoop.modelOverride } : {})
+        };
+        const route = resolveRoute(routeInput, 'utility');
+        if (route.routed && route.model) {
+            childOptions.model = route.model;
+            if (route.provider && !childOptions.provider)
+                childOptions.provider = route.provider;
+            routedToUtilityModel = true;
+        }
+    }
+    const shouldInheritPrefix = record.inheritParentPrefix === true && !routedToUtilityModel;
+    if (shouldInheritPrefix && typeof parentLoop?.hostSystemInstructions === 'string' && parentLoop.hostSystemInstructions.trim()) {
+        childOptions.hostSystemInstructions = parentLoop.hostSystemInstructions;
+    }
     const child = new AgentLoop(transport, record.subagentId, record.prompt, childOptions);
     if (parentLoop?.autonomyOverride)
         child.autonomyOverride = parentLoop.autonomyOverride;
@@ -56,7 +160,7 @@ async function executeSubagent(record, parentLoop, parentSignal) {
     child.taskTokenLimit = record.maxTokens;
     child.maxSteps = Math.min(child.maxSteps || 25, record.maxSteps);
     child.maxCircuitBreaker = child.maxSteps;
-    child.messages = [];
+    child.messages = shouldInheritPrefix ? buildSafeParentPrefix(parentLoop?.messages, 24) : [];
     child.toolScope = new Set(record.toolScope.filter((n) => n !== SUBAGENT_TOOL_NAME && n !== NORMALIZED_SUBAGENT_TOOL_NAME));
     child.currentTaskPrompt = record.prompt;
     child.subagentDepth = record.depth;
@@ -162,13 +266,15 @@ export const subagentOrchestrator = {
                 },
                 name: { type: 'string', description: 'A short name for the subagent, e.g. Audit_Worker.' },
                 prompt: { type: 'string', description: 'The complete instruction for the subagent. It has no memory of this conversation, so it must be self-contained.' },
-                profile: { type: 'string', description: 'Optional profile name from ~/.causyne/agents/<name>.json. Its tool and budget limits cannot be widened by the call.' },
+                profile: { type: 'string', description: 'Optional profile name: user-defined from ~/.causyne/agents/<name>.json, or built-in specialist (explore, review, research). Its tool and budget limits cannot be widened by the call.' },
                 subagentId: { type: 'string', description: 'Target subagent for the kill action.' },
                 toolScope: { type: 'array', items: { type: 'string' }, description: 'Catalogue tool names the subagent may use. Defaults to read-only inspection tools. It can never receive the delegation tool itself.' },
                 maxSteps: { type: 'integer', description: 'Hard step ceiling for the subagent. Defaults to 25.' },
                 maxTokens: { type: 'integer', description: 'Hard per-task token ceiling for the subagent. Defaults to 50000.' },
                 depth: { type: 'integer', description: 'Hierarchy depth. 0 = master, 1 = worker. Subagents cannot spawn subagents.' },
-                isolateWorktree: { type: 'boolean', description: 'When true, run the subagent inside an isolated git worktree so parallel edits cannot collide with the primary workspace.' }
+                isolateWorktree: { type: 'boolean', description: 'When true, run the subagent inside an isolated git worktree so parallel edits cannot collide with the primary workspace.' },
+                routeClass: { type: 'string', enum: ['primary', 'utility'], description: 'Model tier routing hint. Use utility for fast read-only search/review specialists when the active provider publishes a utility tier.' },
+                inheritParentPrefix: { type: 'boolean', description: 'When true (and staying on the parent model), seed the subagent with the parent conversation prefix to maximize provider prompt-cache hits.' }
             },
             required: ['action']
         }
@@ -200,16 +306,32 @@ export const subagentOrchestrator = {
             }
             if (action === 'list_profiles') {
                 const { profiles, problems } = listAgentProfiles();
+                const userNames = new Set(profiles.map((p) => p.name.toLowerCase()));
+                const builtinExtras = Object.values(BUILTIN_SPECIALIST_PROFILES)
+                    .filter((bp) => !userNames.has(bp.name.toLowerCase()))
+                    .map((bp) => ({
+                    name: bp.name,
+                    description: bp.description,
+                    toolScope: bp.toolScope,
+                    maxSteps: bp.maxSteps,
+                    maxTokens: bp.maxTokens,
+                    routeClass: bp.routeClass,
+                    builtin: true
+                }));
                 return {
                     success: true,
                     output: JSON.stringify({
-                        profiles: profiles.map((profile) => ({
-                            name: profile.name,
-                            description: profile.description,
-                            toolScope: profile.toolScope,
-                            maxSteps: profile.maxSteps,
-                            maxTokens: profile.maxTokens
-                        })),
+                        profiles: [
+                            ...profiles.map((profile) => ({
+                                name: profile.name,
+                                description: profile.description,
+                                toolScope: profile.toolScope,
+                                maxSteps: profile.maxSteps,
+                                maxTokens: profile.maxTokens,
+                                ...(profile.routeClass ? { routeClass: profile.routeClass } : {})
+                            })),
+                            ...builtinExtras
+                        ],
                         problems
                     }, null, 2)
                 };
@@ -251,9 +373,18 @@ export const subagentOrchestrator = {
             let profile = null;
             if (args.profile !== undefined) {
                 const loaded = loadAgentProfile(args.profile);
-                if (!loaded.ok)
-                    return { success: false, error: `Agent profile ${JSON.stringify(args.profile)}: ${loaded.error}` };
-                profile = loaded.profile;
+                if (loaded.ok) {
+                    profile = loaded.profile;
+                }
+                else {
+                    const builtin = resolveBuiltinSpecialistProfile(args.profile);
+                    if (builtin) {
+                        profile = builtin;
+                    }
+                    else {
+                        return { success: false, error: `Agent profile ${JSON.stringify(args.profile)}: ${loaded.error}` };
+                    }
+                }
             }
             const requestedPrompt = args.prompt;
             const prompt = profile
@@ -316,6 +447,9 @@ export const subagentOrchestrator = {
                 worktreeBranch = wt.branch;
                 worktreePath = wt.path;
             }
+            const resolvedRouteClass = args.routeClass === 'utility' || args.routeClass === 'primary'
+                ? args.routeClass
+                : (profile?.routeClass === 'utility' || profile?.routeClass === 'primary' ? profile.routeClass : undefined);
             const record = {
                 subagentId,
                 name,
@@ -325,6 +459,8 @@ export const subagentOrchestrator = {
                 maxSteps: Math.min(requestedMaxSteps, profile?.maxSteps || 100),
                 maxTokens: Math.min(requestedMaxTokens, profile?.maxTokens || 200_000),
                 profile: profile?.name || null,
+                routeClass: resolvedRouteClass,
+                inheritParentPrefix: args.inheritParentPrefix === true,
                 status: 'running',
                 startTime: new Date().toISOString(),
                 workspaceRoot,

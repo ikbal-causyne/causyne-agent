@@ -16,6 +16,13 @@ import path from 'node:path';
 import { BINARY_EXTENSIONS_RE, HEAVY_DEV_EXCLUDES } from '../tools/walkerSafety.js';
 import { loadWorkspaceIgnoreMatcher } from '../ignoreRules.js';
 import { safeDisplay } from '../tui/text.js';
+import {
+  buildFileFingerprint,
+  isFingerprintStorable,
+  loadRepoMapDiskCache,
+  saveRepoMapDiskCache,
+  type DiskRepoMapEntry
+} from './repoMapCache.js';
 
 export interface RepoMapSymbol {
   kind: string;
@@ -534,6 +541,10 @@ export function buildRepoMap(workspaceRoot: string, options: RepoMapOptions = {}
   }
 
   const knownRelSet = new Set(discovered.map((d) => d.relPath));
+  const diskCache = loadRepoMapDiskCache(root);
+  const nextDiskEntries = new Map<string, DiskRepoMapEntry>();
+  let diskCacheDirty = false;
+  const nowMs = Date.now();
   const nodes: RepoMapFileNode[] = [];
   for (const item of discovered) {
     let stat: fs.Stats;
@@ -543,24 +554,33 @@ export function buildRepoMap(workspaceRoot: string, options: RepoMapOptions = {}
     } catch {
       continue;
     }
+    const fingerprint = buildFileFingerprint(stat);
     const cacheKey = `${item.absPath}::${item.language}`;
     const cached = repoMapParseCache.get(cacheKey);
     let extracted: { symbols: RepoMapSymbol[]; imports: string[] };
     if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
       extracted = { symbols: cached.symbols, imports: cached.imports };
     } else {
-      let text = '';
-      try {
-        text = fs.readFileSync(item.absPath, 'utf8');
-      } catch {
-        continue;
+      const diskHit = diskCache.get(item.relPath);
+      if (diskHit && diskHit.fingerprint === fingerprint && diskHit.language === item.language) {
+        extracted = { symbols: diskHit.symbols, imports: diskHit.imports };
+      } else {
+        let text = '';
+        try {
+          text = fs.readFileSync(item.absPath, 'utf8');
+        } catch {
+          continue;
+        }
+        const lines = text.split(/\r?\n/);
+        extracted = (item.language === 'ts' || item.language === 'js')
+          ? extractJsTsSymbolsAndImports(lines)
+          : item.language === 'py'
+            ? extractPythonSymbolsAndImports(lines)
+            : extractGenericSymbols(lines, item.language);
+        if (isFingerprintStorable(stat.mtimeMs, nowMs)) {
+          diskCacheDirty = true;
+        }
       }
-      const lines = text.split(/\r?\n/);
-      extracted = (item.language === 'ts' || item.language === 'js')
-        ? extractJsTsSymbolsAndImports(lines)
-        : item.language === 'py'
-          ? extractPythonSymbolsAndImports(lines)
-          : extractGenericSymbols(lines, item.language);
       if (repoMapParseCache.size >= MAX_PARSE_CACHE_ENTRIES && !repoMapParseCache.has(cacheKey)) {
         const oldest = repoMapParseCache.keys().next().value;
         if (oldest !== undefined) repoMapParseCache.delete(oldest);
@@ -568,6 +588,14 @@ export function buildRepoMap(workspaceRoot: string, options: RepoMapOptions = {}
       repoMapParseCache.set(cacheKey, {
         mtimeMs: stat.mtimeMs,
         size: stat.size,
+        symbols: extracted.symbols,
+        imports: extracted.imports
+      });
+    }
+    if (isFingerprintStorable(stat.mtimeMs, nowMs)) {
+      nextDiskEntries.set(item.relPath, {
+        fingerprint,
+        language: item.language,
         symbols: extracted.symbols,
         imports: extracted.imports
       });
@@ -580,6 +608,9 @@ export function buildRepoMap(workspaceRoot: string, options: RepoMapOptions = {}
       imports: extracted.imports,
       rank: 1
     });
+  }
+  if ((diskCacheDirty || nextDiskEntries.size !== diskCache.size) && nextDiskEntries.size > 0) {
+    saveRepoMapDiskCache(root, nextDiskEntries);
   }
 
   // Build directed dependency graph & run 6-iteration PageRank centrality

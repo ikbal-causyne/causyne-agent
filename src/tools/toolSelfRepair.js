@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { decodeFreeFormArguments } from './toolScanner.js';
 import { classifyBrowserNavigationInput } from '../browser/causyneBrowser.js';
+import { extractPathFromPartialJson, formatTruncatedToolCallError, isFileMutatingTool, isTruncatedJsonPrefix } from './truncatedWriteGuard.js';
 /**
  * Universal tool name alias dictionary. Maps hallucinations from OpenAI,
  * Anthropic, DeepSeek, Qwen, Ollama, etc. to Causyne Agent canonical tool names.
@@ -255,7 +256,7 @@ const PARAMETER_ALIASES = {
 /**
  * Attempt to repair and parse potentially malformed JSON argument strings.
  */
-export function repairJsonArguments(rawInput) {
+export function repairJsonArguments(rawInput, options) {
     const repairs = [];
     // 1. If already an object, return as-is
     if (rawInput && typeof rawInput === 'object' && !Array.isArray(rawInput)) {
@@ -340,7 +341,16 @@ export function repairJsonArguments(rawInput) {
             repairs.push('Converted single quotes to valid JSON double quotes');
         }
     }
-    // 9. Recover truncated JSON by balancing braces/brackets
+    // 9. Refuse truncated JSON on file-mutating tools instead of writing half-finished files;
+    //    balance braces/brackets only when truncation recovery is explicitly permitted.
+    if (options?.allowTruncatedBalance === false && isTruncatedJsonPrefix(healed)) {
+        return {
+            args: {},
+            repaired: false,
+            repairs,
+            error: formatTruncatedToolCallError(options.toolName || 'tool', extractPathFromPartialJson(healed))
+        };
+    }
     healed = balanceTruncatedJson(healed, repairs);
     // 10. Final parse attempt
     try {
@@ -1269,8 +1279,11 @@ export function selfRepairToolCall(toolCall, toolSchema, options = {}) {
     if (canonicalName !== rawName) {
         allRepairs.push(`Canonicalized tool name '${rawName}' -> '${canonicalName}'`);
     }
-    // 1. Repair JSON parsing
-    const jsonResult = repairJsonArguments(rawArgs);
+    // 1. Repair JSON parsing (never balance-close truncated JSON for file-mutating tools)
+    const jsonResult = repairJsonArguments(rawArgs, {
+        allowTruncatedBalance: !isFileMutatingTool(canonicalName),
+        toolName: canonicalName
+    });
     if (jsonResult.error) {
         return {
             name: canonicalName,

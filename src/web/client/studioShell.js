@@ -1119,7 +1119,8 @@ export function endStudioResize(cancelled) {
 }
 export function bindStudioResizer() {
     dom.studioResizer.addEventListener('pointerdown', (e) => {
-    if (resizing || e.button !== 0 || !e.isPrimary) return;
+        if (resizing || e.button !== 0 || !e.isPrimary)
+            return;
         if (!dom.appEl.classList.contains('studio-open') || state.studioExpanded)
             return;
         e.preventDefault();
@@ -1147,9 +1148,12 @@ export function bindStudioResizer() {
         dom.studioResizer.classList.remove('snap-close');
         applyStudioWidth(rawW, false);
     });
-    dom.studioResizer.addEventListener('pointerup', (e) => { if (e.pointerId === resizePointerId) endStudioResize(false); });
-    dom.studioResizer.addEventListener('pointercancel', (e) => { if (e.pointerId === resizePointerId) endStudioResize(true); });
-    dom.studioResizer.addEventListener('lostpointercapture', (e) => { if (e.pointerId === resizePointerId) endStudioResize(true); });
+    dom.studioResizer.addEventListener('pointerup', (e) => { if (e.pointerId === resizePointerId)
+        endStudioResize(false); });
+    dom.studioResizer.addEventListener('pointercancel', (e) => { if (e.pointerId === resizePointerId)
+        endStudioResize(true); });
+    dom.studioResizer.addEventListener('lostpointercapture', (e) => { if (e.pointerId === resizePointerId)
+        endStudioResize(true); });
     dom.studioResizer.addEventListener('dblclick', () => {
         if (!dom.appEl.classList.contains('studio-open'))
             return;
@@ -1192,7 +1196,8 @@ export function bindStudioSplitDivider() {
         tabHandlers.onLayoutResized();
     };
     divider.addEventListener('pointerdown', (e) => {
-    if (splitDragging || e.button !== 0 || !e.isPrimary) return;
+        if (splitDragging || e.button !== 0 || !e.isPrimary)
+            return;
         if (!state.studioSplit)
             return;
         e.preventDefault();
@@ -1215,9 +1220,12 @@ export function bindStudioSplitDivider() {
         state.studioSplitRatio = clampSplitRatio(rawRatio);
         applySplitRatioVar();
     });
-    divider.addEventListener('pointerup', (e) => { if (e.pointerId === splitPointerId) stopSplitDrag(true); });
-    divider.addEventListener('pointercancel', (e) => { if (e.pointerId === splitPointerId) stopSplitDrag(false); });
-    divider.addEventListener('lostpointercapture', (e) => { if (e.pointerId === splitPointerId) stopSplitDrag(false); });
+    divider.addEventListener('pointerup', (e) => { if (e.pointerId === splitPointerId)
+        stopSplitDrag(true); });
+    divider.addEventListener('pointercancel', (e) => { if (e.pointerId === splitPointerId)
+        stopSplitDrag(false); });
+    divider.addEventListener('lostpointercapture', (e) => { if (e.pointerId === splitPointerId)
+        stopSplitDrag(false); });
     divider.addEventListener('dblclick', () => {
         state.studioSplitRatio = 0.5;
         applySplitRatioVar();

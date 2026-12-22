@@ -66,6 +66,7 @@ export function createDefaultLoopFactory(getSessionApprovalScope, getBoundPort, 
                 pendingDecisions.clear();
                 loop.abort();
             },
+            injectSteering: (message) => loop.injectSteering(message),
             resolveApproval: (toolCallId, approved) => {
                 const resolver = loop.pendingApprovals.get(toolCallId);
                 if (resolver)

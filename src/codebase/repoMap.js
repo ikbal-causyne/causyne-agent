@@ -15,6 +15,7 @@ import path from 'node:path';
 import { BINARY_EXTENSIONS_RE, HEAVY_DEV_EXCLUDES } from '../tools/walkerSafety.js';
 import { loadWorkspaceIgnoreMatcher } from '../ignoreRules.js';
 import { safeDisplay } from '../tui/text.js';
+import { buildFileFingerprint, isFingerprintStorable, loadRepoMapDiskCache, saveRepoMapDiskCache } from './repoMapCache.js';
 const SOURCE_EXTENSIONS = Object.freeze({
     '.ts': 'ts', '.tsx': 'ts', '.mts': 'ts', '.cts': 'ts',
     '.js': 'js', '.jsx': 'js', '.mjs': 'js', '.cjs': 'js',
@@ -525,6 +526,10 @@ export function buildRepoMap(workspaceRoot, options = {}) {
         }
     }
     const knownRelSet = new Set(discovered.map((d) => d.relPath));
+    const diskCache = loadRepoMapDiskCache(root);
+    const nextDiskEntries = new Map();
+    let diskCacheDirty = false;
+    const nowMs = Date.now();
     const nodes = [];
     for (const item of discovered) {
         let stat;
@@ -536,6 +541,7 @@ export function buildRepoMap(workspaceRoot, options = {}) {
         catch {
             continue;
         }
+        const fingerprint = buildFileFingerprint(stat);
         const cacheKey = `${item.absPath}::${item.language}`;
         const cached = repoMapParseCache.get(cacheKey);
         let extracted;
@@ -543,19 +549,28 @@ export function buildRepoMap(workspaceRoot, options = {}) {
             extracted = { symbols: cached.symbols, imports: cached.imports };
         }
         else {
-            let text = '';
-            try {
-                text = fs.readFileSync(item.absPath, 'utf8');
+            const diskHit = diskCache.get(item.relPath);
+            if (diskHit && diskHit.fingerprint === fingerprint && diskHit.language === item.language) {
+                extracted = { symbols: diskHit.symbols, imports: diskHit.imports };
             }
-            catch {
-                continue;
+            else {
+                let text = '';
+                try {
+                    text = fs.readFileSync(item.absPath, 'utf8');
+                }
+                catch {
+                    continue;
+                }
+                const lines = text.split(/\r?\n/);
+                extracted = (item.language === 'ts' || item.language === 'js')
+                    ? extractJsTsSymbolsAndImports(lines)
+                    : item.language === 'py'
+                        ? extractPythonSymbolsAndImports(lines)
+                        : extractGenericSymbols(lines, item.language);
+                if (isFingerprintStorable(stat.mtimeMs, nowMs)) {
+                    diskCacheDirty = true;
+                }
             }
-            const lines = text.split(/\r?\n/);
-            extracted = (item.language === 'ts' || item.language === 'js')
-                ? extractJsTsSymbolsAndImports(lines)
-                : item.language === 'py'
-                    ? extractPythonSymbolsAndImports(lines)
-                    : extractGenericSymbols(lines, item.language);
             if (repoMapParseCache.size >= MAX_PARSE_CACHE_ENTRIES && !repoMapParseCache.has(cacheKey)) {
                 const oldest = repoMapParseCache.keys().next().value;
                 if (oldest !== undefined)
@@ -568,6 +583,14 @@ export function buildRepoMap(workspaceRoot, options = {}) {
                 imports: extracted.imports
             });
         }
+        if (isFingerprintStorable(stat.mtimeMs, nowMs)) {
+            nextDiskEntries.set(item.relPath, {
+                fingerprint,
+                language: item.language,
+                symbols: extracted.symbols,
+                imports: extracted.imports
+            });
+        }
         nodes.push({
             relPath: item.relPath,
             absPath: item.absPath,
@@ -576,6 +599,9 @@ export function buildRepoMap(workspaceRoot, options = {}) {
             imports: extracted.imports,
             rank: 1
         });
+    }
+    if ((diskCacheDirty || nextDiskEntries.size !== diskCache.size) && nextDiskEntries.size > 0) {
+        saveRepoMapDiskCache(root, nextDiskEntries);
     }
     // Build directed dependency graph & run 6-iteration PageRank centrality
     const indexByRel = new Map();

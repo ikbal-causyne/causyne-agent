@@ -259,6 +259,55 @@ export async function handleChatRoutes(
     return true;
   }
 
+  if (req.method === 'POST' && pathname === '/api/chat/steer') {
+    const body = await readJsonBody(req);
+    const sessionId = typeof body.sessionId === 'string' && SAFE_SESSION_ID_RE.test(body.sessionId.trim())
+      ? body.sessionId.trim()
+      : '';
+    if (remoteDeviceId && !sessionId) {
+      sendJson(res, 400, { error: 'Remote steering requires a session ID.' });
+      return true;
+    }
+    const message = typeof body.message === 'string' ? body.message.trim().slice(0, 4000) : '';
+    if (!message) {
+      sendJson(res, 400, { error: 'Steering message is required.' });
+      return true;
+    }
+    const targetRun = ctx.findActiveRun(sessionId || null);
+    if (!targetRun || (targetRun.status !== 'running' && targetRun.status !== 'awaiting_client')) {
+      sendJson(res, 409, { ok: false, error: 'No active task is running for this session.' });
+      return true;
+    }
+    if (typeof targetRun.loop.injectSteering !== 'function') {
+      sendJson(res, 501, { ok: false, error: 'Active run does not support live steering.' });
+      return true;
+    }
+    const queued = targetRun.loop.injectSteering(message);
+    if (!queued) {
+      sendJson(res, 400, { ok: false, error: 'Steering message could not be queued.' });
+      return true;
+    }
+    const actorDeviceId = remoteDeviceId ?? (typeof body.actorDeviceId === 'string' && body.actorDeviceId.trim()
+      ? body.actorDeviceId.trim().slice(0, 64)
+      : 'local-web');
+    const preview = message.length > 160 ? `${message.slice(0, 157)}...` : message;
+    ctx.pushRunFrame(targetRun, JSON.stringify({
+      type: 'notice',
+      sessionId: targetRun.sessionId,
+      message: `Steering queued: ${preview}`,
+      actorDeviceId,
+      ts: Date.now()
+    }));
+    auditLog.log({
+      event: 'skybridge_chat_steered',
+      sessionId: targetRun.sessionId,
+      actorDeviceId,
+      length: message.length
+    });
+    sendJson(res, 200, { ok: true, steered: true, sessionId: targetRun.sessionId });
+    return true;
+  }
+
   if (req.method === 'POST' && pathname === '/api/chat') {
     const body = await readJsonBody(req);
     const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';

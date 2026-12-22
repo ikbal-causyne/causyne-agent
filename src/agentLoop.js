@@ -38,7 +38,11 @@ import { MemoryManager } from './memoryManager.js';
 import { cortexDb, isSearchablePrompt } from './cortex/vectorDb.js';
 import { buildStructuralSummary, condenseAndSave } from './cortex/autoCondenser.js';
 import { episodicStore, compileToolObservation } from './memory/episodicStore.js';
-import { buildCodexStyleSummary, compactSessionMessages, autoCompactIfUnderPressure, findSafeCompactionSplitIndex } from './core/contextCompactor.js';
+import { buildCodexStyleSummary, compactSessionMessages, autoCompactIfUnderPressure, findSafeCompactionSplitIndex, offloadOldestInputImages } from './core/contextCompactor.js';
+import { shouldDeferInPlacePruning } from './core/compactionWorkingSet.js';
+import { evaluateUnfinishedPlanNudge, MAX_TOOL_CALLS_PER_RESPONSE, TurnProgressGuard } from './core/turnProgressGuard.js';
+import { classifyStreamEndRecovery, EMPTY_FINAL_REPLY_NUDGE_MESSAGE, MAX_CONSECUTIVE_STREAM_RECOVERIES, shouldNudgeEmptyFinalReply } from './providers/streamRecovery.js';
+import { stripInlineThinkBlocksLinear } from './providers/thinkTagStream.js';
 import { analyzeTask, buildTaskBrief } from './taskShape.js';
 import { lookupPlan, recordPlan, recordPlanAsync, recordMiss, renderPlanHint, toStep, recordAPCPipelineLatency, lookupAlternativeStep, failureClass } from './planCache.js';
 import { routedConfig } from './modelRouter.js';
@@ -494,10 +498,12 @@ export class AgentLoop {
             hardStopEnabled: true,
             identicalCallHaltAfter: TIME_MACHINE_MAX_ATTEMPTS + 1
         });
+        this.turnProgressGuard = new TurnProgressGuard();
         this.smartToolsGovernor = new SmartToolsGovernor(4);
         this._smartToolsNudge = null;
         this.activeFreeFormPaths = new Map();
         this._lastToolsScanKey = '';
+        this._lastModelTurnAtMs = 0;
         // Sovereign Progressive Disclosure: which capability packs have entered the
         // context window for this task. Nothing is disabled — see src/toolPacks.js.
         this.unlockedPacks = new Set();
@@ -1053,8 +1059,76 @@ export class AgentLoop {
      *   was denied by the sandbox, or threw — in every one of those cases the
      *   serial loop executes it normally and keeps its own error handling.
      */
-    prefetchReadOnlyCalls(toolCalls) {
+    /**
+     * Attempt to start a single safe read-only tool call speculatively while the
+     * model is still streaming subsequent tool calls. Enforces the exact same
+     * sandbox, hook, and enterprise-policy gates as `prefetchReadOnlyCalls`.
+     */
+    tryStartStreamingReadPrefetch(toolCall) {
+        if (!toolCall?.id || !toolCall?.function?.name)
+            return null;
+        if (this.activePermissionPreset() === 'read-only')
+            return null;
+        if (this.stopRequested || this.abortController?.signal?.aborted)
+            return null;
+        const functionName = canonicalToolName(toolCall.function.name);
+        if (!AgentLoop.READ_ONLY_TOOLS.has(functionName))
+            return null;
+        if (hasMatchingHook(this.config.hooks, 'PreToolUse', functionName))
+            return null;
+        let args;
+        try {
+            const parsed = typeof toolCall.function.arguments === 'string'
+                ? JSON.parse(toolCall.function.arguments || '{}')
+                : (toolCall.function.arguments || {});
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+                return null;
+            args = parsed;
+        }
+        catch {
+            return null;
+        }
+        const tool = resolveTool(functionName);
+        if (!tool || typeof tool.execute !== 'function')
+            return null;
+        if (validateToolArguments(args, tool?.schema?.parameters || tool?.schema?.input_schema).length)
+            return null;
+        try {
+            const validation = this.sandbox.validate(functionName, args);
+            if (!validation || validation.allowed === false || validation.risk !== 'safe')
+                return null;
+            const enterpriseDecision = evaluateEnterprisePolicy({
+                tool: functionName,
+                args,
+                workspaceRoot: this.workspaceRoot
+            });
+            if (enterpriseDecision.effect === 'deny' || enterpriseDecision.effect === 'ask')
+                return null;
+        }
+        catch {
+            return null;
+        }
+        return withToolAutonomyMode(this.config.autonomyMode || 'C', () => tool.execute(args, {
+            signal: this.abortController.signal,
+            parentLoop: this,
+            ...this.sandbox
+        })).catch(() => null);
+    }
+    /**
+     * Start the read-only calls of one assistant turn concurrently.
+     *
+     * @returns {Map<string, Promise<object|null>>} keyed by tool_call_id. A entry
+     *   resolves to the tool result, or to null when the call was not eligible,
+     *   was denied by the sandbox, or threw — in every one of those cases the
+     *   serial loop executes it normally and keeps its own error handling.
+     */
+    prefetchReadOnlyCalls(toolCalls, existingPrefetch) {
         const prefetched = new Map();
+        if (existingPrefetch) {
+            for (const [id, promise] of existingPrefetch.entries()) {
+                prefetched.set(id, promise);
+            }
+        }
         if (!Array.isArray(toolCalls) || toolCalls.length < 2)
             return prefetched;
         // Read Only promises approval before every tool, including reads. Starting a
@@ -1066,11 +1140,15 @@ export class AgentLoop {
             const capacity = this.smartToolsGovernor?.inspectionCapacity ?? 2;
             if (eligible.length >= capacity)
                 break;
+            if (eligible.length + prefetched.size >= capacity)
+                break;
             const functionName = canonicalToolName(toolCall.function.name);
             // A later read may verify an earlier write. Never prefetch it across
             // that mutation barrier and accidentally return the pre-edit contents.
             if (!AgentLoop.READ_ONLY_TOOLS.has(functionName))
                 break;
+            if (prefetched.has(toolCall.id))
+                continue;
             // Prefetch begins before the serial dispatch path. If this tool has a
             // PreToolUse hook, running it here would create a temporal pre-trust
             // window where the read happens before the hook can deny it.
@@ -2206,6 +2284,10 @@ export class AgentLoop {
         let incompleteTurnContinuations = 0;
         let toolRoutingRecoveries = 0;
         let emptyResponseRecoveries = 0;
+        let consecutiveStreamRecoveries = 0;
+        let emptyFinalReplyNudged = false;
+        const unfinishedPlanNudgeState = { nudges: 0, lastPlanKey: '' };
+        this.turnProgressGuard.resetForUserTurn();
         let acpPartialTurnConsecutive = 0;
         let acpPartialTurnTotal = 0;
         // The core loop governed by Sovereign Human-in-the-Loop Checkpoints
@@ -2262,22 +2344,38 @@ export class AgentLoop {
                     overrideTokens: this.config.contextTokens || this.config.maxContextTokens
                 });
                 // Keep MAX_CHAR_POOL as the true model context ceiling for accurate usage reporting,
-                // while reserving 25% compaction headroom for system prompt, tool schemas, and output tokens.
+                // honoring user-configured contextCompaction thresholdPercent when available.
                 const MAX_CHAR_POOL = rawCharPool;
+                const compactionCfg = this.config?.contextCompaction;
+                const autoCompactDisabled = compactionCfg && compactionCfg.enabled === false;
+                const rawThresholdPct = typeof compactionCfg?.thresholdPercent === 'number' && Number.isFinite(compactionCfg.thresholdPercent)
+                    ? Math.max(45, Math.min(95, compactionCfg.thresholdPercent))
+                    : 75;
                 const COMPACTION_CHAR_POOL = this.config.maxCharPool
                     ? MAX_CHAR_POOL
-                    : Math.max(24_000, Math.floor(MAX_CHAR_POOL * 0.75));
-                // 5-Stage Progressive Compaction (Claude Code Architecture / Research Section E):
-                // Under low context pressure (<25% of pool), keep more recent small file reads
-                // verbatim so models do not lose a 1-2 KB source file after four tool calls.
+                    : Math.max(24_000, Math.floor(MAX_CHAR_POOL * (rawThresholdPct / 100)));
+                // Progressive Compaction with Provider Prompt-Cache Warmth Guard:
+                // Avoid mutating earlier messages in-place while a provider prefix cache is warm
+                // and context pressure remains below 85% of the compaction ceiling.
                 const currentMessageChars = measureMessages(this.messages);
-                const lowContextPressure = currentMessageChars < COMPACTION_CHAR_POOL * 0.25;
-                const observationPrune = pruneStaleToolObservations(this.messages, {
-                    keepRecent: this.config.keepRecentToolResults ?? (lowContextPressure ? 12 : 4),
-                    minChars: lowContextPressure ? 2400 : 600,
-                    taskId: this.taskId
+                const deferPruningForWarmCache = shouldDeferInPlacePruning({
+                    providerName: this.config?.provider,
+                    modelId: this.llm?.model || this.config?.model,
+                    lastModelTurnAtMs: this._lastModelTurnAtMs,
+                    currentChars: currentMessageChars,
+                    compactionCeilingChars: COMPACTION_CHAR_POOL
                 });
-                const argumentPrune = pruneExecutedToolArguments(this.messages, { taskId: this.taskId });
+                const lowContextPressure = currentMessageChars < COMPACTION_CHAR_POOL * 0.25;
+                const observationPrune = deferPruningForWarmCache
+                    ? { pruned: 0, reclaimedChars: 0, spillFailures: 0 }
+                    : pruneStaleToolObservations(this.messages, {
+                        keepRecent: this.config.keepRecentToolResults ?? (lowContextPressure ? 12 : 4),
+                        minChars: lowContextPressure ? 2400 : 600,
+                        taskId: this.taskId
+                    });
+                const argumentPrune = deferPruningForWarmCache
+                    ? { pruned: 0, reclaimedChars: 0, spillFailures: 0, recoveryPaths: [] }
+                    : pruneExecutedToolArguments(this.messages, { taskId: this.taskId });
                 for (const saved of argumentPrune.recoveryPaths)
                     recoveryPaths.add(path.resolve(saved));
                 const oversizedPrune = shortenOversizedToolObservations(this.messages, {
@@ -2287,16 +2385,18 @@ export class AgentLoop {
                     if (typeof message.spillPath === 'string')
                         recoveryPaths.add(path.resolve(message.spillPath));
                 }
-                const compaction = applyProgressiveCompaction(this.messages, COMPACTION_CHAR_POOL, {
-                    // historyPruner preserves full output before eliding it. The legacy
-                    // decay path cannot promise that recovery, so keep it disabled here.
-                    enableEphemeralDecay: false,
-                    // The legacy snipper can discard data when a disk spill fails. The
-                    // recoverable TypeScript path above owns all oversized tool output.
-                    snipOptions: { threshold: Number.MAX_SAFE_INTEGER },
-                    budgetKeepRecent: Number.MAX_SAFE_INTEGER,
-                    collapseKeepRecent: Number.MAX_SAFE_INTEGER
-                });
+                const compaction = deferPruningForWarmCache
+                    ? { totalReclaimed: 0, stagesFired: [], finalChars: currentMessageChars }
+                    : applyProgressiveCompaction(this.messages, COMPACTION_CHAR_POOL, {
+                        // historyPruner preserves full output before eliding it. The legacy
+                        // decay path cannot promise that recovery, so keep it disabled here.
+                        enableEphemeralDecay: false,
+                        // The legacy snipper can discard data when a disk spill fails. The
+                        // recoverable TypeScript path above owns all oversized tool output.
+                        snipOptions: { threshold: Number.MAX_SAFE_INTEGER },
+                        budgetKeepRecent: Number.MAX_SAFE_INTEGER,
+                        collapseKeepRecent: Number.MAX_SAFE_INTEGER
+                    });
                 compaction.totalReclaimed += observationPrune.reclaimedChars + oversizedPrune.reclaimedChars + argumentPrune.reclaimedChars;
                 if (argumentPrune.pruned > 0)
                     compaction.stagesFired.push(`executed_argument_archive:${argumentPrune.pruned}`);
@@ -2332,7 +2432,7 @@ export class AgentLoop {
                 this._contextLimitChars = MAX_CHAR_POOL;
                 // Real compaction: physically collapse the amputated range at a turn-safe
                 // boundary so role=tool results are never orphaned from their tool_calls.
-                if (splitIndex >= 1) {
+                if (splitIndex >= 1 && !autoCompactDisabled) {
                     const safeSplit = findSafeCompactionSplitIndex(this.messages, splitIndex);
                     const dropped = safeSplit >= 1 ? this.messages.slice(1, safeSplit + 1) : [];
                     if (dropped.length > 0 && safeSplit >= 1) {
@@ -2733,8 +2833,25 @@ Verify Web/UI/3D work programmatically via browser_act (DOM snapshot + runtimeEr
                 const nativeControl = new AbortController();
                 const invocation = ++modelCallIndex;
                 this._inModelCall = true;
+                const streamingPrefetched = new Map();
+                let streamingMutationBarrierHit = false;
                 const response = await this.llm.chat(prunedMessages, {
                     taskId: this.taskId,
+                    onToolCallReady: (readyCall) => {
+                        if (streamingMutationBarrierHit)
+                            return;
+                        const fnName = canonicalToolName(readyCall?.function?.name || '');
+                        if (!AgentLoop.READ_ONLY_TOOLS.has(fnName)) {
+                            streamingMutationBarrierHit = true;
+                            return;
+                        }
+                        const capacity = Math.min(AgentLoop.PREFETCH_CONCURRENCY, this.smartToolsGovernor?.inspectionCapacity ?? 2);
+                        if (streamingPrefetched.size >= capacity)
+                            return;
+                        const p = this.tryStartStreamingReadPrefetch(readyCall);
+                        if (p)
+                            streamingPrefetched.set(readyCall.id, p);
+                    },
                     conversationId: this.memoryManager?.sessionId || this.taskId,
                     cacheKey: `causyne_${createHash('sha256').update(`${this.workspaceRoot}:${this.memoryManager?.sessionId || this.taskId}`).digest('hex').slice(0, 32)}`,
                     taskIntent: isLaunchOnlyPrompt(this.taskIntentPrompt || this.currentTaskPrompt || this.userPrompt || '') ? 'launch' : 'general',
@@ -3267,6 +3384,8 @@ Verify Web/UI/3D work programmatically via browser_act (DOM snapshot + runtimeEr
                         response.toolCalls = textCalls;
                     }
                 }
+                // Record completion timestamp for prompt-cache warmth tracking.
+                this._lastModelTurnAtMs = Date.now();
                 // Add assistant response to history. This is the ONLY place the turn is
                 // recorded — the completion and guard branches below used to push it a
                 // second time, duplicating every finished turn in the history.
@@ -3330,6 +3449,9 @@ Verify Web/UI/3D work programmatically via browser_act (DOM snapshot + runtimeEr
                 this.messages.push(assistantMsg);
                 // Prose accompanying pending actions is not an execution result.
                 // Tool events provide progress; terminal claims pass completion gates below.
+                if (hasToolCalls) {
+                    consecutiveStreamRecoveries = 0;
+                }
                 const completedExternalActions = externalActions.filter((a) => a && a.status === 'completed');
                 const failedExternalActions = externalActions.filter((a) => a && a.status === 'failed');
                 const hasExternalActions = completedExternalActions.length > 0;
@@ -3390,6 +3512,43 @@ Verify Web/UI/3D work programmatically via browser_act (DOM snapshot + runtimeEr
                         }
                     }
                     const contentText = response.content || '';
+                    const visibleContentText = stripInlineThinkBlocksLinear(contentText).trim();
+                    const hasProviderUsage = Boolean(response.usage && (response.usage.promptTokens > 0 || response.usage.completionTokens > 0));
+                    // Recover cleanly from silent mid-stream drops or reasoning-only stops on BYOK/streaming providers
+                    if (!hasExternalActions
+                        && response.finishReason !== undefined
+                        && consecutiveStreamRecoveries < MAX_CONSECUTIVE_STREAM_RECOVERIES) {
+                        const streamRecovery = classifyStreamEndRecovery({
+                            aborted: this.stopRequested || Boolean(this.abortController?.signal?.aborted),
+                            finishReason: response.finishReason,
+                            hasUsage: hasProviderUsage,
+                            receivedReasoning: Boolean(response.reasoningContent || reasoningAccumulated),
+                            yieldedText: visibleContentText.length > 0,
+                            yieldedToolCalls: false
+                        });
+                        if (streamRecovery) {
+                            consecutiveStreamRecoveries += 1;
+                            if (assistantMsg.causyne_synthetic_no_final) {
+                                this.messages.pop();
+                            }
+                            this.messages.push({
+                                role: 'system',
+                                content: `[STREAM RECOVERY ${consecutiveStreamRecoveries}/${MAX_CONSECUTIVE_STREAM_RECOVERIES}] ${streamRecovery.promptNotice}`
+                            });
+                            this.emitEvent({ type: 'status', message: streamRecovery.userSummary });
+                            auditLog.log({
+                                event: 'stream_end_recovered',
+                                taskId: this.taskId,
+                                kind: streamRecovery.kind,
+                                attempt: consecutiveStreamRecoveries
+                            });
+                            this.memoryManager.saveHistory(this.messages);
+                            continue;
+                        }
+                    }
+                    if (visibleContentText.length > 0) {
+                        consecutiveStreamRecoveries = 0;
+                    }
                     const lower = contentText.toLowerCase();
                     const taskPrompt = (this.taskIntentPrompt || this.currentTaskPrompt || this.userPrompt || '').trim();
                     const isActionable = isActionableTaskPrompt(taskPrompt);
@@ -3987,6 +4146,56 @@ Verify Web/UI/3D work programmatically via browser_act (DOM snapshot + runtimeEr
                             break;
                         }
                     }
+                    if (this.subagentDepth === undefined
+                        && this.stepsCompleted > 0
+                        && !isPlanningOnlyRequest(taskPrompt)
+                        && !this.stopRequested
+                        && !this.abortController?.signal?.aborted
+                        && !this._implementationPlanSeeded
+                        && Array.isArray(this._implementationPlan)
+                        && this._implementationPlan.length >= 2) {
+                        const planDecision = evaluateUnfinishedPlanNudge(this._implementationPlan, unfinishedPlanNudgeState);
+                        if (planDecision.action === 'nudge') {
+                            this.messages.push({ role: 'system', content: planDecision.message });
+                            this.emitEvent({
+                                type: 'status',
+                                message: `Continuing remaining ${planDecision.openCount} unfinished plan step${planDecision.openCount === 1 ? '' : 's'}…`
+                            });
+                            auditLog.log({
+                                event: 'unfinished_plan_nudged',
+                                taskId: this.taskId,
+                                openCount: planDecision.openCount,
+                                nudge: unfinishedPlanNudgeState.nudges
+                            });
+                            this.memoryManager.saveHistory(this.messages);
+                            continue;
+                        }
+                    }
+                    // Prevent silent empty terminal answers on root turns once all
+                    // domain-specific continuation gates have had priority (bounded to 1 nudge).
+                    if (this.subagentDepth === undefined
+                        && !isIncompleteTurn
+                        && !this.stopRequested
+                        && !this.abortController?.signal?.aborted
+                        && shouldNudgeEmptyFinalReply({
+                            hasToolCalls: false,
+                            responseText: contentText,
+                            alreadyNudgedThisTurn: emptyFinalReplyNudged,
+                            hasExternalActions
+                        })) {
+                        emptyFinalReplyNudged = true;
+                        if (assistantMsg.causyne_synthetic_no_final) {
+                            this.messages.pop();
+                        }
+                        this.messages.push({
+                            role: 'system',
+                            content: `[EMPTY REPLY RECOVERY] ${EMPTY_FINAL_REPLY_NUDGE_MESSAGE}`
+                        });
+                        this.emitEvent({ type: 'status', message: 'Model returned an empty reply — requesting final answer…' });
+                        auditLog.log({ event: 'empty_final_reply_nudged', taskId: this.taskId });
+                        this.memoryManager.saveHistory(this.messages);
+                        continue;
+                    }
                     const cleanTerminalContent = (text) => {
                         if (typeof text !== 'string')
                             return '';
@@ -4106,13 +4315,36 @@ Verify Web/UI/3D work programmatically via browser_act (DOM snapshot + runtimeEr
                 // If native peer actions inside llm.chat() reached the synthesis checkpoint,
                 // start a fresh host inspection batch for the returned toolCalls so the
                 // first host inspection in this turn is not rejected on arrival.
+                // Enforce single-response tool-call ceiling so degenerate model outputs
+                // cannot flood context compaction with thousands of calls in one turn.
+                let toolCallCapNotice = null;
+                if (response.toolCalls.length > MAX_TOOL_CALLS_PER_RESPONSE) {
+                    const droppedCount = response.toolCalls.length - MAX_TOOL_CALLS_PER_RESPONSE;
+                    response.toolCalls = response.toolCalls.slice(0, MAX_TOOL_CALLS_PER_RESPONSE);
+                    if (Array.isArray(assistantMsg.tool_calls)) {
+                        assistantMsg.tool_calls = response.toolCalls;
+                    }
+                    toolCallCapNotice =
+                        `[TOOL CALL LIMIT] Your response emitted more than ${MAX_TOOL_CALLS_PER_RESPONSE} tool calls (${droppedCount} excess call(s) were omitted). `
+                            + `The first ${MAX_TOOL_CALLS_PER_RESPONSE} executed above. Continue with fewer, focused tool calls per response.`;
+                    auditLog.log({
+                        event: 'tool_call_batch_capped',
+                        taskId: this.taskId,
+                        limit: MAX_TOOL_CALLS_PER_RESPONSE,
+                        droppedCount
+                    });
+                }
                 this.smartToolsGovernor.beginModelStep();
-                const prefetched = this.prefetchReadOnlyCalls(response.toolCalls);
+                const prefetched = this.prefetchReadOnlyCalls(response.toolCalls, streamingPrefetched);
                 // 3. ACT (Execute tool calls)
                 // Non-tool messages (system nudges, runtime diagnostics, image user turns)
                 // must follow every role:'tool' result of the assistant batch; inserting
                 // them mid-batch triggers sanitizeSequences() to strip remaining tool_calls.
                 const deferredPostBatchMessages = [];
+                const stepToolOutcomes = [];
+                if (toolCallCapNotice) {
+                    deferredPostBatchMessages.push({ role: 'system', content: toolCallCapNotice });
+                }
                 for (const toolCall of response.toolCalls) {
                     if (this.stopRequested || this.abortController?.signal?.aborted)
                         break;
@@ -5085,6 +5317,12 @@ Verify Web/UI/3D work programmatically via browser_act (DOM snapshot + runtimeEr
                             }
                         }
                         const isCallFailed = isToolErrorResult(result);
+                        stepToolOutcomes.push({
+                            toolName: functionName,
+                            args: (args && typeof args === 'object' ? args : {}),
+                            resultText: resultString,
+                            failed: isCallFailed
+                        });
                         const stallObservation = this.stallGuard.observeCall(functionName, args || {}, result, toolCall.id, isCallFailed);
                         if (stallObservation.stub && resultString.length >= 256) {
                             resultString = stallObservation.stub;
@@ -5117,6 +5355,27 @@ Verify Web/UI/3D work programmatically via browser_act (DOM snapshot + runtimeEr
                     this.memoryManager.saveHistory(this.messages);
                     if (this.stopRequested || this.abortController?.signal?.aborted)
                         break;
+                }
+                if (stepToolOutcomes.length > 0 && !this.stopRequested && !this.abortController?.signal?.aborted) {
+                    const progressDecision = this.turnProgressGuard.recordStep(stepToolOutcomes);
+                    if (progressDecision.action === 'nudge') {
+                        deferredPostBatchMessages.push({ role: 'system', content: progressDecision.message });
+                        auditLog.log({
+                            event: 'turn_progress_nudge',
+                            taskId: this.taskId,
+                            reason: progressDecision.reason
+                        });
+                    }
+                    else if (progressDecision.action === 'stop') {
+                        this.emitEvent({ type: 'error', message: progressDecision.message });
+                        auditLog.log({
+                            event: 'turn_progress_circuit_breaker',
+                            taskId: this.taskId,
+                            reason: progressDecision.reason,
+                            noProgressStreak: this.turnProgressGuard.noProgressStreak
+                        });
+                        this.stopRequested = true;
+                    }
                 }
                 if (deferredPostBatchMessages.length > 0) {
                     for (const deferredMsg of deferredPostBatchMessages) {
@@ -5342,6 +5601,10 @@ Verify Web/UI/3D work programmatically via browser_act (DOM snapshot + runtimeEr
                     this.lastFailureType = errorType;
                     const isContextOverflow = errorType === 'context_overflow';
                     if (isContextOverflow) {
+                        const imgOffload = offloadOldestInputImages(this.messages, 4);
+                        if (imgOffload.offloadedCount > 0) {
+                            this.notice(`Context limit exceeded — offloaded ${imgOffload.offloadedCount} oldest image attachment(s) before compaction.`);
+                        }
                         const compactRes = compactSessionMessages(this.messages, {
                             keepRecentTurns: Math.max(2, 6 - this.consecutiveFailures * 2),
                             taskId: this.taskId,

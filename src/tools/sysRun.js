@@ -17,6 +17,7 @@ import { isLaunchOnlyPrompt, isServerLaunchCommand } from '../launchIntent.js';
 import { redactTextSecrets } from '../providers/byokHttp.js';
 import { sanitizeSubprocessEnv } from './subprocessEnv.js';
 import { resolveOsSandboxMode, wrapCommandWithOsSandbox } from './osSandbox.js';
+import { detectShellMismatchHint } from './shellMismatchHint.js';
 /**
  * Strips ANSI escape sequences and terminal control codes from string output.
  */
@@ -619,6 +620,18 @@ export const sysRun = {
                     let errorMsg = `Command exited with code ${exitCode}`;
                     if (cleanOutput.includes('more than one device/emulator')) {
                         errorMsg = 'adb failed: multiple devices/emulators connected. Pass `-s <serial>` (e.g. `adb -s emulator-5554 ...`) or set `export ANDROID_SERIAL=<serial>`.';
+                    }
+                    else {
+                        const dialectHint = detectShellMismatchHint({
+                            platform: os.platform(),
+                            shell,
+                            command: rawCommand,
+                            output: cleanOutput,
+                            exitCode
+                        });
+                        if (dialectHint) {
+                            errorMsg = `${errorMsg}\n${dialectHint}`;
+                        }
                     }
                     if (signal && signal.aborted) {
                         finish({ success: false, output: cleanOutput, error: 'Process killed by user.', exitCode: 1 });

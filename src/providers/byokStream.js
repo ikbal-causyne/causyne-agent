@@ -12,6 +12,7 @@
  *   - Graceful fallback when an upstream proxy returns non-streaming JSON
  */
 import { safeParseJsonObject } from './wireNormalizer.js';
+import { ThinkTagStream } from './thinkTagStream.js';
 import { MAX_PROVIDER_ERROR_BYTES, MAX_PROVIDER_JSON_BYTES, MAX_SSE_BUFFER_BYTES, ProviderHttpError, parseRetryAfterMs, readBoundedResponseText, recordProviderDiagnostic, redactProviderSecrets, safeProviderFetch } from './byokHttp.js';
 export function wantsStreaming(options) {
     if (!options || typeof options !== 'object')
@@ -366,7 +367,42 @@ export async function streamOpenAICompatibleChat(options) {
     let reasoningContent = '';
     let usage;
     let finishReason = null;
+    const thinkStream = new ThinkTagStream();
+    const emitThinkSegments = (segments) => {
+        for (const seg of segments) {
+            if (!seg.text)
+                continue;
+            if (seg.type === 'reasoning') {
+                reasoningContent += seg.text;
+                options.onReasoningChunk?.(seg.text);
+            }
+            else {
+                content += seg.text;
+                options.onChunk?.(seg.text);
+            }
+        }
+    };
     const toolCallMap = new Map();
+    const emittedReadyToolIndices = new Set();
+    let activeToolIndex = null;
+    const emitReadyToolIndex = (idx) => {
+        if (!options.onToolCallReady || emittedReadyToolIndices.has(idx))
+            return;
+        const item = toolCallMap.get(idx);
+        if (!item || !item.id || !item.function.name)
+            return;
+        emittedReadyToolIndices.add(idx);
+        try {
+            options.onToolCallReady({
+                id: item.id,
+                type: 'function',
+                function: { name: item.function.name, arguments: item.function.arguments }
+            });
+        }
+        catch {
+            // Never abort streaming if a speculative prefetch observer throws.
+        }
+    };
     try {
         await consumeSseStream(opened.response, options.providerLabel, options.maxBytes ?? MAX_PROVIDER_JSON_BYTES, ({ data }) => {
             const trimmed = data.trim();
@@ -404,14 +440,12 @@ export async function streamOpenAICompatibleChat(options) {
                 options.onReasoningChunk?.(rChunk);
             }
             if (typeof delta.content === 'string' && delta.content.length > 0) {
-                content += delta.content;
-                options.onChunk?.(delta.content);
+                emitThinkSegments(thinkStream.push(delta.content));
             }
             else if (Array.isArray(delta.content)) {
                 for (const part of delta.content) {
                     if (isRecord(part) && typeof part.text === 'string' && part.text.length > 0) {
-                        content += part.text;
-                        options.onChunk?.(part.text);
+                        emitThinkSegments(thinkStream.push(part.text));
                     }
                 }
             }
@@ -441,8 +475,16 @@ export async function streamOpenAICompatibleChat(options) {
                     }
                     let entry = toolCallMap.get(idx);
                     if (!entry) {
+                        if (activeToolIndex !== null && activeToolIndex !== idx) {
+                            emitReadyToolIndex(activeToolIndex);
+                        }
+                        activeToolIndex = idx;
                         entry = { id: '', type: 'function', function: { name: '', arguments: '' } };
                         toolCallMap.set(idx, entry);
+                    }
+                    else if (activeToolIndex !== null && activeToolIndex !== idx) {
+                        emitReadyToolIndex(activeToolIndex);
+                        activeToolIndex = idx;
                     }
                     if (typeof tc.id === 'string' && tc.id)
                         entry.id = tc.id;
@@ -461,6 +503,9 @@ export async function streamOpenAICompatibleChat(options) {
     finally {
         opened.cleanup();
     }
+    emitThinkSegments(thinkStream.flush({
+        stepCompleted: Boolean(finishReason && finishReason !== 'length' && finishReason !== 'max_tokens')
+    }));
     const orderedToolCalls = [...toolCallMap.entries()]
         .sort((a, b) => a[0] - b[0])
         .map(([, tc]) => tc);

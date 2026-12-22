@@ -5,6 +5,7 @@ import { scanAndAdaptToolsForProvider } from '../tools/toolScanner.js';
 import { normalizeMessagesForMistral, normalizeOpenAIChatChoiceResponse, toMistralToolCallId } from './wireNormalizer.js';
 import { isLoopbackHost, ProviderHttpError, requireApiKey, resolveTemperature, safeProviderFetchJson } from './byokHttp.js';
 import { streamOpenAICompatibleChat, wantsStreaming } from './byokStream.js';
+import { buildReasoningCompatRetryPayload, shouldOmitReasoningEffort, shouldOmitReasoningReplay, stripReasoningReplayFromMessages } from './byokReasoningCompat.js';
 export function isMistralEndpoint(endpoint, providerLabel = '') {
     if (providerLabel.trim().toLowerCase() === 'mistral')
         return true;
@@ -86,7 +87,10 @@ export class OpenAICompatibleProvider extends LLMProvider {
         const endpoint = this.baseUrl || 'https://api.openai.com/v1/chat/completions';
         const isMistral = isMistralEndpoint(endpoint, this.providerLabel);
         const preparedBase = this.prepareMessages(messages);
-        const preparedMessages = isMistral ? normalizeMessagesForMistral(preparedBase) : preparedBase;
+        const mistralNormalized = isMistral ? normalizeMessagesForMistral(preparedBase) : preparedBase;
+        const preparedMessages = shouldOmitReasoningReplay(endpoint, this.model)
+            ? stripReasoningReplayFromMessages(mistralNormalized).messages
+            : mistralNormalized;
         const payload = {
             model: this.model,
             messages: preparedMessages
@@ -94,7 +98,9 @@ export class OpenAICompatibleProvider extends LLMProvider {
         if (!this.rejectsSamplingParameters()) {
             payload['temperature'] = resolveTemperature(opts.temperature, 0.1);
         }
-        const effectiveEffort = this.supportsReasoningEffort() ? this.resolvePayloadReasoningEffort() : null;
+        const effectiveEffort = this.supportsReasoningEffort() && !shouldOmitReasoningEffort(endpoint, this.model)
+            ? this.resolvePayloadReasoningEffort()
+            : null;
         if (effectiveEffort && effectiveEffort !== 'off') {
             payload['reasoning_effort'] = effectiveEffort;
         }
@@ -156,26 +162,36 @@ export class OpenAICompatibleProvider extends LLMProvider {
                 ...requestOpts,
                 payload: reqPayload,
                 onChunk: opts.onChunk,
-                onReasoningChunk: opts.onReasoningChunk
+                onReasoningChunk: opts.onReasoningChunk,
+                onToolCallReady: opts.onToolCallReady
             })
             : await safeProviderFetchJson({
                 ...requestOpts,
                 body: JSON.stringify(reqPayload)
             }));
         let data;
-        try {
-            data = await runRequest(payload);
-        }
-        catch (err) {
-            const rejectedReasoningEffort = 'reasoning_effort' in payload
-                && err instanceof ProviderHttpError
-                && err.status === 400
-                && /(?:reasoning_effort|effort|unrecognized|unknown field|extra inputs|not permitted|unsupported parameter|not supported|does not support|invalid value|must be one of)/i.test(err.message);
-            if (!rejectedReasoningEffort)
-                throw err;
-            const fallbackPayload = { ...payload };
-            delete fallbackPayload['reasoning_effort'];
-            data = await runRequest(fallbackPayload);
+        let activePayload = payload;
+        let compatRetries = 0;
+        while (true) {
+            try {
+                data = await runRequest(activePayload);
+                break;
+            }
+            catch (err) {
+                if (!(err instanceof ProviderHttpError) || compatRetries >= 2)
+                    throw err;
+                const retryPlan = buildReasoningCompatRetryPayload({
+                    endpoint,
+                    model: this.model,
+                    payload: activePayload,
+                    status: err.status,
+                    errorMessage: err.message
+                });
+                if (!retryPlan)
+                    throw err;
+                compatRetries += 1;
+                activePayload = retryPlan.nextPayload;
+            }
         }
         const normalized = normalizeOpenAIChatChoiceResponse(data, {
             prefix: 'call_oai',
@@ -184,11 +200,17 @@ export class OpenAICompatibleProvider extends LLMProvider {
         const finalToolCalls = isMistral && Array.isArray(normalized.toolCalls)
             ? normalized.toolCalls.map((tc, idx) => ({ ...tc, id: toMistralToolCallId(tc.id, idx) }))
             : normalized.toolCalls;
+        const rawChoices = Array.isArray(data['choices']) ? data['choices'] : [];
+        const firstChoice = rawChoices[0] && typeof rawChoices[0] === 'object' ? rawChoices[0] : null;
+        const finishReason = firstChoice && (typeof firstChoice['finish_reason'] === 'string' || firstChoice['finish_reason'] === null)
+            ? firstChoice['finish_reason']
+            : undefined;
         return {
             content: normalized.content,
             toolCalls: finalToolCalls,
             reasoningContent: normalized.reasoningContent,
-            usage: this.normalizeUsage(normalized.rawUsage)
+            usage: this.normalizeUsage(normalized.rawUsage),
+            ...(finishReason !== undefined ? { finishReason } : {})
         };
     }
 }

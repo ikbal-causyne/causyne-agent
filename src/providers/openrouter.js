@@ -14,6 +14,7 @@ import { formatToolContracts } from './toolContracts.js';
 import { extractTextToolCalls, normalizeOpenAIChatChoiceResponse, sanitizeProviderToolId, serializeAndDecodeArguments } from './wireNormalizer.js';
 import { MAX_PROVIDER_ERROR_BYTES, MAX_PROVIDER_JSON_BYTES, MAX_SSE_BUFFER_BYTES, ProviderHttpError, parseRetryAfterMs, readBoundedResponseText, redactProviderSecrets, resolveTemperature, safeProviderFetch } from './byokHttp.js';
 import { wantsStreaming } from './byokStream.js';
+import { ThinkTagStream } from './thinkTagStream.js';
 export const OPENROUTER_API_BASE = 'https://openrouter.ai/api/v1';
 export const OPENROUTER_CHAT_ENDPOINT = 'https://openrouter.ai/api/v1/chat/completions';
 export const OPENROUTER_DEFAULT_FREE_MODEL = 'openrouter/free';
@@ -62,6 +63,7 @@ export class OpenRouterProvider extends LLMProvider {
     freeOnly;
     allowInsecureHttp;
     reasoningEffort;
+    maxPrice;
     constructor(config = {}) {
         super(config);
         this.baseUrl = config['baseUrl'] || OPENROUTER_CHAT_ENDPOINT;
@@ -71,6 +73,19 @@ export class OpenRouterProvider extends LLMProvider {
         this.freeOnly = config['freeOnly'] !== false; // Default: free mode enforced
         const rawEffort = typeof config['reasoningEffort'] === 'string' ? config['reasoningEffort'].trim().toLowerCase() : '';
         this.reasoningEffort = rawEffort || null;
+        const rawMaxPrice = config['openrouterMaxPrice'] ?? config['maxPrice'];
+        if (rawMaxPrice && typeof rawMaxPrice === 'object' && !Array.isArray(rawMaxPrice)) {
+            const cleanMaxPrice = {};
+            for (const k of ['prompt', 'completion', 'request', 'image']) {
+                const val = Number(rawMaxPrice[k]);
+                if (Number.isFinite(val) && val >= 0)
+                    cleanMaxPrice[k] = val;
+            }
+            this.maxPrice = Object.keys(cleanMaxPrice).length > 0 ? cleanMaxPrice : null;
+        }
+        else {
+            this.maxPrice = null;
+        }
         // Verify model cost constraint upon instantiation
         if (this.freeOnly) {
             this.assertFreeModel(this.model);
@@ -179,6 +194,9 @@ export class OpenRouterProvider extends LLMProvider {
             };
             if (useNativeTools && adaptedTools) {
                 providerSpec['require_parameters'] = true;
+            }
+            if (this.maxPrice) {
+                providerSpec['max_price'] = { ...this.maxPrice };
             }
             const payload = {
                 model: targetModel,
@@ -388,6 +406,24 @@ export class OpenRouterProvider extends LLMProvider {
         let reasoningContent = '';
         let buffer = '';
         let totalBytes = 0;
+        let finishReason = null;
+        const thinkStream = new ThinkTagStream();
+        const emitThinkSegments = (segments) => {
+            for (const seg of segments) {
+                if (!seg.text)
+                    continue;
+                if (seg.type === 'reasoning') {
+                    reasoningContent += seg.text;
+                    if (options.onReasoningChunk)
+                        options.onReasoningChunk(seg.text);
+                }
+                else {
+                    content += seg.text;
+                    if (options.onChunk)
+                        options.onChunk(seg.text);
+                }
+            }
+        };
         const toolCallsMap = new Map();
         let rawUsage = null;
         const processLine = (line) => {
@@ -425,14 +461,14 @@ export class OpenRouterProvider extends LLMProvider {
                 const choice = parsed.choices?.[0];
                 if (!choice)
                     return;
+                if (typeof choice.finish_reason === 'string') {
+                    finishReason = choice.finish_reason;
+                }
                 const delta = choice.delta;
                 if (delta) {
-                    // 1. Text chunk
-                    if (delta.content) {
-                        content += delta.content;
-                        if (options.onChunk) {
-                            options.onChunk(delta.content);
-                        }
+                    // 1. Text chunk (isolated via ThinkTagStream so inline <think> tags never leak into prose)
+                    if (typeof delta.content === 'string' && delta.content.length > 0) {
+                        emitThinkSegments(thinkStream.push(delta.content));
                     }
                     // 2. Reasoning chunk (supports reasoning, reasoning_content, and OpenRouter reasoning_details[])
                     let reasoning = '';
@@ -530,6 +566,9 @@ export class OpenRouterProvider extends LLMProvider {
         finally {
             reader.releaseLock();
         }
+        emitThinkSegments(thinkStream.flush({
+            stepCompleted: Boolean(finishReason && finishReason !== 'length' && finishReason !== 'max_tokens')
+        }));
         const toolCalls = [];
         const sortedItems = [...toolCallsMap.entries()].sort((a, b) => a[0] - b[0]);
         for (const [idx, item] of sortedItems) {
@@ -559,7 +598,8 @@ export class OpenRouterProvider extends LLMProvider {
             content,
             toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
             reasoningContent: reasoningContent || undefined,
-            usage
+            usage,
+            finishReason
         };
     }
 }

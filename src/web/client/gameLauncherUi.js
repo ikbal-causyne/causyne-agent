@@ -8,8 +8,9 @@ export async function loadGameStatus() {
         if (!r.ok)
             return;
         const d = await r.json();
-    if (state.gameLaunching || !d || typeof d !== 'object' || Array.isArray(d)) return;
-    state.gameStatus = d;
+        if (state.gameLaunching || !d || typeof d !== 'object' || Array.isArray(d))
+            return;
+        state.gameStatus = d;
         if (d && d.running) {
             dom.navGameBadge.textContent = 'Live';
             dom.navGameBtn.classList.add('active');

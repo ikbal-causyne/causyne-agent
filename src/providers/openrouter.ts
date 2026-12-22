@@ -30,6 +30,7 @@ import {
   safeProviderFetch
 } from './byokHttp.js';
 import { wantsStreaming } from './byokStream.js';
+import { ThinkTagStream } from './thinkTagStream.js';
 
 export const OPENROUTER_API_BASE = 'https://openrouter.ai/api/v1';
 export const OPENROUTER_CHAT_ENDPOINT = 'https://openrouter.ai/api/v1/chat/completions';
@@ -82,6 +83,7 @@ export class OpenRouterProvider extends LLMProvider {
   public freeOnly: boolean;
   public allowInsecureHttp: boolean;
   public reasoningEffort: string | null;
+  public maxPrice: { prompt?: number; completion?: number; request?: number; image?: number } | null;
 
   constructor(config: Record<string, any> = {}) {
     super(config);
@@ -92,6 +94,17 @@ export class OpenRouterProvider extends LLMProvider {
     this.freeOnly = config['freeOnly'] !== false; // Default: free mode enforced
     const rawEffort = typeof config['reasoningEffort'] === 'string' ? config['reasoningEffort'].trim().toLowerCase() : '';
     this.reasoningEffort = rawEffort || null;
+    const rawMaxPrice = config['openrouterMaxPrice'] ?? config['maxPrice'];
+    if (rawMaxPrice && typeof rawMaxPrice === 'object' && !Array.isArray(rawMaxPrice)) {
+      const cleanMaxPrice: { prompt?: number; completion?: number; request?: number; image?: number } = {};
+      for (const k of ['prompt', 'completion', 'request', 'image'] as const) {
+        const val = Number((rawMaxPrice as Record<string, unknown>)[k]);
+        if (Number.isFinite(val) && val >= 0) cleanMaxPrice[k] = val;
+      }
+      this.maxPrice = Object.keys(cleanMaxPrice).length > 0 ? cleanMaxPrice : null;
+    } else {
+      this.maxPrice = null;
+    }
 
     // Verify model cost constraint upon instantiation
     if (this.freeOnly) {
@@ -216,6 +229,9 @@ export class OpenRouterProvider extends LLMProvider {
       };
       if (useNativeTools && adaptedTools) {
         providerSpec['require_parameters'] = true;
+      }
+      if (this.maxPrice) {
+        providerSpec['max_price'] = { ...this.maxPrice };
       }
       const payload: Record<string, any> = {
         model: targetModel,
@@ -442,6 +458,20 @@ export class OpenRouterProvider extends LLMProvider {
     let reasoningContent = '';
     let buffer = '';
     let totalBytes = 0;
+    let finishReason: string | null = null;
+    const thinkStream = new ThinkTagStream();
+    const emitThinkSegments = (segments: ReturnType<ThinkTagStream['push']>): void => {
+      for (const seg of segments) {
+        if (!seg.text) continue;
+        if (seg.type === 'reasoning') {
+          reasoningContent += seg.text;
+          if (options.onReasoningChunk) options.onReasoningChunk(seg.text);
+        } else {
+          content += seg.text;
+          if (options.onChunk) options.onChunk(seg.text);
+        }
+      }
+    };
     const toolCallsMap = new Map<number, { id: string; name: string; arguments: string }>();
     let rawUsage: any = null;
 
@@ -478,15 +508,15 @@ export class OpenRouterProvider extends LLMProvider {
 
         const choice = parsed.choices?.[0];
         if (!choice) return;
+        if (typeof choice.finish_reason === 'string') {
+          finishReason = choice.finish_reason;
+        }
 
         const delta = choice.delta;
         if (delta) {
-          // 1. Text chunk
-          if (delta.content) {
-            content += delta.content;
-            if (options.onChunk) {
-              options.onChunk(delta.content);
-            }
+          // 1. Text chunk (isolated via ThinkTagStream so inline <think> tags never leak into prose)
+          if (typeof delta.content === 'string' && delta.content.length > 0) {
+            emitThinkSegments(thinkStream.push(delta.content));
           }
 
           // 2. Reasoning chunk (supports reasoning, reasoning_content, and OpenRouter reasoning_details[])
@@ -579,6 +609,10 @@ export class OpenRouterProvider extends LLMProvider {
       reader.releaseLock();
     }
 
+    emitThinkSegments(thinkStream.flush({
+      stepCompleted: Boolean(finishReason && finishReason !== 'length' && finishReason !== 'max_tokens')
+    }));
+
     const toolCalls: ChatResponseToolCall[] = [];
     const sortedItems = [...toolCallsMap.entries()].sort((a, b) => a[0] - b[0]);
     for (const [idx, item] of sortedItems) {
@@ -612,7 +646,8 @@ export class OpenRouterProvider extends LLMProvider {
       content,
       toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
       reasoningContent: reasoningContent || undefined,
-      usage
+      usage,
+      finishReason
     };
   }
 }

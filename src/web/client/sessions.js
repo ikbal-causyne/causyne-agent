@@ -33,15 +33,20 @@ function bucketLabel(ts) {
 function updateActiveSessionRow(activeId) {
     dom.sessionListEl.querySelectorAll('.session-item').forEach((elItem) => {
         const active = Boolean(activeId && elItem.dataset.sessionId === activeId);
-    elItem.classList.toggle('active', active);
-    const button = elItem.querySelector('.session-title');
-    if (active) button?.setAttribute('aria-current', 'true');
-    else button?.removeAttribute('aria-current');
+        elItem.classList.toggle('active', active);
+        const button = elItem.querySelector('.session-title');
+        if (active)
+            button?.setAttribute('aria-current', 'true');
+        else
+            button?.removeAttribute('aria-current');
     });
 }
 export function startInlineSessionRename(item, titleBtn, s) {
     const existing = item.querySelector('input.session-rename-input');
-    if (existing instanceof HTMLInputElement) { existing.focus(); return; }
+    if (existing instanceof HTMLInputElement) {
+        existing.focus();
+        return;
+    }
     const input = document.createElement('input');
     input.type = 'text';
     input.className = 'session-rename-input';
@@ -59,7 +64,8 @@ export function startInlineSessionRename(item, titleBtn, s) {
         const next = (input.value || '').trim();
         input.remove();
         titleBtn.style.display = '';
-    if (!save) titleBtn.focus();
+        if (!save)
+            titleBtn.focus();
         const prevTitle = s.title || '';
         if (!save || !next || next === prevTitle)
             return;
@@ -131,7 +137,8 @@ export function renderSessionList() {
         titleBtn.className = 'session-title';
         titleBtn.textContent = s.title || 'Untitled';
         titleBtn.title = s.title || 'Untitled';
-    if (s.id === state.sessionId) titleBtn.setAttribute('aria-current', 'true');
+        if (s.id === state.sessionId)
+            titleBtn.setAttribute('aria-current', 'true');
         const actions = document.createElement('div');
         actions.className = 'session-actions';
         const forkBtn = document.createElement('button');
@@ -178,8 +185,9 @@ export function renderSessionList() {
                     announceAlert('Could not delete conversation.');
                     return;
                 }
-                if (state.sessionId === s.id) void startFreshChat();
-        state.sessionWorkspaces.delete(s.id);
+                if (state.sessionId === s.id)
+                    void startFreshChat();
+                state.sessionWorkspaces.delete(s.id);
                 announceStatus('Conversation deleted.');
                 void loadSessions();
             }
@@ -208,9 +216,10 @@ export async function loadSessions() {
         return;
     const seenIds = new Set();
     state.sessions = data.sessions.filter(s => {
-      if (!s || typeof s.id !== 'string' || !s.id.trim() || seenIds.has(s.id)) return false;
-      seenIds.add(s.id);
-      return true;
+        if (!s || typeof s.id !== 'string' || !s.id.trim() || seenIds.has(s.id))
+            return false;
+        seenIds.add(s.id);
+        return true;
     });
     renderSessionList();
 }

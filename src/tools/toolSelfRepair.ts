@@ -14,6 +14,12 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { decodeFreeFormArguments } from './toolScanner.js';
 import { classifyBrowserNavigationInput } from '../browser/causyneBrowser.js';
+import {
+  extractPathFromPartialJson,
+  formatTruncatedToolCallError,
+  isFileMutatingTool,
+  isTruncatedJsonPrefix
+} from './truncatedWriteGuard.js';
 
 export interface RepairResult {
   args: Record<string, unknown>;
@@ -293,7 +299,10 @@ const PARAMETER_ALIASES: Record<string, string[]> = {
 /**
  * Attempt to repair and parse potentially malformed JSON argument strings.
  */
-export function repairJsonArguments(rawInput: unknown): RepairResult {
+export function repairJsonArguments(
+  rawInput: unknown,
+  options?: { allowTruncatedBalance?: boolean | undefined; toolName?: string | undefined }
+): RepairResult {
   const repairs: string[] = [];
 
   // 1. If already an object, return as-is
@@ -388,7 +397,19 @@ export function repairJsonArguments(rawInput: unknown): RepairResult {
     }
   }
 
-  // 9. Recover truncated JSON by balancing braces/brackets
+  // 9. Refuse truncated JSON on file-mutating tools instead of writing half-finished files;
+  //    balance braces/brackets only when truncation recovery is explicitly permitted.
+  if (options?.allowTruncatedBalance === false && isTruncatedJsonPrefix(healed)) {
+    return {
+      args: {},
+      repaired: false,
+      repairs,
+      error: formatTruncatedToolCallError(
+        options.toolName || 'tool',
+        extractPathFromPartialJson(healed)
+      )
+    };
+  }
   healed = balanceTruncatedJson(healed, repairs);
 
   // 10. Final parse attempt
@@ -1335,8 +1356,11 @@ export function selfRepairToolCall(
     allRepairs.push(`Canonicalized tool name '${rawName}' -> '${canonicalName}'`);
   }
 
-  // 1. Repair JSON parsing
-  const jsonResult = repairJsonArguments(rawArgs);
+  // 1. Repair JSON parsing (never balance-close truncated JSON for file-mutating tools)
+  const jsonResult = repairJsonArguments(rawArgs, {
+    allowTruncatedBalance: !isFileMutatingTool(canonicalName),
+    toolName: canonicalName
+  });
   if (jsonResult.error) {
     return {
       name: canonicalName,

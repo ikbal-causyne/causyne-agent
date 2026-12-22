@@ -16,6 +16,7 @@ import { compactInPlace, measureMessages, CHARS_PER_TOKEN } from '../contextMana
 import { extractPatchTargetPaths } from '../tools/applyPatch.js';
 import { safeDisplay } from '../tui/text.js';
 import { runConfiguredHooks } from '../hooks.js';
+import { buildCompactionWorkingSetBlock } from './compactionWorkingSet.js';
 /**
  * Adjusts a candidate compaction split index so compaction NEVER severs a
  * `role: 'tool'` result from its preceding `role: 'assistant'` `tool_calls`
@@ -186,6 +187,10 @@ export function buildCodexStyleSummary(droppedMessages, originalPrompt, extra) {
         if (planLines.length > 0) {
             sections.push(`**Active Implementation Plan:**\n${planLines.join('\n')}`);
         }
+    }
+    const workingSetBlock = buildCompactionWorkingSetBlock(droppedMessages);
+    if (workingSetBlock) {
+        sections.push(workingSetBlock);
     }
     sections.push('**Directive for Continuation:** Completed workspace files and session artifacts on disk are preserved. '
         + 'Do not re-scan or repeat verified setup steps. Continue forward execution and complete the remaining requirements.');

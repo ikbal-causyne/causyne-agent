@@ -814,7 +814,7 @@ describe('Chat UX Redesign, Incremental Markdown & Session Fork/Feedback APIs', 
     assert.match(modelSrc, /dom\.wsNameEl\.title\s*=/);
     assert.match(modelSrc, /announceAlert\(err\?\.error \|\| 'Could not switch model/);
     assert.match(permSrc, /state\.defaultPermissionPreset = prevDefault/);
-    assert.match(gameSrc, /if \(!state\.activeController\)/);
+    assert.match(gameSrc, /if \(state\.gameLaunching \|\| !d/);
     assert.match(termSrc, /dom\.termSigintBtn\.disabled = !isRunning/);
     assert.match(browserSrc, /\^\(\?:localhost\|127\\\.0\\\.0\\\.1\|\\\[::1\\\]\)\(\?:\$\|\[:\/\?#\]\)/);
     assert.match(settingsSrc, /dom\.vaultSaveBtn\.disabled = true/);

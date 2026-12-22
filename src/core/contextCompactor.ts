@@ -23,6 +23,7 @@ import { compactInPlace, measureMessages, CHARS_PER_TOKEN } from '../contextMana
 import { extractPatchTargetPaths } from '../tools/applyPatch.js';
 import { safeDisplay } from '../tui/text.js';
 import { runConfiguredHooks } from '../hooks.js';
+import { buildCompactionWorkingSetBlock } from './compactionWorkingSet.js';
 
 export interface CodexCompactedState {
   readonly goal: string;
@@ -241,6 +242,11 @@ export function buildCodexStyleSummary(
     if (planLines.length > 0) {
       sections.push(`**Active Implementation Plan:**\n${planLines.join('\n')}`);
     }
+  }
+
+  const workingSetBlock = buildCompactionWorkingSetBlock(droppedMessages);
+  if (workingSetBlock) {
+    sections.push(workingSetBlock);
   }
 
   sections.push(

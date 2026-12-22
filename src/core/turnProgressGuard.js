@@ -1,0 +1,204 @@
+/**
+ * Causyne Agent — Turn-Progress, Varied File-Edit Loop & Plan Continuation Guards
+ *
+ * Complements `StallGuardController` (which catches identical consecutive calls
+ * and short cycles) with four broader runtime invariants:
+ *  1. Single-response tool-call ceiling (`MAX_TOOL_CALLS_PER_RESPONSE = 100`)
+ *     preventing degenerate single-turn tool fan-outs from exhausting context.
+ *  2. 40-step zero-progress circuit breaker across non-identical tool calls
+ *     using SHA-256 outcome fingerprinting (bookkeeping tools excluded).
+ *  3. Varied rejected file-edit loop detector targeting the same file set
+ *     (nudge at 3 identical / 6 varied; stop at 6 identical / 12 varied).
+ *  4. Bounded unfinished-plan continuation nudge when a root turn tries to
+ *     conclude mid-execution while completed + remaining plan steps exist.
+ */
+import { createHash } from 'node:crypto';
+import { isFileMutatingTool } from '../tools/truncatedWriteGuard.js';
+export const MAX_TOOL_CALLS_PER_RESPONSE = 100;
+export const NO_PROGRESS_STOP_THRESHOLD = 40;
+export const FILE_EDIT_IDENTICAL_NUDGE = 3;
+export const FILE_EDIT_IDENTICAL_STOP = 6;
+export const FILE_EDIT_VARIED_NUDGE = 6;
+export const FILE_EDIT_VARIED_STOP = 12;
+export const MAX_UNFINISHED_PLAN_NUDGES = 2;
+const BOOKKEEPING_TOOLS = new Set([
+    'update_plan',
+    'request_decision',
+    'memory_write'
+]);
+const EXTRA_MUTATION_TOOLS = new Set([
+    'fs_delete',
+    'fs_move'
+]);
+function stableTargetPath(args) {
+    const raw = args.path ?? args.file_path ?? args.target ?? '';
+    return typeof raw === 'string' ? raw.trim() : '';
+}
+function editStepSignature(outcomes) {
+    if (outcomes.length === 0) {
+        return { isPureRejectedEditStep: false, targetSetKey: '', exactCallKey: '' };
+    }
+    const targets = [];
+    const exacts = [];
+    for (const item of outcomes) {
+        if (!isFileMutatingTool(item.toolName) || !item.failed) {
+            return { isPureRejectedEditStep: false, targetSetKey: '', exactCallKey: '' };
+        }
+        const target = stableTargetPath(item.args) || item.toolName;
+        targets.push(target);
+        exacts.push(`${item.toolName}:${JSON.stringify(item.args)}`);
+    }
+    targets.sort();
+    exacts.sort();
+    return {
+        isPureRejectedEditStep: true,
+        targetSetKey: targets.join('|'),
+        exactCallKey: exacts.join('|')
+    };
+}
+export class TurnProgressGuard {
+    seenOutcomes = new Set();
+    stepsWithoutProgress = 0;
+    identicalEditStreak = 0;
+    lastIdenticalEditKey = '';
+    variedEditStreak = 0;
+    lastVariedTargetSet = '';
+    resetForUserTurn() {
+        this.stepsWithoutProgress = 0;
+        this.identicalEditStreak = 0;
+        this.lastIdenticalEditKey = '';
+        this.variedEditStreak = 0;
+        this.lastVariedTargetSet = '';
+    }
+    get noProgressStreak() {
+        return this.stepsWithoutProgress;
+    }
+    recordStep(outcomes) {
+        let progressed = false;
+        let hadAcceptedMutation = false;
+        for (const item of outcomes) {
+            const isMutation = isFileMutatingTool(item.toolName) || EXTRA_MUTATION_TOOLS.has(item.toolName);
+            if (isMutation) {
+                if (!item.failed) {
+                    progressed = true;
+                    hadAcceptedMutation = true;
+                }
+                continue;
+            }
+            if (BOOKKEEPING_TOOLS.has(item.toolName))
+                continue;
+            const digest = createHash('sha256')
+                .update(item.toolName)
+                .update('\0')
+                .update(JSON.stringify(item.args))
+                .update('\0')
+                .update(item.resultText.slice(0, 8192))
+                .digest('base64');
+            if (!this.seenOutcomes.has(digest)) {
+                this.seenOutcomes.add(digest);
+                progressed = true;
+            }
+        }
+        if (hadAcceptedMutation) {
+            this.identicalEditStreak = 0;
+            this.lastIdenticalEditKey = '';
+            this.variedEditStreak = 0;
+            this.lastVariedTargetSet = '';
+        }
+        else {
+            const editInfo = editStepSignature(outcomes);
+            if (editInfo.isPureRejectedEditStep) {
+                if (editInfo.exactCallKey === this.lastIdenticalEditKey) {
+                    this.identicalEditStreak += 1;
+                }
+                else {
+                    this.lastIdenticalEditKey = editInfo.exactCallKey;
+                    this.identicalEditStreak = 1;
+                }
+                if (editInfo.targetSetKey === this.lastVariedTargetSet) {
+                    this.variedEditStreak += 1;
+                }
+                else {
+                    this.lastVariedTargetSet = editInfo.targetSetKey;
+                    this.variedEditStreak = 1;
+                }
+                if (this.identicalEditStreak >= FILE_EDIT_IDENTICAL_STOP) {
+                    return {
+                        action: 'stop',
+                        reason: 'file_edit_loop',
+                        message: 'Stopped turn because the same rejected file edit was repeated 6 times without changing disk state. Inspect the current file or switch approach and continue.'
+                    };
+                }
+                if (this.variedEditStreak >= FILE_EDIT_VARIED_STOP) {
+                    return {
+                        action: 'stop',
+                        reason: 'file_edit_loop',
+                        message: 'Stopped turn after 12 consecutive rejected file edits to the same file without landing a valid change. Inspect the file state and try a different strategy.'
+                    };
+                }
+                if (this.identicalEditStreak === FILE_EDIT_IDENTICAL_NUDGE) {
+                    return {
+                        action: 'nudge',
+                        reason: 'file_edit_loop',
+                        message: '[EDIT LOOP RECOVERY] You repeatedly sent the exact same file edit and every attempt was rejected. Read the target file with `fs_read` to inspect its current content before making a different edit, or explain the blocker clearly.'
+                    };
+                }
+                if (this.variedEditStreak === FILE_EDIT_VARIED_NUDGE) {
+                    return {
+                        action: 'nudge',
+                        reason: 'file_edit_loop',
+                        message: '[EDIT LOOP RECOVERY] Your last several edits to this file were all rejected and left disk state unchanged. Read the exact target lines with `fs_read` before attempting another edit, or report the blocker.'
+                    };
+                }
+            }
+            else {
+                this.identicalEditStreak = 0;
+                this.lastIdenticalEditKey = '';
+                this.variedEditStreak = 0;
+                this.lastVariedTargetSet = '';
+            }
+        }
+        this.stepsWithoutProgress = progressed ? 0 : this.stepsWithoutProgress + 1;
+        if (this.stepsWithoutProgress >= NO_PROGRESS_STOP_THRESHOLD) {
+            return {
+                action: 'stop',
+                reason: 'no_progress',
+                message: `Stopped after ${NO_PROGRESS_STOP_THRESHOLD} consecutive steps changed no files and produced no new tool results. The task is unfinished — provide updated direction or switch model to continue.`
+            };
+        }
+        return { action: 'continue' };
+    }
+}
+/**
+ * Checks whether a root turn attempting to conclude still has unfinished steps
+ * in an active plan that already made partial progress. Stops immediately if
+ * the plan did not advance since the previous nudge or once the cap is hit.
+ */
+export function evaluateUnfinishedPlanNudge(plan, state) {
+    if (!Array.isArray(plan) || plan.length < 2)
+        return { action: 'end' };
+    const completedCount = plan.filter((s) => s.status === 'completed' || s.completed === true).length;
+    const openItems = plan.filter((s) => s.status !== 'completed' && s.completed !== true);
+    if (completedCount === 0 || openItems.length === 0)
+        return { action: 'end' };
+    const planKey = plan
+        .map((s) => `${String(s.step || s.text || s.content || '').slice(0, 80)}:${s.status === 'completed' || s.completed === true ? '1' : '0'}`)
+        .join('|');
+    if (state.nudges >= MAX_UNFINISHED_PLAN_NUDGES)
+        return { action: 'end' };
+    if (state.nudges > 0 && state.lastPlanKey === planKey)
+        return { action: 'end' };
+    state.nudges += 1;
+    state.lastPlanKey = planKey;
+    const preview = openItems
+        .slice(0, 3)
+        .map((s) => String(s.step || s.text || s.content || 'remaining step').trim().slice(0, 100))
+        .join('; ');
+    const more = openItems.length > 3 ? ` (+${openItems.length - 3} more)` : '';
+    return {
+        action: 'nudge',
+        openCount: openItems.length,
+        message: `[PLAN CONTINUATION] Your active plan still has ${openItems.length} unfinished step${openItems.length === 1 ? '' : 's'} (${preview}${more}). `
+            + 'Continue executing the remaining steps now, or explicitly tell the user what is blocking completion before ending the turn.'
+    };
+}

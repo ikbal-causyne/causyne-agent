@@ -5,7 +5,10 @@ import path from 'node:path';
 import { isWithinPhysicalPath } from '../agent/workspaceBoundary.js';
 import { BrowserCapabilityError, causyneBrowser } from '../browser/causyneBrowser.js';
 import { assertPublicWebUrl } from '../browser/urlPolicy.js';
+import { pinnedHttpFetch } from '../browser/pinnedFetch.js';
 import { ensureSafeWorkspaceOutputPath } from '../browser/workspacePathSafety.js';
+
+const NATIVE_GLOBAL_FETCH = globalThis.fetch;
 
 const MAX_REDIRECTS = 5;
 const MAX_RESPONSE_BYTES = 50 * 1024 * 1024;
@@ -282,7 +285,14 @@ async function fetchFollowingSafeRedirects(urlValue: string, options: RequestIni
   let url = await assertPublicWebUrl(urlValue);
   let request = { ...options };
   for (let redirect = 0; redirect <= MAX_REDIRECTS; redirect++) {
-    const response = await fetch(url, { ...request, redirect: 'manual' });
+    const response = globalThis.fetch === NATIVE_GLOBAL_FETCH
+      ? await pinnedHttpFetch(url, {
+          method: request.method,
+          headers: request.headers,
+          body: typeof request.body === 'string' ? request.body : undefined,
+          signal: request.signal ?? undefined
+        })
+      : await fetch(url, { ...request, redirect: 'manual' });
     if (![301, 302, 303, 307, 308].includes(response.status)) return { response, finalUrl: url };
     const location = response.headers.get('location');
     await response.body?.cancel().catch(() => {});

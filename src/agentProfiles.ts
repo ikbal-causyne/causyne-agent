@@ -9,6 +9,8 @@ const MAX_PROFILE_BYTES = 24 * 1024;
 const MAX_INSTRUCTIONS = 16 * 1024;
 const MAX_TOOLS = 64;
 
+export type AgentRouteClass = 'primary' | 'utility';
+
 export interface AgentProfile {
   schemaVersion: 1;
   name: string;
@@ -17,7 +19,51 @@ export interface AgentProfile {
   toolScope: string[];
   maxSteps: number;
   maxTokens: number;
+  routeClass?: AgentRouteClass | undefined;
   path: string;
+}
+
+export const BUILTIN_SPECIALIST_PROFILES: Readonly<Record<string, AgentProfile>> = Object.freeze({
+  explore: {
+    schemaVersion: 1,
+    name: 'explore',
+    description: 'Read-only codebase exploration specialist routed to the utility model.',
+    instructions: 'Locate relevant files, definitions, callers, and configuration quickly using read-only tools. Return exact file paths, line numbers, and concise verified facts.',
+    toolScope: ['fs_read', 'fs_list', 'fs_find', 'fs_search', 'code_search_ast', 'code_repo_map'],
+    maxSteps: 18,
+    maxTokens: 40_000,
+    routeClass: 'utility',
+    path: 'builtin://explore'
+  },
+  review: {
+    schemaVersion: 1,
+    name: 'review',
+    description: 'Read-only code review and security/correctness audit specialist.',
+    instructions: 'Audit modified or target code for logic bugs, edge cases, type issues, and security vulnerabilities. Cite exact file paths and line numbers; do not modify files.',
+    toolScope: ['fs_read', 'fs_list', 'fs_find', 'fs_search', 'code_search_ast', 'git_exec'],
+    maxSteps: 20,
+    maxTokens: 50_000,
+    routeClass: 'utility',
+    path: 'builtin://review'
+  },
+  research: {
+    schemaVersion: 1,
+    name: 'research',
+    description: 'Read-only workspace and public documentation research specialist.',
+    instructions: 'Gather verified facts from workspace files and documentation. Distinguish verified evidence from assumptions and return a concise structured summary.',
+    toolScope: ['fs_read', 'fs_list', 'fs_find', 'fs_search', 'web_search', 'web_fetch'],
+    maxSteps: 20,
+    maxTokens: 50_000,
+    routeClass: 'utility',
+    path: 'builtin://research'
+  }
+});
+
+export function resolveBuiltinSpecialistProfile(name: unknown): AgentProfile | null {
+  const key = String(name ?? '').trim().toLowerCase();
+  return Object.prototype.hasOwnProperty.call(BUILTIN_SPECIALIST_PROFILES, key)
+    ? (BUILTIN_SPECIALIST_PROFILES[key] ?? null)
+    : null;
 }
 
 export type AgentProfileResult =
@@ -87,6 +133,10 @@ function parseProfile(file: string, expectedName: string): AgentProfileResult {
     if (maxSteps === null) return { ok: false, error: 'maxSteps must be an integer' };
     const maxTokens = boundedInteger(value.maxTokens, 50_000, 1_000, 200_000);
     if (maxTokens === null) return { ok: false, error: 'maxTokens must be an integer' };
+    const routeClass: AgentRouteClass | undefined =
+      value.routeClass === 'utility' || value.routeClass === 'primary'
+        ? value.routeClass
+        : undefined;
 
     return {
       ok: true,
@@ -98,6 +148,7 @@ function parseProfile(file: string, expectedName: string): AgentProfileResult {
         toolScope,
         maxSteps,
         maxTokens,
+        ...(routeClass ? { routeClass } : {}),
         path: file
       }
     };

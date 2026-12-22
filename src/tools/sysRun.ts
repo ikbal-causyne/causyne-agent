@@ -23,6 +23,7 @@ import {
   type OsSandboxMode,
   type OsSandboxWrapOptions
 } from './osSandbox.js';
+import { detectShellMismatchHint } from './shellMismatchHint.js';
 
 export interface SysRunArgs {
   command: string;
@@ -683,6 +684,17 @@ export const sysRun = {
           let errorMsg = `Command exited with code ${exitCode}`;
           if (cleanOutput.includes('more than one device/emulator')) {
             errorMsg = 'adb failed: multiple devices/emulators connected. Pass `-s <serial>` (e.g. `adb -s emulator-5554 ...`) or set `export ANDROID_SERIAL=<serial>`.';
+          } else {
+            const dialectHint = detectShellMismatchHint({
+              platform: os.platform(),
+              shell,
+              command: rawCommand,
+              output: cleanOutput,
+              exitCode
+            });
+            if (dialectHint) {
+              errorMsg = `${errorMsg}\n${dialectHint}`;
+            }
           }
           if (signal && signal.aborted) {
             finish({ success: false, output: cleanOutput, error: 'Process killed by user.', exitCode: 1 });

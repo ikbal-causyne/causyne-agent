@@ -24,6 +24,7 @@ export interface SkybridgeDecisionAnswer {
 export interface SkybridgeLoopLike {
   run(): Promise<void>;
   abort?(): void;
+  injectSteering?(message: string): boolean;
   resolveApproval?(toolCallId: string, approved: boolean): void;
   resolveDecision?(requestId: string, answer: SkybridgeDecisionAnswer | null): void;
   grantAlways?(toolName: string): void;

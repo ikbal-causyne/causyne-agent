@@ -62,6 +62,7 @@ export interface ChatResponse {
   externalActions?: ChatResponseAction[] | undefined;
   toolRoutingError?: { tool: string; message: string; parameters?: Record<string, unknown> | undefined } | undefined;
   incompleteTurn?: boolean | undefined;
+  finishReason?: string | null | undefined;
 }
 
 export interface ChatOptions {
@@ -79,6 +80,7 @@ export interface ChatOptions {
   signal?: AbortSignal | undefined;
   onChunk?: ((chunk: string) => void) | undefined;
   onReasoningChunk?: ((chunk: string) => void) | undefined;
+  onToolCallReady?: ((toolCall: ChatResponseToolCall) => void) | undefined;
   onNativeAction?: ((action: ChatResponseAction) => void) | undefined;
   onPlanUpdate?: ((plan: unknown) => void) | undefined;
   coreToolCount?: number | undefined;

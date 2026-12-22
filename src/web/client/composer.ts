@@ -252,7 +252,7 @@ export function bindComposerEvents(): void {
     void checkAtMention();
   });
   dom.promptInput.addEventListener('keydown', (e) => {
-    if (e.isComposing || state.isComposing) return;
+    if (e.isComposing || state.isComposing || e.keyCode === 229) return;
     if (e.key === 'Enter' && e.altKey && (e.ctrlKey || e.metaKey)) return;
     if (e.key === 'Escape' && (mentionAbort || dom.mentionPopover.classList.contains('open'))) {
       e.preventDefault();
@@ -294,8 +294,41 @@ export function bindComposerEvents(): void {
 
   dom.chatForm.addEventListener('submit', (e) => {
     e.preventDefault();
-    if (state.activeController) { void callbacks.stopActiveRun(); return; }
     const typedText = (dom.promptInput.value || '').trim();
+    if (state.activeController) {
+      if (typedText) {
+        dom.promptInput.value = '';
+        updateComposerMetrics();
+        void fetch(apiUrl('/api/chat/steer'), {
+          method: 'POST',
+          headers: authHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({
+            ...(state.sessionId ? { sessionId: state.sessionId } : {}),
+            message: typedText
+          })
+        }).then(async (res) => {
+          if (res.ok) {
+            announceStatus('Sent live steering instruction to active run.');
+          } else {
+            const err = await res.json().catch(() => null) as { error?: string } | null;
+            if (!dom.promptInput.value.trim()) {
+              dom.promptInput.value = typedText;
+              updateComposerMetrics();
+            }
+            announceStatus(err?.error || 'Could not steer active run.');
+          }
+        }).catch(() => {
+          if (!dom.promptInput.value.trim()) {
+            dom.promptInput.value = typedText;
+            updateComposerMetrics();
+          }
+          announceStatus('Could not send steering instruction.');
+        });
+        return;
+      }
+      void callbacks.stopActiveRun();
+      return;
+    }
     const comments = state.inlineComments.slice();
     if (!typedText && comments.length === 0) return;
     const text = typedText || (

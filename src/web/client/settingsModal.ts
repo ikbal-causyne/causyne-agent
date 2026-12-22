@@ -1,4 +1,4 @@
-import { dom } from './dom.js';
+import { announceStatus, dom } from './dom.js';
 import {
   apiUrl,
   applyAutoScrollPref,
@@ -466,7 +466,51 @@ function renderMcpView(): void {
     main.appendChild(nameRow);
     main.appendChild(meta);
     card.appendChild(main);
+
+    const trustBtn = document.createElement('button');
+    trustBtn.type = 'button';
+    trustBtn.className = 'btn-ghost';
+    trustBtn.textContent = 'Trust & Enable';
+    trustBtn.setAttribute('aria-label', `Trust and enable workspace MCP server ${srv.name}`);
+    trustBtn.addEventListener('click', () => {
+      void trustProjectMcpServer(srv.name, trustBtn);
+    });
+    card.appendChild(trustBtn);
+
     dom.settingsMcpList.appendChild(card);
+  }
+}
+
+async function trustProjectMcpServer(name: string, buttonEl: HTMLButtonElement): Promise<void> {
+  if (buttonEl.disabled) return;
+  buttonEl.disabled = true;
+  const originalLabel = buttonEl.textContent || 'Trust & Enable';
+  buttonEl.textContent = 'Trusting...';
+  try {
+    const res = await fetch(apiUrl('/api/settings/mcp/trust'), {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ name })
+    }).catch(() => null);
+    if (!res || !res.ok) {
+      const err = await res?.json().catch(() => null) as { error?: string } | null;
+      buttonEl.disabled = false;
+      buttonEl.textContent = originalLabel;
+      announceStatus(err?.error || `Could not trust MCP server ${name}.`);
+      return;
+    }
+    const data = await res.json().catch(() => null) as { mcp?: SettingsOverviewPayload['mcp'] } | null;
+    if (data?.mcp && overviewData) {
+      overviewData.mcp = data.mcp;
+      renderMcpView();
+    } else {
+      await loadSettingsOverview();
+    }
+    announceStatus(`Trusted and enabled workspace MCP server ${name}.`);
+  } catch {
+    buttonEl.disabled = false;
+    buttonEl.textContent = originalLabel;
+    announceStatus(`Could not trust MCP server ${name}.`);
   }
 }
 

@@ -6,6 +6,7 @@ import { collectActivePostEditDiagnostics, formatDiagnosticsCompact } from '../l
 import { normalizePathForCompare, stripWindowsExtendedPrefix } from '../agent/workspaceBoundary.js';
 import { atomicRename } from '../infra/atomicWriter.js';
 import { recordFileObserved } from './fileTracker.js';
+import { detectTruncatedRewrite, formatTruncatedRewriteError } from './truncatedWriteGuard.js';
 function expandHome(value) {
     return value === '~' ? os.homedir()
         : value.startsWith('~/') || value.startsWith('~\\')
@@ -105,6 +106,7 @@ export const fsWrite = {
         try {
             await checkScope(target, context);
             let originalMode;
+            let existingSize = 0;
             try {
                 const stat = await fs.lstat(target);
                 if (stat.isDirectory()) {
@@ -117,10 +119,20 @@ export const fsWrite = {
                     return { success: false, error: `Target ${target} is not a regular file.` };
                 }
                 originalMode = stat.mode & 0o777;
+                existingSize = stat.size;
             }
             catch (error) {
                 if (error?.code !== 'ENOENT')
                     throw error;
+            }
+            if (originalMode !== undefined && existingSize > 0 && existingSize <= 2 * 1024 * 1024) {
+                const existingContent = await fs.readFile(target, 'utf8').catch(() => null);
+                if (existingContent !== null) {
+                    const truncatedDiag = detectTruncatedRewrite(existingContent, args.content);
+                    if (truncatedDiag) {
+                        return { success: false, error: formatTruncatedRewriteError(target, truncatedDiag) };
+                    }
+                }
             }
             if (args.createDirectories !== false) {
                 await fs.mkdir(path.dirname(target), { recursive: true });

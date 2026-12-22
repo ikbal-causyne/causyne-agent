@@ -15,7 +15,7 @@ import {
   savePersonalizationInstructions,
   type PersonalizationScope
 } from '../../personalization.js';
-import { discoverProjectMcpServers, serverStatus } from '../../mcp/mcpRegistry.js';
+import { addServer, discoverProjectMcpServers, grantServer, serverStatus } from '../../mcp/mcpRegistry.js';
 import { disablePlugin, enablePlugin, listPlugins, PLUGIN_ROOT } from '../../plugins/pluginManager.js';
 import { auditLog } from '../../auditLog.js';
 import { readJsonBody, sendJson } from './security.js';
@@ -389,6 +389,40 @@ export async function handleSettingsRoutes(
     sendJson(res, 200, {
       ok: true,
       plugins: { root: PLUGIN_ROOT, items: listPlugins() }
+    });
+    return true;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/settings/mcp/trust') {
+    const body = await readJsonBody(req);
+    const name = typeof body.name === 'string' ? body.name.trim() : '';
+    if (!name) {
+      sendJson(res, 400, { error: 'Valid MCP server name is required.' });
+      return true;
+    }
+    // Security invariant: only register/grant definitions genuinely discovered in the verified workspace .mcp.json.
+    const discovered = discoverProjectMcpServers(ctx.workspaceRoot);
+    const match = discovered.servers.find((srv) => srv.name === name);
+    if (!match) {
+      sendJson(res, 404, { error: 'Discovered workspace MCP server not found in .mcp.json.' });
+      return true;
+    }
+    const added = addServer(match);
+    if (!added.ok && !String(added.error || '').includes('already configured')) {
+      sendJson(res, 400, { error: added.error || 'Could not register workspace MCP server.' });
+      return true;
+    }
+    const granted = grantServer(match.name);
+    if (!granted.ok) {
+      sendJson(res, 400, { error: granted.error || 'Could not grant trust for workspace MCP server.' });
+      return true;
+    }
+    auditLog.log({ event: 'skybridge_project_mcp_trusted', server: match.name });
+    const overview = buildSettingsOverviewPayload(ctx);
+    sendJson(res, 200, {
+      ok: true,
+      trusted: match.name,
+      mcp: overview.mcp
     });
     return true;
   }

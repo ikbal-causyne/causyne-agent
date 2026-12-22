@@ -83,6 +83,7 @@ export function createDefaultLoopFactory(
         pendingDecisions.clear();
         loop.abort();
       },
+      injectSteering: (message: string) => loop.injectSteering(message),
       resolveApproval: (toolCallId: string, approved: boolean) => {
         const resolver = loop.pendingApprovals.get(toolCallId);
         if (resolver) resolver(approved);
