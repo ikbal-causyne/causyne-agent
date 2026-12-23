@@ -414,6 +414,10 @@ export async function installGameStudio(options) {
             });
             await assertNoEscapingSymlinks(extractDir);
             const validRoot = await resolveExtractedRoot(extractDir);
+            const candidate = inspectCandidateDir(validRoot, 'managed');
+            if (!candidate?.hasNodeModules || !candidate.hasStudioBuild) {
+                throw new Error('Causyne Game archive is missing runtime dependencies or the studio build');
+            }
             options.signal?.throwIfAborted();
             await fs.rm(targetDir, { recursive: true, force: true });
             await fs.rename(validRoot, targetDir);
