@@ -518,6 +518,7 @@ export async function startCausyneCoreBridge() {
                                 });
                                 return;
                             }
+                            case 'agent_plan':
                             case 'plan_update': {
                                 if (Array.isArray(event.plan)) {
                                     sendSse(res, 'plan', { entries: event.plan });
