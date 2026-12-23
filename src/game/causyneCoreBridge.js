@@ -502,11 +502,12 @@ export async function startCausyneCoreBridge() {
                                 });
                                 return;
                             }
+                            case 'step_complete':
                             case 'step_end':
                             case 'step_error': {
                                 const callId = String(event.toolCallId ?? `tool-${crypto.randomUUID().slice(0, 8)}`);
                                 const tool = String(event.tool ?? 'tool');
-                                const ok = event.type === 'step_end' && event.success !== false;
+                                const ok = event.type !== 'step_error' && event.success !== false;
                                 sendSse(res, 'tool_end', {
                                     callId,
                                     tool,
