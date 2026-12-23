@@ -37,6 +37,13 @@ const MAX_SESSION_MCP_SERVERS = 16;
 const HEARTBEAT_INTERVAL_MS = 15_000;
 const DECISION_TIMEOUT_MS = 5 * 60_000;
 const FORBIDDEN_ENV_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+class BridgeRequestError extends Error {
+    status;
+    constructor(message, status) {
+        super(message);
+        this.status = status;
+    }
+}
 function readPackageVersion() {
     try {
         const here = path.dirname(fileURLToPath(import.meta.url));
@@ -91,7 +98,7 @@ async function readJsonBody(req) {
         const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
         total += buf.byteLength;
         if (total > MAX_BODY_BYTES) {
-            throw Object.assign(new Error('Request body too large'), { status: 413 });
+            throw new BridgeRequestError('Request body too large', 413);
         }
         chunks.push(buf);
     }
@@ -103,16 +110,16 @@ async function readJsonBody(req) {
         parsed = JSON.parse(raw);
     }
     catch {
-        throw Object.assign(new Error('Invalid JSON request body'), { status: 400 });
+        throw new BridgeRequestError('Invalid JSON request body', 400);
     }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        throw Object.assign(new Error('Request body must be a JSON object'), { status: 400 });
+        throw new BridgeRequestError('Request body must be a JSON object', 400);
     }
     return parsed;
 }
 function resolveSafeWorkspace(rawCwd) {
     if (typeof rawCwd !== 'string' || !rawCwd.trim() || rawCwd.includes('\0')) {
-        throw Object.assign(new Error('cwd is required'), { status: 400 });
+        throw new BridgeRequestError('cwd is required', 400);
     }
     let resolved;
     try {
@@ -121,10 +128,10 @@ function resolveSafeWorkspace(rawCwd) {
             throw new Error('not a directory');
     }
     catch {
-        throw Object.assign(new Error('cwd is not an accessible directory'), { status: 400 });
+        throw new BridgeRequestError('cwd is not an accessible directory', 400);
     }
     if (isBlockedWorkspaceRoot(resolved)) {
-        throw Object.assign(new Error('cwd points to a blocked system directory'), { status: 403 });
+        throw new BridgeRequestError('cwd points to a blocked system directory', 403);
     }
     return resolved;
 }
@@ -132,29 +139,29 @@ function parseStdioMcpServers(raw, cwd) {
     if (raw === undefined || raw === null)
         return [];
     if (!Array.isArray(raw)) {
-        throw Object.assign(new Error('mcpServers must be an array'), { status: 400 });
+        throw new BridgeRequestError('mcpServers must be an array', 400);
     }
     if (raw.length > MAX_SESSION_MCP_SERVERS) {
-        throw Object.assign(new Error(`Maximum ${MAX_SESSION_MCP_SERVERS} MCP servers exceeded`), { status: 400 });
+        throw new BridgeRequestError(`Maximum ${MAX_SESSION_MCP_SERVERS} MCP servers exceeded`, 400);
     }
     const defs = [];
     for (const entry of raw) {
         if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
-            throw Object.assign(new Error('Each MCP server must be an object'), { status: 400 });
+            throw new BridgeRequestError('Each MCP server must be an object', 400);
         }
         const item = entry;
         const rawType = typeof item.type === 'string' ? item.type.trim().toLowerCase() : '';
         if (rawType === 'http' || rawType === 'sse' || typeof item.url === 'string') {
-            throw Object.assign(new Error('Only stdio MCP servers are accepted by Causyne Core Bridge'), { status: 400 });
+            throw new BridgeRequestError('Only stdio MCP servers are accepted by Causyne Core Bridge', 400);
         }
         if (typeof item.name !== 'string' || !item.name.trim()) {
-            throw Object.assign(new Error('MCP server requires a non-empty name'), { status: 400 });
+            throw new BridgeRequestError('MCP server requires a non-empty name', 400);
         }
         if (typeof item.command !== 'string' || !item.command.trim()) {
-            throw Object.assign(new Error('MCP server requires a non-empty command'), { status: 400 });
+            throw new BridgeRequestError('MCP server requires a non-empty command', 400);
         }
         if (!Array.isArray(item.args) || !item.args.every((a) => typeof a === 'string')) {
-            throw Object.assign(new Error('MCP server requires string[] args'), { status: 400 });
+            throw new BridgeRequestError('MCP server requires string[] args', 400);
         }
         let env;
         if (item.env !== undefined) {
@@ -162,11 +169,11 @@ function parseStdioMcpServers(raw, cwd) {
             if (Array.isArray(item.env)) {
                 for (const pair of item.env) {
                     if (!pair || typeof pair !== 'object' || Array.isArray(pair)) {
-                        throw Object.assign(new Error('MCP env array entries must be { name, value }'), { status: 400 });
+                        throw new BridgeRequestError('MCP env array entries must be { name, value }', 400);
                     }
                     const rec = pair;
                     if (typeof rec.name !== 'string' || !rec.name || typeof rec.value !== 'string') {
-                        throw Object.assign(new Error('MCP env entries require string name and value'), { status: 400 });
+                        throw new BridgeRequestError('MCP env entries require string name and value', 400);
                     }
                     if (!FORBIDDEN_ENV_KEYS.has(rec.name))
                         mapped[rec.name] = rec.value;
@@ -175,14 +182,14 @@ function parseStdioMcpServers(raw, cwd) {
             else if (typeof item.env === 'object' && item.env !== null) {
                 for (const [k, v] of Object.entries(item.env)) {
                     if (typeof v !== 'string') {
-                        throw Object.assign(new Error('MCP env values must be strings'), { status: 400 });
+                        throw new BridgeRequestError('MCP env values must be strings', 400);
                     }
                     if (!FORBIDDEN_ENV_KEYS.has(k))
                         mapped[k] = v;
                 }
             }
             else {
-                throw Object.assign(new Error('Invalid MCP env shape'), { status: 400 });
+                throw new BridgeRequestError('Invalid MCP env shape', 400);
             }
             if (Object.keys(mapped).length > 0)
                 env = { ...mapped };
@@ -196,7 +203,7 @@ function parseStdioMcpServers(raw, cwd) {
         };
         const problem = McpClient.validateDefinition(def);
         if (problem) {
-            throw Object.assign(new Error(`Invalid MCP server "${def.name}": ${problem}`), { status: 400 });
+            throw new BridgeRequestError(`Invalid MCP server "${def.name}": ${problem}`, 400);
         }
         defs.push(def);
     }
@@ -634,7 +641,7 @@ export async function startCausyneCoreBridge() {
             const safeError = status === 413
                 ? 'Request body too large'
                 : status === 400
-                    ? 'Invalid JSON request body'
+                    ? (err instanceof BridgeRequestError ? err.message : 'Invalid JSON request body')
                     : status === 403
                         ? 'Forbidden'
                         : status === 404
