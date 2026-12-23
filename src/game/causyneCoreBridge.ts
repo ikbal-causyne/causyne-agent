@@ -507,9 +507,10 @@ export async function startCausyneCoreBridge(): Promise<CausyneCoreBridgeHandle>
                 }
                 return;
               }
+              case 'agent_activity':
               case 'status':
               case 'notice': {
-                const label = String(event.message ?? '').trim();
+                const label = String((event.type === 'agent_activity' ? event.activity : event.message) ?? '').trim();
                 if (label) sendSse(res, 'status', { phase: 'thinking', label });
                 return;
               }
