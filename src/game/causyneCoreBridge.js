@@ -525,12 +525,18 @@ export async function startCausyneCoreBridge() {
                                 }
                                 return;
                             }
+                            case 'usage_update':
                             case 'usage':
                             case 'token_usage': {
+                                const inputTokens = typeof event.inputTokens === 'number' ? event.inputTokens : undefined;
+                                const outputTokens = typeof event.outputTokens === 'number' ? event.outputTokens : undefined;
+                                const totalTokens = typeof event.totalTokens === 'number'
+                                    ? event.totalTokens
+                                    : inputTokens !== undefined && outputTokens !== undefined ? inputTokens + outputTokens : undefined;
                                 sendSse(res, 'usage', {
-                                    inputTokens: typeof event.inputTokens === 'number' ? event.inputTokens : undefined,
-                                    outputTokens: typeof event.outputTokens === 'number' ? event.outputTokens : undefined,
-                                    totalTokens: typeof event.totalTokens === 'number' ? event.totalTokens : undefined
+                                    inputTokens,
+                                    outputTokens,
+                                    totalTokens
                                 });
                                 return;
                             }
