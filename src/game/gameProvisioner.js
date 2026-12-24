@@ -107,7 +107,10 @@ function readManagedCurrentPointer() {
         const relative = path.relative(versionsRoot, target);
         if (!relative || relative.startsWith('..') || path.isAbsolute(relative))
             return null;
-        return { version: parsed.version, dir: target };
+        const sha256 = typeof parsed.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(parsed.sha256)
+            ? parsed.sha256.toLowerCase()
+            : undefined;
+        return { version: parsed.version, dir: target, ...(sha256 ? { sha256 } : {}) };
     }
     catch {
         return null;
@@ -367,7 +370,9 @@ export async function installGameStudio(options) {
         const root = gameInstallRoot();
         const targetDir = path.join(root, 'versions', manifest.version);
         const current = readManagedCurrentPointer();
-        const installed = current?.version === manifest.version ? inspectCandidateDir(targetDir, 'managed') : null;
+        const installed = current?.version === manifest.version && current.sha256 === manifest.archive.sha256
+            ? inspectCandidateDir(targetDir, 'managed')
+            : null;
         if (installed?.hasNodeModules && installed.hasStudioBuild) {
             return {
                 ...baseResult,
