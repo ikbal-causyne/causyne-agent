@@ -445,6 +445,7 @@ export async function startCausyneCoreBridge() {
                 let lastAssistantStreamKey = '';
                 let lastAssistantText = '';
                 let lastReasoningText = '';
+                let reasoningSegment = 0;
                 let failed = false;
                 let lastErrorMessage = '';
                 const sink = {
@@ -485,10 +486,13 @@ export async function startCausyneCoreBridge() {
                                 const text = String(event.content ?? '');
                                 const delta = text.startsWith(lastReasoningText) ? text.slice(lastReasoningText.length) : text;
                                 lastReasoningText = event.streaming === true ? text : '';
+                                const id = `reason-${turnId}-${reasoningSegment}`;
                                 if (delta)
-                                    sendSse(res, 'reasoning_delta', { id: `reason-${turnId}`, delta });
-                                if (event.streaming !== true && text) {
-                                    sendSse(res, 'reasoning_complete', { id: `reason-${turnId}`, text });
+                                    sendSse(res, 'reasoning_delta', { id, delta });
+                                if (event.streaming !== true) {
+                                    if (text)
+                                        sendSse(res, 'reasoning_complete', { id, text });
+                                    reasoningSegment++;
                                 }
                                 return;
                             }
