@@ -472,6 +472,8 @@ export async function startCausyneCoreBridge(): Promise<CausyneCoreBridgeHandle>
 
         let lastAssistantStreamKey = '';
         let lastAssistantText = '';
+        let anonymousMessageId = '';
+        let anonymousMessageSequence = 0;
         let lastReasoningText = '';
         let reasoningSegment = 0;
         let failed = false;
@@ -494,16 +496,20 @@ export async function startCausyneCoreBridge(): Promise<CausyneCoreBridgeHandle>
                 const key = typeof event.streamId === 'number' || typeof event.streamId === 'string'
                   ? String(event.streamId)
                   : '';
-                const sameStream = (Boolean(key) || event.streaming === true) && key === lastAssistantStreamKey;
+                if (key) anonymousMessageId = '';
+                const id = key || (anonymousMessageId ||= `msg-${turnId}-${++anonymousMessageSequence}`);
+                const sameStream = id === lastAssistantStreamKey;
                 const delta = sameStream && text.startsWith(lastAssistantText)
                   ? text.slice(lastAssistantText.length)
                   : text;
-                lastAssistantStreamKey = key;
+                lastAssistantStreamKey = id;
                 lastAssistantText = text;
-                if (delta) sendSse(res, 'message_delta', { id: key || `msg-${turnId}`, delta });
-                if (event.streaming !== true && text) {
-                  sendSse(res, 'message_complete', { id: key || `msg-${turnId}`, text });
+                if (delta) sendSse(res, 'message_delta', { id, delta });
+                if (event.streaming !== true) {
+                  if (text) sendSse(res, 'message_complete', { id, text });
                   lastAssistantText = '';
+                  lastAssistantStreamKey = '';
+                  anonymousMessageId = '';
                 }
                 return;
               }
