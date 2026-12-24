@@ -494,6 +494,7 @@ export async function startCausyneCoreBridge() {
                             }
                             case 'agent_activity':
                             case 'status':
+                            case 'budget_warning':
                             case 'notice': {
                                 const label = String((event.type === 'agent_activity' ? event.activity : event.message) ?? '').trim();
                                 if (label)
