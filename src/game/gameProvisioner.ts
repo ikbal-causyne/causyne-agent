@@ -414,7 +414,16 @@ async function assertNoEscapingSymlinks(rootDir: string): Promise<void> {
 /**
  * Download, SHA-256 verify, and atomically install Causyne Game into `~/.causyne/game/`.
  */
-export async function installGameStudio(options: InstallGameStudioOptions): Promise<InstallGameStudioResult> {
+export function installGameStudio(options: InstallGameStudioOptions): Promise<InstallGameStudioResult> {
+  const request = { ...options };
+  const result = installQueue.then(() => installGameStudioOnce(request));
+  installQueue = result.then(() => {}, () => {});
+  return result;
+}
+
+let installQueue: Promise<void> = Promise.resolve();
+
+async function installGameStudioOnce(options: InstallGameStudioOptions): Promise<InstallGameStudioResult> {
   const manifestUrl = options.manifestUrl?.trim() || defaultGameManifestUrl();
   const baseResult: InstallGameStudioResult = { success: false, manifestUrl };
   try {
