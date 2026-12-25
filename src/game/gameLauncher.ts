@@ -380,7 +380,8 @@ async function ensureGameStudio(options: LaunchGameStudioOptions, generation: nu
 }
 
 export async function launchGameStudio(options: LaunchGameStudioOptions = {}): Promise<LaunchGameStudioResult> {
-  options = { ...options };
+  const dataDir = options.dataDir?.trim();
+  options = { ...options, dataDir: dataDir ? path.resolve(dataDir) : gameDataDir() };
   // Serialize slot selection and startup, not caller-provided browser callbacks.
   const generation = launchGeneration;
   pendingStarts++;
