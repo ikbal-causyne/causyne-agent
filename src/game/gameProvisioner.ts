@@ -497,24 +497,43 @@ async function installGameStudioOnce(options: InstallGameStudioOptions): Promise
         throw new Error('Causyne Game archive is missing runtime dependencies or the studio build');
       }
       options.signal?.throwIfAborted();
-      await fs.rm(targetDir, { recursive: true, force: true });
-      await fs.rename(validRoot, targetDir);
+      // Keep the prior runtime until the replacement and its pointer both commit.
+      const backup = path.join(versionsDir, `.backup-${manifest.version}-${randomUUID()}`);
+      const pointerFile = path.join(root, 'current.json');
+      const pointerTmp = `${pointerFile}.tmp-${randomUUID()}`;
+      let movedPrevious = false;
+      let movedReplacement = false;
+      try {
+        try {
+          await fs.rename(targetDir, backup);
+          movedPrevious = true;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        }
+        await fs.rename(validRoot, targetDir);
+        movedReplacement = true;
+        await fs.writeFile(pointerTmp, JSON.stringify({
+          product: 'causyne-game',
+          version: manifest.version,
+          sha256: manifest.archive.sha256,
+          installedAt: new Date().toISOString()
+        }, null, 2), { mode: 0o600 });
+        await fs.rename(pointerTmp, pointerFile);
+      } catch (error) {
+        try {
+          if (movedReplacement) await fs.rm(targetDir, { recursive: true, force: true });
+          if (movedPrevious) await fs.rename(backup, targetDir);
+        } catch (rollbackError) {
+          const detail = rollbackError instanceof Error ? rollbackError.message : String(rollbackError);
+          throw new Error(`Causyne Game installation failed and rollback was incomplete: ${detail}${movedPrevious ? `. Previous runtime retained at ${backup}` : ''}`, { cause: error });
+        }
+        throw error;
+      } finally {
+        await fs.rm(pointerTmp, { force: true }).catch(() => {});
+      }
+      if (movedPrevious) await fs.rm(backup, { recursive: true, force: true }).catch(() => {});
     } finally {
       await fs.rm(stageRoot, { recursive: true, force: true }).catch(() => {});
-    }
-
-    const pointerFile = path.join(root, 'current.json');
-    const pointerTmp = `${pointerFile}.tmp-${randomUUID()}`;
-    try {
-      await fs.writeFile(pointerTmp, JSON.stringify({
-        product: 'causyne-game',
-        version: manifest.version,
-        sha256: manifest.archive.sha256,
-        installedAt: new Date().toISOString()
-      }, null, 2), { mode: 0o600 });
-      await fs.rename(pointerTmp, pointerFile);
-    } finally {
-      await fs.rm(pointerTmp, { force: true }).catch(() => {});
     }
 
     return {
