@@ -260,6 +260,7 @@ async function parseGameManifest(location, signal) {
     if (arch.format !== undefined && arch.format !== 'tar.gz') {
         throw new Error('Unsupported Causyne Game archive format (expected tar.gz)');
     }
+    resolveArchiveUrl(arch.url.trim(), base);
     return {
         manifest: {
             schema: 1,
@@ -276,14 +277,24 @@ async function parseGameManifest(location, signal) {
         base
     };
 }
-async function readArchiveBytes(url, base, signal) {
-    const resolved = new URL(url, base).href;
+function resolveArchiveUrl(url, base) {
+    let resolved;
+    try {
+        resolved = new URL(url, base).href;
+    }
+    catch {
+        throw new Error('Causyne Game archive URL is invalid');
+    }
     const protocol = new URL(resolved).protocol;
     const localManifest = base.startsWith('file:');
     if (protocol !== 'https:' && !(localManifest && protocol === 'file:')) {
         throw new Error('Causyne Game archive must use HTTPS, or a local file URL from a local manifest');
     }
-    if (protocol === 'file:') {
+    return resolved;
+}
+async function readArchiveBytes(url, base, signal) {
+    const resolved = resolveArchiveUrl(url, base);
+    if (new URL(resolved).protocol === 'file:') {
         const file = fileURLToPath(resolved);
         const stat = await fs.stat(file);
         if (!stat.isFile() || stat.size > ARCHIVE_LIMIT)
