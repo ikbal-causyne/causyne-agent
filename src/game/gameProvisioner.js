@@ -374,9 +374,32 @@ async function assertNoEscapingSymlinks(rootDir) {
  */
 export function installGameStudio(options) {
     const request = { ...options, manifestUrl: options.manifestUrl?.trim() || defaultGameManifestUrl() };
-    const result = installQueue.then(() => installGameStudioOnce(request));
+    const signal = request.signal;
+    let cancelQueued;
+    const result = installQueue.then(() => {
+        if (cancelQueued)
+            signal?.removeEventListener('abort', cancelQueued);
+        return installGameStudioOnce(request);
+    });
     installQueue = result.then(() => { }, () => { });
-    return result;
+    if (!signal)
+        return result;
+    // A cancellation while queued must not wait for an unrelated download.
+    // The queue still drains the aborted request without starting its install.
+    return new Promise((resolve, reject) => {
+        cancelQueued = () => {
+            const reason = signal.reason;
+            resolve({
+                success: false,
+                manifestUrl: request.manifestUrl,
+                error: reason instanceof Error ? reason.message : String(reason ?? 'Installation cancelled')
+            });
+        };
+        signal.addEventListener('abort', cancelQueued, { once: true });
+        if (signal.aborted)
+            cancelQueued();
+        void result.then(resolve, reject);
+    });
 }
 let installQueue = Promise.resolve();
 async function installGameStudioOnce(options) {
