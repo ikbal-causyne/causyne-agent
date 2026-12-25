@@ -44,7 +44,7 @@ function packageRootDir() {
 }
 function readPackageVersionSync(pkgPath) {
     try {
-        const raw = JSON.parse(fsSync.readFileSync(pkgPath, 'utf8'));
+        const raw = JSON.parse(fsSync.readFileSync(pkgPath, 'utf8').replace(/^\uFEFF/, ''));
         if (!raw || typeof raw !== 'object' || Array.isArray(raw))
             return null;
         const version = raw.version;
@@ -226,7 +226,7 @@ async function parseGameManifest(location, signal) {
     const { text, base } = await readManifestLocation(location, signal);
     let parsed;
     try {
-        parsed = JSON.parse(text);
+        parsed = JSON.parse(text.replace(/^\uFEFF/, ''));
     }
     catch {
         throw new Error('Causyne Game manifest is not valid JSON');
