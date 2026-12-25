@@ -212,7 +212,7 @@ async function readManifestLocation(location, signal) {
         const { buffer, finalUrl } = await fetchHttpsBounded(location, { accept: 'application/json', 'user-agent': 'Causyne-Agent' }, MANIFEST_LIMIT, 20_000, signal);
         return { text: buffer.toString('utf8'), base: finalUrl };
     }
-    const file = location.startsWith('file:') ? fileURLToPath(location) : resolveUserPath(location);
+    const file = /^file:/i.test(location) ? fileURLToPath(location) : resolveUserPath(location);
     const stat = await fs.stat(file);
     if (!stat.isFile() || stat.size > MANIFEST_LIMIT)
         throw new Error('Manifest is missing or larger than 1 MB');
@@ -220,7 +220,7 @@ async function readManifestLocation(location, signal) {
     if (bytes.byteLength > MANIFEST_LIMIT)
         throw new Error('Manifest is larger than 1 MB');
     const text = bytes.toString('utf8');
-    return { text, base: location.startsWith('file:') ? location : pathToFileURL(file).href };
+    return { text, base: pathToFileURL(file).href };
 }
 async function parseGameManifest(location, signal) {
     const { text, base } = await readManifestLocation(location, signal);

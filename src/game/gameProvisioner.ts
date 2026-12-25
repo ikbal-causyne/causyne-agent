@@ -265,13 +265,13 @@ async function readManifestLocation(location: string, signal?: AbortSignal): Pro
     );
     return { text: buffer.toString('utf8'), base: finalUrl };
   }
-  const file = location.startsWith('file:') ? fileURLToPath(location) : resolveUserPath(location);
+  const file = /^file:/i.test(location) ? fileURLToPath(location) : resolveUserPath(location);
   const stat = await fs.stat(file);
   if (!stat.isFile() || stat.size > MANIFEST_LIMIT) throw new Error('Manifest is missing or larger than 1 MB');
   const bytes = await fs.readFile(file, { ...(signal ? { signal } : {}) });
   if (bytes.byteLength > MANIFEST_LIMIT) throw new Error('Manifest is larger than 1 MB');
   const text = bytes.toString('utf8');
-  return { text, base: location.startsWith('file:') ? location : pathToFileURL(file).href };
+  return { text, base: pathToFileURL(file).href };
 }
 
 async function parseGameManifest(location: string, signal?: AbortSignal): Promise<{ manifest: GameStudioManifest; base: string }> {
