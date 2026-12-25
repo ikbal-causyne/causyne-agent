@@ -216,14 +216,17 @@ async function waitForHealth(
   getStderr: () => string,
   timeoutMs: number
 ): Promise<void> {
-  const deadline = performance.now() + timeoutMs;
-  for (let remaining = deadline - performance.now(); remaining > 0; remaining = deadline - performance.now()) {
+  const assertAlive = () => {
     if (child.pid === undefined || !isProcessAlive(child)) {
       const detail = getStderr().trim().split('\n').filter(Boolean).slice(-4).join(' | ');
       const reason = child.signalCode ? `signal ${child.signalCode}` : child.exitCode !== null ? `code ${child.exitCode}` : '';
       const context = reason ? ` (${reason})` : '';
       throw new Error(`Causyne Game server exited during startup${context}${detail ? `: ${detail}` : '.'}`);
     }
+  };
+  const deadline = performance.now() + timeoutMs;
+  for (let remaining = deadline - performance.now(); remaining > 0; remaining = deadline - performance.now()) {
+    assertAlive();
     try {
       const res = await fetch(`${origin}/api/health`, {
         redirect: 'error',
@@ -237,6 +240,7 @@ async function waitForHealth(
     const pause = Math.min(250, deadline - performance.now());
     if (pause > 0) await new Promise((resolve) => setTimeout(resolve, pause));
   }
+  assertAlive();
   throw new Error(`Causyne Game did not become ready at ${origin}/api/health within ${timeoutMs} ms.`);
 }
 

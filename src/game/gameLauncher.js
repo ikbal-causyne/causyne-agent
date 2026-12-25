@@ -153,14 +153,17 @@ async function allocateLoopbackPort(preferredPort) {
     throw new Error('Could not allocate a free loopback port on 127.0.0.1.');
 }
 async function waitForHealth(origin, child, getStderr, timeoutMs) {
-    const deadline = performance.now() + timeoutMs;
-    for (let remaining = deadline - performance.now(); remaining > 0; remaining = deadline - performance.now()) {
+    const assertAlive = () => {
         if (child.pid === undefined || !isProcessAlive(child)) {
             const detail = getStderr().trim().split('\n').filter(Boolean).slice(-4).join(' | ');
             const reason = child.signalCode ? `signal ${child.signalCode}` : child.exitCode !== null ? `code ${child.exitCode}` : '';
             const context = reason ? ` (${reason})` : '';
             throw new Error(`Causyne Game server exited during startup${context}${detail ? `: ${detail}` : '.'}`);
         }
+    };
+    const deadline = performance.now() + timeoutMs;
+    for (let remaining = deadline - performance.now(); remaining > 0; remaining = deadline - performance.now()) {
+        assertAlive();
         try {
             const res = await fetch(`${origin}/api/health`, {
                 redirect: 'error',
@@ -177,6 +180,7 @@ async function waitForHealth(origin, child, getStderr, timeoutMs) {
         if (pause > 0)
             await new Promise((resolve) => setTimeout(resolve, pause));
     }
+    assertAlive();
     throw new Error(`Causyne Game did not become ready at ${origin}/api/health within ${timeoutMs} ms.`);
 }
 function assertRunnableInstallation(located, explicitDir) {
