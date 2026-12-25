@@ -222,7 +222,7 @@ async function ensureGameStudio(options, generation) {
     if (activeGame && isProcessAlive(activeGame.child)) {
         const sameDir = activeGame.canonicalDir === canonicalDir;
         const samePort = requestedPort === 0 || activeGame.port === requestedPort;
-        if (sameDir && samePort && activeGame.canonicalDataDir === canonicalDataDir) {
+        if (sameDir && samePort && activeGame.canonicalDataDir === canonicalDataDir && activeGame.version === located.version) {
             reused = true;
         }
         else {
