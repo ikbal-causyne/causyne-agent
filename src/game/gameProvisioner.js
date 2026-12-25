@@ -17,7 +17,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { assertPublicWebUrl } from '../browser/urlPolicy.js';
-import { causyneHome } from '../utils/paths.js';
+import { causyneHome, resolveUserPath } from '../utils/paths.js';
 const execFileAsync = promisify(execFile);
 const MANIFEST_LIMIT = 1024 * 1024;
 const ARCHIVE_LIMIT = 512 * 1024 * 1024;
@@ -212,7 +212,7 @@ async function readManifestLocation(location, signal) {
         const { buffer, finalUrl } = await fetchHttpsBounded(location, { accept: 'application/json', 'user-agent': 'Causyne-Agent' }, MANIFEST_LIMIT, 20_000, signal);
         return { text: buffer.toString('utf8'), base: finalUrl };
     }
-    const file = location.startsWith('file:') ? fileURLToPath(location) : path.resolve(location);
+    const file = location.startsWith('file:') ? fileURLToPath(location) : resolveUserPath(location);
     const stat = await fs.stat(file);
     if (!stat.isFile() || stat.size > MANIFEST_LIMIT)
         throw new Error('Manifest is missing or larger than 1 MB');
