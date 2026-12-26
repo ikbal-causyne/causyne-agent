@@ -26,6 +26,11 @@ import { loadProjectInstructions } from '../projectInstructions.js';
 import { backgroundTaskManager } from '../backgroundTasks.js';
 import { AuditLog } from '../auditLog.js';
 import { codeSearcher } from '../tools/codeSearcher.js';
+import { sysRun } from '../tools/sysRun.js';
+import { assessVerification } from '../verificationPlan.js';
+import { outcomeFromResult } from '../observer/evidence.js';
+import { compactSessionMessages } from '../core/contextCompactor.js';
+import { collectFastSyntaxDiagnostics } from '../lsp/lspClient.js';
 
 export interface CodingEvalTaskResult {
   id: string;
@@ -39,7 +44,10 @@ export interface CodingEvalTaskResult {
     | 'repo-map'
     | 'project-rules'
     | 'background-task'
-    | 'security';
+    | 'security'
+    | 'edit-precision'
+    | 'spill-recovery'
+    | 'compaction';
   passed: boolean;
   elapsedMs: number;
   detail: string;
@@ -595,6 +603,212 @@ export async function runCodingEvalSuite(options: {
         detail: passed
           ? 'PageRank resolved Python relative imports and ranked pkg/core.py #1.'
           : `Expected pkg/core.py at rank #1, got ${map.files[0]?.relPath || '(none)'}.`
+      });
+    }
+
+    // Task 16: Nested indentation preservation under Tier-3 trimmed edit matching
+    {
+      const start = Date.now();
+      const repo = initTempGitRepo(root, 'task16-indent-preserve');
+      fs.writeFileSync(path.join(repo, 'calc.py'), [
+        'class Calc:',
+        '    def compute(self, x):',
+        '        if x > 0:',
+        '            return x * 2',
+        '        return 0',
+        ''
+      ].join('\n'), 'utf8');
+      commitAll(repo, 'init');
+
+      // Model omits outer 8-space indent while keeping relative 4-space inner indent
+      const editRes = await fsEdit.execute({
+        path: 'calc.py',
+        edits: [{
+          searchContent: 'if x > 0:\n    return x * 2',
+          replaceContent: 'if x > 0:\n    scaled = x * 3\n    return scaled'
+        }]
+      }, { workspaceRoot: repo });
+      const updated = fs.readFileSync(path.join(repo, 'calc.py'), 'utf8');
+      const passed = editRes.success
+        && updated.includes('        if x > 0:\n            scaled = x * 3\n            return scaled');
+      results.push({
+        id: 'nested-indent-preservation-edit',
+        category: 'edit-precision',
+        passed,
+        elapsedMs: Date.now() - start,
+        detail: passed
+          ? 'Tier-3 trimmed edit preserved exact 8-space outer and 12-space inner Python indentation.'
+          : `Indentation corrupted: ${JSON.stringify(updated)}`
+      });
+    }
+
+    // Task 17: apply_patch triggers mandatory code verification gate before completion
+    {
+      const start = Date.now();
+      const patchText = [
+        '*** Begin Patch',
+        '*** Update File: src/app.ts',
+        '@@',
+        '-export const v = 1;',
+        '+export const v = 2;',
+        '*** End Patch'
+      ].join('\n');
+      const patchOutcome = outcomeFromResult('apply_patch', { patch: patchText }, { success: true }, Date.now());
+      const beforeTest = assessVerification({ outcomes: [patchOutcome] });
+      const testOutcome = outcomeFromResult('sysRun', { command: 'node --test' }, { success: true, exitCode: 0 }, Date.now() + 10);
+      const afterTest = assessVerification({ outcomes: [patchOutcome, testOutcome] });
+      const passed = beforeTest.gaps.some((g) => g.domain === 'code') && afterTest.gaps.length === 0;
+      results.push({
+        id: 'apply-patch-verification-gate',
+        category: 'governance',
+        passed,
+        elapsedMs: Date.now() - start,
+        detail: passed
+          ? 'apply_patch mutation required code verification before completion and cleared once tests passed.'
+          : `Unexpected gaps: before=${beforeTest.gaps.length}, after=${afterTest.gaps.length}`
+      });
+    }
+
+    // Task 18: >100KB sysRun full output spill + code_search_ripgrep spill recovery
+    {
+      const start = Date.now();
+      const repo = initTempGitRepo(root, 'task18-spill-recovery');
+      fs.writeFileSync(path.join(repo, 'seed.txt'), 'spill-recovery\n', 'utf8');
+      commitAll(repo, 'init');
+      const cmd = `"${process.execPath}" -e "console.log('HEAD_START'); console.log('A'.repeat(30000)); console.log('NEEDLE_IN_THE_MIDDLE_4291'); console.log('B'.repeat(45000)); console.log('TAIL_END');"`;
+      const runRes = await sysRun.execute({ command: cmd, cwd: repo }, {
+        skipCache: true,
+        osSandbox: 'off',
+        parentLoop: { workspaceRoot: repo, sandbox: { workspacePaths: [repo] } }
+      });
+      let recoveredNeedle = false;
+      if (runRes.success && runRes.spillPath && fs.existsSync(runRes.spillPath)) {
+        const searchRes = await codeSearcher.execute(
+          { query: 'NEEDLE_IN_THE_MIDDLE_4291', searchPath: runRes.spillPath },
+          {
+            workspaceRoot: repo,
+            workspacePaths: [repo],
+            parentLoop: {
+              workspaceRoot: repo,
+              messages: [{ spillPath: runRes.spillPath }]
+            }
+          } as any
+        );
+        recoveredNeedle = Boolean(searchRes.success && searchRes.output?.includes('NEEDLE_IN_THE_MIDDLE_4291'));
+      }
+      results.push({
+        id: 'large-output-spill-and-search-recovery',
+        category: 'spill-recovery',
+        passed: recoveredNeedle,
+        elapsedMs: Date.now() - start,
+        detail: recoveredNeedle
+          ? 'sysRun preserved middle bytes >50KB to spill file and code_search_ripgrep recovered the exact needle.'
+          : `Failed recovery (spillPath=${runRes.spillPath || 'none'}).`
+      });
+    }
+
+    // Task 19: Instant in-process post-edit syntax diagnostics on broken TS and JSON
+    {
+      const start = Date.now();
+      const tsDiags = await collectFastSyntaxDiagnostics('/tmp/sample.ts', 'export function broken(a: number {\n  return a;\n}\n');
+      const jsonDiags = await collectFastSyntaxDiagnostics('/tmp/sample.json', '{"ok": true, }');
+      const cleanDiags = await collectFastSyntaxDiagnostics('/tmp/clean.ts', 'export const ok: number = 42;\n');
+      const passed = tsDiags.length > 0 && jsonDiags.length > 0 && cleanDiags.length === 0;
+      results.push({
+        id: 'instant-post-edit-syntax-diagnostics',
+        category: 'edit-precision',
+        passed,
+        elapsedMs: Date.now() - start,
+        detail: passed
+          ? `Detected ${tsDiags.length} TS and ${jsonDiags.length} JSON syntax errors with 0 false positives.`
+          : `Unexpected counts: ts=${tsDiags.length}, json=${jsonDiags.length}, clean=${cleanDiags.length}`
+      });
+    }
+
+    // Task 20: Compaction preserves active plan, unresolved failure tail, and pre-decay outlines
+    {
+      const start = Date.now();
+      const msgs: any[] = [
+        { role: 'user', content: 'Refactor billing module and ensure tests pass.' },
+        {
+          role: 'assistant',
+          content: '',
+          tool_calls: [{ id: 'c1', function: { name: 'fs_read', arguments: JSON.stringify({ path: 'src/billing.ts' }) } }]
+        },
+        {
+          role: 'tool',
+          name: 'fs_read',
+          tool_call_id: 'c1',
+          content: JSON.stringify({
+            success: true,
+            output: 'export class BillingEngine {\n  calculateTotal(cents: number): number {\n    return cents;\n  }\n}\n' + '// pad\n'.repeat(80)
+          })
+        },
+        {
+          role: 'assistant',
+          content: '',
+          tool_calls: [{ id: 'c2', function: { name: 'sysRun', arguments: JSON.stringify({ command: 'node --test' }) } }]
+        },
+        {
+          role: 'tool',
+          name: 'sysRun',
+          tool_call_id: 'c2',
+          content: JSON.stringify({
+            success: false,
+            error: 'Command exited with code 1',
+            output: 'AssertionError: expected 1500 cents, got 1499 in billing.test.ts'
+          })
+        },
+        { role: 'assistant', content: 'Investigating rounding bug.' },
+        { role: 'user', content: 'Continue fixing.' },
+        { role: 'assistant', content: 'Working on step 2.' }
+      ];
+      const compacted = compactSessionMessages(msgs, {
+        keepRecentTurns: 2,
+        taskId: 'eval-compact',
+        activePlan: [
+          { step: 'Read billing.ts', status: 'completed' },
+          { step: 'Fix integer-cents rounding', status: 'in_progress' }
+        ]
+      });
+      const passed = compacted.compacted
+        && compacted.summaryText.includes('Fix integer-cents rounding')
+        && compacted.summaryText.includes('expected 1500 cents')
+        && compacted.summaryText.includes('BillingEngine');
+      results.push({
+        id: 'compaction-plan-failure-outline-preservation',
+        category: 'compaction',
+        passed,
+        elapsedMs: Date.now() - start,
+        detail: passed
+          ? 'Compaction retained active plan, failing test assertion tail, and pre-decay declaration outlines.'
+          : 'Compaction summary missed active plan, failure detail, or working-set outline.'
+      });
+    }
+
+    // Task 21: Git worktree conflicting merge fails cleanly without corrupting parent branch
+    {
+      const start = Date.now();
+      const repo = initTempGitRepo(root, 'task21-worktree-conflict');
+      fs.writeFileSync(path.join(repo, 'shared.mjs'), 'export const VERSION = 1;\n', 'utf8');
+      commitAll(repo, 'init');
+
+      const wtA = createWorktree(repo, { name: 'conflict-a' });
+      const wtB = createWorktree(repo, { name: 'conflict-b' });
+      fs.writeFileSync(path.join(wtA.path, 'shared.mjs'), 'export const VERSION = 2;\n', 'utf8');
+      fs.writeFileSync(path.join(wtB.path, 'shared.mjs'), 'export const VERSION = 3;\n', 'utf8');
+      const mergeA = mergeWorktree(repo, wtA.id, { cleanup: true });
+      const mergeB = mergeWorktree(repo, wtB.id, { cleanup: true });
+      const parentFile = fs.readFileSync(path.join(repo, 'shared.mjs'), 'utf8');
+      const passed = mergeA.merged && !mergeB.merged && parentFile === 'export const VERSION = 2;\n';
+      results.push({
+        id: 'worktree-conflict-detection-and-rollback',
+        category: 'parallel-worktree',
+        passed,
+        elapsedMs: Date.now() - start,
+        detail: passed
+          ? 'Conflicting parallel worktree merge was rejected cleanly while keeping parent branch intact.'
+          : `Unexpected merge state: A=${mergeA.merged}, B=${mergeB.merged}, parent=${JSON.stringify(parentFile)}`
       });
     }
   } finally {

@@ -174,7 +174,7 @@ test('recovery permits only a known regular output file and never widens write a
 
 test('a workspace-scoped run can recover its exact stored result through fs_read', async () => {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'causyne-output-recovery-'));
-  fs.writeFileSync(path.join(workspace, 'evidence.txt'), Array.from({ length: 120 }, (_, index) => `Evidence ${index}: ${'x'.repeat(60)}`).join('\n'));
+  fs.writeFileSync(path.join(workspace, 'evidence.txt'), Array.from({ length: 260 }, (_, index) => `Evidence ${index}: ${'x'.repeat(65)}`).join('\n'));
   const loop = new AgentLoop({ readyState: 1, send: () => {} }, 'recovery-integration',
     'Read evidence.txt and summarize the evidence', { workspaceRoot: workspace });
   let calls = 0;
@@ -192,7 +192,7 @@ test('a workspace-scoped run can recover its exact stored result through fs_read
           return { content: 'The requested evidence was read.', usage: { promptTokens: 10, completionTokens: 5 } };
         }
         return { content: '', toolCalls: [{ id: `read-${calls}`, type: 'function', function: { name: 'fs_read',
-          arguments: JSON.stringify({ path: calls === 1 ? path.join(workspace, 'evidence.txt') : prior.spillPath, startLine: 1, endLine: calls === 1 ? 120 : 3 }) } }],
+          arguments: JSON.stringify({ path: calls === 1 ? path.join(workspace, 'evidence.txt') : prior.spillPath, startLine: 1, endLine: calls === 1 ? 260 : 3 }) } }],
           usage: { promptTokens: 10, completionTokens: 5 } };
       } } as never;
   };

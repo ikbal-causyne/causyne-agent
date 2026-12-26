@@ -661,7 +661,7 @@ export class AgentLoop {
       identicalCallHaltAfter: TIME_MACHINE_MAX_ATTEMPTS + 1
     });
     this.turnProgressGuard = new TurnProgressGuard();
-    this.smartToolsGovernor = new SmartToolsGovernor(4);
+    this.smartToolsGovernor = new SmartToolsGovernor(8);
     this._smartToolsNudge = null;
     this.activeFreeFormPaths = new Map<string, string[][]>();
     this._lastToolsScanKey = '';
@@ -688,6 +688,7 @@ export class AgentLoop {
     this._recoveryNote = null;
     this._verificationNudges = 0;
     this._verificationPlanFired = false;
+    this._steeringQueue = [];
     this.workspaceContext = null;
     this.activeSubproject = null;
     this.taskShape = null;
@@ -1219,6 +1220,7 @@ export class AgentLoop {
   static READ_ONLY_TOOLS = new Set([
     'fs_read', 'fs_list', 'fs_find', 'fs_search',
     'code_search_ast', 'code_list_symbols', 'code_search_ripgrep', 'codebase_search',
+    'code_repo_map', 'code_lsp', 'code_verify_syntax', 'ax_snapshot',
     'web_fetch', 'web_search', 'pdf_read', 'fs_read_skill',
     'check_system_specs', 'process_list', 'view_image', 'memory_recall'
   ]);
@@ -1312,6 +1314,9 @@ export class AgentLoop {
       if (eligible.length >= capacity) break;
       if (eligible.length + prefetched.size >= capacity) break;
       const functionName = canonicalToolName(toolCall.function.name);
+      // Non-mutating bookkeeping (update_plan) does not mutate disk; skip it
+      // without breaking parallel prefetch of subsequent read-only calls.
+      if (functionName === 'update_plan') continue;
       // A later read may verify an earlier write. Never prefetch it across
       // that mutation barrier and accidentally return the pre-edit contents.
       if (!AgentLoop.READ_ONLY_TOOLS.has(functionName)) break;
@@ -1359,7 +1364,7 @@ export class AgentLoop {
       eligible.push({ toolCall, functionName, args, tool });
     }
 
-    if (eligible.length < 2) return prefetched;
+    if (eligible.length === 0 || (eligible.length + prefetched.size) < 2) return prefetched;
 
     // A bounded worker pool rather than a bare Promise.all: a model can emit a
     // large batch, and opening fifty file handles or fifty sockets at once
@@ -2059,6 +2064,7 @@ export class AgentLoop {
     this.webGuardFired = false;
     this.webVerificationScheduled = false;
     this._verificationPlanFired = false;
+    this._steeringQueue = [];
     this.webVerificationState = { screenshotTaken: false, browserActUsed: false, htmlInspected: false };
     this.webArtifacts = new Set();
     this.inspectedWebFiles = new Set();
@@ -2384,6 +2390,7 @@ export class AgentLoop {
     this._verificationNudges = 0;
     this._nonMutationNudges = 0;
     this._verificationPlanFired = false;
+    this._steeringQueue = [];
     const effectivePrompt = (this.currentTaskPrompt || this.userPrompt || '').trim();
     if (!this.currentTaskPrompt && this.userPrompt) {
       this.currentTaskPrompt = this.userPrompt;
@@ -2496,9 +2503,14 @@ export class AgentLoop {
           ? { pruned: 0, reclaimedChars: 0, spillFailures: 0, recoveryPaths: [] as string[] }
           : pruneExecutedToolArguments(this.messages, { taskId: this.taskId });
         for (const saved of argumentPrune.recoveryPaths) recoveryPaths.add(path.resolve(saved));
-        const oversizedPrune = shortenOversizedToolObservations(this.messages, {
-          taskId: this.taskId
-        });
+        const oversizedPrune = deferPruningForWarmCache
+          ? { pruned: 0, reclaimedChars: 0, spillFailures: 0 }
+          : shortenOversizedToolObservations(this.messages, {
+              taskId: this.taskId,
+              preserveRecent: 4,
+              fsReadThreshold: 16000,
+              skipRecoveryReads: true
+            });
         for (const message of this.messages) {
           if (typeof message.spillPath === 'string') recoveryPaths.add(path.resolve(message.spillPath));
         }
@@ -2533,7 +2545,7 @@ export class AgentLoop {
           });
         }
 
-        const { window: slidingWindow, splitIndex } = buildWindow(this.messages, COMPACTION_CHAR_POOL);
+        let { window: slidingWindow, splitIndex } = buildWindow(this.messages, COMPACTION_CHAR_POOL);
 
         // What the context window actually holds right now.
         //
@@ -2557,12 +2569,18 @@ export class AgentLoop {
           if (dropped.length > 0 && safeSplit >= 1) {
             const compactSummary = buildRecoverableDroppedSummary(
               dropped,
-              buildCodexStyleSummary(dropped, this.currentTaskPrompt || this.userPrompt)
+              buildCodexStyleSummary(dropped, this.currentTaskPrompt || this.userPrompt, {
+                activePlan: Array.isArray(this._implementationPlan) ? this._implementationPlan : undefined
+              })
                 || buildStructuralSummary(dropped)
                 || describeDroppedMessages(dropped)
             );
             const removed = compactInPlace(this.messages, safeSplit, compactSummary);
             this._lastCompactionIndex = null;
+            // Recompute slidingWindow so this very turn receives the newly injected
+            // compaction checkpoint instead of suffering a one-turn amnesia gap.
+            slidingWindow = buildWindow(this.messages, COMPACTION_CHAR_POOL).window;
+            this._contextChars = measureMessages(slidingWindow);
             this.debugLog(`compacted ${removed} messages out of the live context`);
             auditLog.log({
               event: 'context_compaction', taskId: this.taskId,
@@ -4046,7 +4064,7 @@ Verify Web/UI/3D work programmatically via browser_act (DOM snapshot + runtimeEr
           // Web Visual Validation Guard (Anti-Slop / Transcendence)
           const outcomes = coldObserver.getToolOutcomes(this.taskId);
           const hasWebOrCodeMutation = this.webArtifacts.size > 0 || outcomes.some((o) =>
-            o.success !== false && ['fs_write', 'fs_edit', 'MultiEdit', 'ui_forge', 'write_file', 'write_to_file', 'edit_file', 'replace_file_content', 'multi_replace_file_content'].includes(String(o.tool || ''))
+            o.success !== false && ['fs_write', 'fs_edit', 'MultiEdit', 'apply_patch', 'ui_forge', 'write_file', 'write_to_file', 'edit_file', 'replace_file_content', 'multi_replace_file_content'].includes(String(o.tool || ''))
           );
           const isWebTask = !isLaunchOnlyPrompt(taskPrompt) && !isPlanningOnlyRequest(taskPrompt) && (isWebIntent(taskPrompt) || this.hasWebSurfaceArtifacts()) && hasWebOrCodeMutation;
           let browserReady = false;
@@ -4511,6 +4529,13 @@ Verify Web/UI/3D work programmatically via browser_act (DOM snapshot + runtimeEr
             }
           } catch { /* never block completion on session summary recording */ }
 
+          // If live user steering arrived while the final response was streaming,
+          // consume it on the next turn instead of dropping it on task completion.
+          if (Array.isArray(this._steeringQueue) && this._steeringQueue.length > 0) {
+            this.memoryManager.saveHistory(this.messages);
+            continue;
+          }
+
           this._causyneTaskOutcome = 'completed';
           auditLog.log({ event: 'task_complete', taskId: this.taskId, steps: this.stepsCompleted });
           this.emitEvent({ type: 'task_complete', taskId: this.taskId });
@@ -4579,31 +4604,81 @@ Verify Web/UI/3D work programmatically via browser_act (DOM snapshot + runtimeEr
         }
         for (const toolCall of response.toolCalls) {
           if (this.stopRequested || this.abortController?.signal?.aborted) break;
+          // If live user steering arrived mid-batch, short-circuit remaining unstarted
+          // tool calls with valid tool results so tool_call/tool_result pairing stays
+          // strictly valid across all providers and the steering update takes effect immediately.
+          if (Array.isArray(this._steeringQueue) && this._steeringQueue.length > 0) {
+            const skippedName = canonicalToolName(toolCall.function.name);
+            this.messages.push({
+              role: 'tool',
+              tool_call_id: toolCall.id,
+              name: skippedName,
+              content: JSON.stringify({
+                success: false,
+                skipped: true,
+                code: 'SKIPPED_FOR_USER_STEERING',
+                message: 'Skipped unstarted tool call because the user sent a live steering update.'
+              })
+            });
+            continue;
+          }
           // Canonicalise once, here. Every downstream comparison — the sandbox's
           // risk classification, the approval gates, the game cascade lists —
           // matches on this string, so if it is not the catalogue name those
           // checks silently never fire.
-          const functionName = canonicalToolName(toolCall.function.name);
-          const tool = resolveTool(functionName);
-          const toolSchema = tool?.schema?.parameters || tool?.schema?.input_schema;
-          const repair = selfRepairToolCall(toolCall, toolSchema, {
+          let functionName = canonicalToolName(toolCall.function.name);
+          let tool = resolveTool(functionName);
+          let toolSchema = tool?.schema?.parameters || tool?.schema?.input_schema;
+          let repair = selfRepairToolCall(toolCall, toolSchema, {
             cwd: this.workspaceRoot || process.cwd(),
             freeFormPaths: this.activeFreeFormPaths?.get(functionName)
           });
 
+          if (!repair.error && repair.name) {
+            const repairedCanonical = canonicalToolName(repair.name);
+            if (repairedCanonical && repairedCanonical !== functionName) {
+              functionName = repairedCanonical;
+              tool = resolveTool(functionName);
+              toolSchema = tool?.schema?.parameters || tool?.schema?.input_schema;
+              const renormalized = selfRepairToolCall(
+                { function: { name: functionName, arguments: repair.args } },
+                toolSchema,
+                {
+                  cwd: this.workspaceRoot || process.cwd(),
+                  freeFormPaths: this.activeFreeFormPaths?.get(functionName)
+                }
+              );
+              if (!renormalized.error) {
+                repair = {
+                  ...renormalized,
+                  name: functionName,
+                  repaired: true,
+                  repairs: [...repair.repairs, ...renormalized.repairs]
+                };
+              }
+            }
+          }
+
           if (repair.error) {
+            const repairErrContent = JSON.stringify({
+              success: false,
+              error: `Invalid JSON in arguments: ${repair.error}`,
+              selfRepairGuidance: {
+                tool: functionName,
+                instruction: 'Ensure arguments are passed as a valid JSON object without unescaped control characters or trailing commas.'
+              }
+            });
+            stepToolOutcomes.push({
+              toolName: functionName,
+              args: {},
+              resultText: repairErrContent,
+              failed: true
+            });
             this.messages.push({
               role: 'tool',
               tool_call_id: toolCall.id,
               name: functionName,
-              content: JSON.stringify({
-                success: false,
-                error: `Invalid JSON in arguments: ${repair.error}`,
-                selfRepairGuidance: {
-                  tool: functionName,
-                  instruction: 'Ensure arguments are passed as a valid JSON object without unescaped control characters or trailing commas.'
-                }
-              })
+              content: repairErrContent
             });
             continue;
           }
@@ -4612,8 +4687,14 @@ Verify Web/UI/3D work programmatically via browser_act (DOM snapshot + runtimeEr
           const schemaErrors = validateToolArguments(args, toolSchema);
           if (schemaErrors.length) {
             const diagnostic = generateSelfRepairDiagnostic(functionName, args, schemaErrors.join('; '), toolSchema);
-            this.messages.push({ role: 'tool', tool_call_id: toolCall.id, name: functionName,
-              content: JSON.stringify({ ...diagnostic, code: 'INVALID_TOOL_ARGUMENTS', expectedSchema: toolSchema }) });
+            const schemaErrContent = JSON.stringify({ ...diagnostic, code: 'INVALID_TOOL_ARGUMENTS', expectedSchema: toolSchema });
+            stepToolOutcomes.push({
+              toolName: functionName,
+              args: (args && typeof args === 'object' ? args : {}) as Record<string, unknown>,
+              resultText: schemaErrContent,
+              failed: true
+            });
+            this.messages.push({ role: 'tool', tool_call_id: toolCall.id, name: functionName, content: schemaErrContent });
             this.emitEvent({ type: 'step_error', tool: functionName, error: schemaErrors.join('; '), toolCallId: toolCall.id });
             auditLog.log({ event: 'tool_argument_validation_failed', taskId: this.taskId, tool: functionName });
             continue;
@@ -4806,7 +4887,7 @@ Verify Web/UI/3D work programmatically via browser_act (DOM snapshot + runtimeEr
           // 4-Layer Security Sandbox Validation
           // 2. Sandbox Security Validation (CRITICAL FIX: Prevent Infinite Loop on Block)
           let validation = this.sandbox.validate(functionName, args);
-          const recoveryCandidatePath = args.path ?? args.file_path ?? args.target ?? args.dir;
+          const recoveryCandidatePath = args.path ?? args.searchPath ?? args.file_path ?? args.target ?? args.dir;
           if (!validation.allowed && /^Path outside allowed workspace:/.test(validation.reason || '')
             && isOutputRecoveryRead(functionName, recoveryCandidatePath, recoveryPaths)) {
             validation = { allowed: true, risk: 'safe', reason: 'Read exact tool output referenced by this session' };
@@ -4842,15 +4923,22 @@ Verify Web/UI/3D work programmatically via browser_act (DOM snapshot + runtimeEr
             this.emitEvent({ type: 'step_error', tool: functionName, error: validation.reason, toolCallId: toolCall.id });
             
             // Feed error back to LLM with absolute command to stop repeating
+            const blockedContent = JSON.stringify({ 
+              success: false, 
+              error: validation.reason,
+              CRITICAL_INSTRUCTION: "DO NOT RETRY THIS EXACT ACTION. The Sandbox blocked it. Ensure you only write to paths inside ALLOWED WORKSPACE PATHS, or use a different approach. Repeating this will drain tokens."
+            });
+            stepToolOutcomes.push({
+              toolName: functionName,
+              args: (args && typeof args === 'object' ? args : {}) as Record<string, unknown>,
+              resultText: blockedContent,
+              failed: true
+            });
             this.messages.push({
               role: 'tool',
               tool_call_id: toolCall.id,
               name: functionName,
-              content: JSON.stringify({ 
-                success: false, 
-                error: validation.reason,
-                CRITICAL_INSTRUCTION: "DO NOT RETRY THIS EXACT ACTION. The Sandbox blocked it. Ensure you only write to paths inside ALLOWED WORKSPACE PATHS, or use a different approach. Repeating this will drain tokens."
-              })
+              content: blockedContent
             });
             continue;
           }
@@ -5562,12 +5650,17 @@ Verify Web/UI/3D work programmatically via browser_act (DOM snapshot + runtimeEr
             // Per tool, not one number for all of them. A build log and a
             // source file are not equally worth their space in the window.
             // Compatibility fallback preserves complete output when primary store is unavailable.
-            const isRecoveryRead = functionName === 'fs_read' && isOutputRecoveryRead(functionName, args?.path ?? args?.file_path ?? args?.target, recoveryPaths);
+            const recoveryTarget = args?.path ?? args?.searchPath ?? args?.file_path ?? args?.target;
+            const isRecoveryRead = (functionName === 'fs_read' || functionName === 'code_search_ripgrep' || functionName === 'fs_search')
+              && isOutputRecoveryRead(functionName, recoveryTarget, recoveryPaths);
+            let spill: { path: string } | null = typeof result?.spillPath === 'string' && result.spillPath.trim()
+              ? { path: result.spillPath }
+              : null;
+            if (spill) recoveryPaths.add(path.resolve(spill.path));
             const MAX_RESULT_CHARS = resultCapFor(functionName);
             const inlineLimit = Math.min(MAX_RESULT_CHARS, functionName === 'fs_read_skill' || functionName === 'fs_read' ? 16000 : functionName === 'tool_search' ? 8000 : 2500);
             const originalFingerprint = createHash('sha256').update(resultString).digest('hex');
-            let spill = null;
-            if (!isRecoveryRead && resultString.length > inlineLimit) {
+            if (!isRecoveryRead && resultString.length > inlineLimit && !spill) {
               const document = renderSpillDocument(result, { taskId: this.taskId, step: this.stepsCompleted, tool: functionName });
               const store = inlineLimit > 2500 ? new ToolOutputStore({ maxChars: inlineLimit, maxLines: 400, maxBytes: Math.max(50 * 1024, inlineLimit * 4) }) : defaultToolOutputStore;
               const stored = processToolOutputWithStore(this.taskId, toolCall.id, document, store);
@@ -5588,6 +5681,17 @@ Verify Web/UI/3D work programmatically via browser_act (DOM snapshot + runtimeEr
                   });
                 }
               }
+            } else if (!isRecoveryRead && resultString.length > inlineLimit && spill) {
+              const rawPreview = typeof result?.output === 'string' ? result.output : resultString;
+              const headChunk = rawPreview.slice(0, Math.min(1200, Math.floor(inlineLimit * 0.5)));
+              const tailChunk = rawPreview.slice(-Math.min(1000, Math.floor(inlineLimit * 0.4)));
+              resultString = JSON.stringify({
+                ...(typeof result?.success === 'boolean' ? { success: result.success } : {}),
+                ...spillErrorField(result),
+                ...(typeof result?.stderr === 'string' && result.stderr ? { stderr: result.stderr.slice(-800) } : {}),
+                spillPath: spill.path,
+                output: `${headChunk}\n[Causyne ToolOutputStore: full untruncated output saved at ${spill.path}. Read or search a relevant range with fs_read or code_search_ripgrep; do not rerun the original tool.]\n${tailChunk}`
+              });
             }
 
             // Fold identical bytes only when the earlier full observation is still
@@ -5645,7 +5749,8 @@ Verify Web/UI/3D work programmatically via browser_act (DOM snapshot + runtimeEr
               // Internal bookkeeping only: stripped before any provider call
               // (providers/base.js INTERNAL_MESSAGE_FIELDS). It lets the decay
               // stub keep pointing at the spill after the payload is gone.
-              ...(spill ? { spillPath: spill.path } : {})
+              ...(spill ? { spillPath: spill.path } : {}),
+              ...(isRecoveryRead ? { isRecoveryRead: true } : {})
             });
 
             if (stallObservation.notice) {
@@ -5828,7 +5933,8 @@ Verify Web/UI/3D work programmatically via browser_act (DOM snapshot + runtimeEr
               const compactRes = compactSessionMessages(this.messages, {
                 keepRecentTurns: Math.max(2, 6 - acpPartialTurnConsecutive * 2),
                 taskId: this.taskId,
-                originalPrompt: this.currentTaskPrompt || this.userPrompt
+                originalPrompt: this.currentTaskPrompt || this.userPrompt,
+                activePlan: Array.isArray(this._implementationPlan) ? this._implementationPlan : undefined
               });
               if (compactRes.compacted) {
                 this.notice(`ACP context limit reached mid-turn — auto-compacted ${compactRes.removedCount} earlier messages (~${compactRes.reclaimedTokens} tokens reclaimed) and resuming.`);
@@ -5932,7 +6038,8 @@ Verify Web/UI/3D work programmatically via browser_act (DOM snapshot + runtimeEr
             const compactRes = compactSessionMessages(this.messages, {
               keepRecentTurns: Math.max(2, 6 - this.consecutiveFailures * 2),
               taskId: this.taskId,
-              originalPrompt: this.currentTaskPrompt || this.userPrompt
+              originalPrompt: this.currentTaskPrompt || this.userPrompt,
+              activePlan: Array.isArray(this._implementationPlan) ? this._implementationPlan : undefined
             });
             if (compactRes.compacted) {
               this.notice(`Context limit exceeded — auto-compacted ${compactRes.removedCount} earlier messages (~${compactRes.reclaimedTokens} tokens reclaimed) and retrying.`);
