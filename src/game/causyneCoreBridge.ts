@@ -171,6 +171,7 @@ function parseStdioMcpServers(raw: unknown, cwd: string): McpServerDefinition[] 
     throw new BridgeRequestError(`Maximum ${MAX_SESSION_MCP_SERVERS} MCP servers exceeded`, 400);
   }
   const defs: McpServerDefinition[] = [];
+  const names = new Set<string>();
   for (const entry of raw) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
       throw new BridgeRequestError('Each MCP server must be an object', 400);
@@ -226,6 +227,10 @@ function parseStdioMcpServers(raw: unknown, cwd: string): McpServerDefinition[] 
     if (problem) {
       throw new BridgeRequestError(`Invalid MCP server "${def.name}": ${problem}`, 400);
     }
+    if (names.has(def.name)) {
+      throw new BridgeRequestError(`Duplicate MCP server name "${def.name}"`, 400);
+    }
+    names.add(def.name);
     defs.push(def);
   }
   return defs;
