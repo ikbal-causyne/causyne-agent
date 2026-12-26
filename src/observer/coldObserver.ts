@@ -98,7 +98,7 @@ const TESTS_CLAIM = /\b(?:all\s+)?tests?\b[^.\n]{0,40}\b(?:pass|passed|passing|g
 const BUILD_CLAIM = /\b(?:build|typecheck|types|lint|compilation)\b[^.\n]{0,40}\b(?:pass|passed|passing|clean|succeed|succeeded)\b/i;
 
 const MUTATING_TOOLS = new Set([
-  'fs_write', 'fs_edit', 'MultiEdit', 'fs_delete', 'fs_move',
+  'fs_write', 'fs_edit', 'MultiEdit', 'apply_patch', 'fs_delete', 'fs_move',
   'sysRun', 'sysRunBg', 'terminal_persistent_shell', 'gitOp',
   'write_file', 'write_to_file', 'edit_file', 'replace_file_content',
   'multi_replace_file_content', 'write', 'edit', 'multiedit', 'bash', 'execute'
@@ -460,9 +460,12 @@ export class ColdObserver {
     const lastFailure = outcomes.findLastIndex((outcome) => !outcome.success);
     const successAfterFailure = lastFailure >= 0
       && outcomes.slice(lastFailure + 1).some((outcome) => outcome.success);
+    const outcomeTargetPaths = (outcome: ToolOutcome): readonly string[] => (
+      Array.isArray(outcome.paths) && outcome.paths.length > 0 ? outcome.paths : [outcome.path || '']
+    );
     const isCodeMutation = (outcome: ToolOutcome): boolean => outcome.success
-      && ['fs_write', 'fs_edit', 'MultiEdit', 'write_file', 'write_to_file', 'edit_file', 'replace_file_content', 'multi_replace_file_content', 'write', 'edit', 'multiedit'].includes(outcome.tool)
-      && /\.(?:[cm]?[jt]sx?|py|rb|php|go|rs|java|kt|kts|swift|c|cc|cpp|h|hpp|cs|fs|sh|sql|html|css|scss|sass|vue|svelte)$/i.test(outcome.path);
+      && ['fs_write', 'fs_edit', 'MultiEdit', 'apply_patch', 'write_file', 'write_to_file', 'edit_file', 'replace_file_content', 'multi_replace_file_content', 'write', 'edit', 'multiedit'].includes(outcome.tool)
+      && outcomeTargetPaths(outcome).some((p) => /\.(?:[cm]?[jt]sx?|py|rb|php|go|rs|java|kt|kts|swift|c|cc|cpp|h|hpp|cs|fs|sh|sql|html|css|scss|sass|vue|svelte)$/i.test(p));
     const lastCodeChange = outcomes.findLastIndex(isCodeMutation);
     const checks = outcomes.slice(lastCodeChange + 1);
     const testChecks = checks.filter((outcome) => TEST_COMMAND.test(outcome.command) || TEST_COMMAND.test(outcome.tool));
@@ -471,7 +474,9 @@ export class ColdObserver {
     const hasBuildRun = buildChecks.length > 0 && buildChecks[buildChecks.length - 1]!.success;
     const isLaunch = isLaunchOnlyPrompt(turnState.userPrompt || '');
     const modifiedCode = lastCodeChange >= 0;
-    const declarativeOnly = modifiedCode && outcomes.filter(isCodeMutation).every(outcome => /\.(?:html|css)$/i.test(outcome.path));
+    const declarativeOnly = modifiedCode && outcomes.filter(isCodeMutation).every((outcome) =>
+      outcomeTargetPaths(outcome).filter(Boolean).every((p) => /\.(?:html|css)$/i.test(p))
+    );
     const hasRenderedCheck = checks.some(outcome => outcome.success && outcome.rendered === true);
     const hasDeclarativeInspection = checks.some(outcome => outcome.success
       && ['fs_read', 'read_file', 'view_file', 'read', 'cat'].includes(outcome.tool)

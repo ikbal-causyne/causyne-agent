@@ -16,6 +16,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { causyneHome } from '../utils/paths.js';
 import { atomicWriteFileSync } from '../infra/atomicWriter.js';
+import { extractPatchTargetPaths } from '../tools/applyPatch.js';
 import { computeObservationStrength, rankObservationsByStrength } from './actrRanker.js';
 import { DEFAULT_EPISODIC_BUDGET_CHARS, fitEpisodicContextToBudget } from './contextBudget.js';
 import { buildCorpusIdfMap, decideNearDuplicate, tokenizeForDedup } from './nearDuplicate.js';
@@ -73,6 +74,34 @@ export function compileToolObservation(params) {
         : rawPath;
     const relPath = rawRel ? rawRel.replace(/\\/g, '/') : '';
     const lowerTool = normalizedTool.toLowerCase();
+    // 1a. Multi-file patch mutations (apply_patch)
+    if (lowerTool === 'apply_patch' && typeof args.patch === 'string') {
+        const patchTargets = extractPatchTargetPaths(args.patch).paths
+            .map((p) => {
+            const rel = workspace && path.isAbsolute(p) ? path.relative(workspace, p) : p;
+            return rel.replace(/\\/g, '/');
+        })
+            .filter(Boolean);
+        if (patchTargets.length === 0)
+            return null;
+        const primary = patchTargets[0];
+        const summaryTargets = patchTargets.slice(0, 4).join(', ')
+            + (patchTargets.length > 4 ? ` (+${patchTargets.length - 4} more)` : '');
+        return {
+            taskId,
+            workspace,
+            type: /\b(fix|bug|patch|error|repair)\b/i.test(args.patch.slice(0, 600)) ? 'bugfix' : 'refactor',
+            title: `Patched ${summaryTargets}`,
+            subtitle: `${normalizedTool} (${patchTargets.length} file${patchTargets.length === 1 ? '' : 's'})`,
+            narrative: `Applied atomic patch across ${summaryTargets}.`,
+            facts: patchTargets.slice(0, 8).map((p) => `Modified ${p}`),
+            concepts: ['patch', path.extname(primary).replace(/^\./, '') || 'file'],
+            filesRead: [],
+            filesModified: patchTargets,
+            toolName: normalizedTool,
+            ...(params.nowMs !== undefined ? { createdAtEpochMs: params.nowMs } : {})
+        };
+    }
     // 1. File mutations (fs_write, fs_edit, MultiEdit, write_file, edit_file)
     if (['fs_write', 'fs_edit', 'multiedit', 'write_file', 'edit_file', 'replace_file_content', 'write', 'edit'].includes(lowerTool)) {
         if (!relPath)

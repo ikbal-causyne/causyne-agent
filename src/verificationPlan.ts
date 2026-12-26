@@ -44,7 +44,7 @@ export interface VerificationInput {
 }
 
 const CODE_MUTATORS = new Set([
-  'fs_write', 'fs_edit', 'MultiEdit', 'write_file', 'write_to_file', 'edit_file',
+  'fs_write', 'fs_edit', 'MultiEdit', 'apply_patch', 'write_file', 'write_to_file', 'edit_file',
   'replace_file_content', 'multi_replace_file_content', 'write', 'edit', 'multiedit'
 ]);
 const CREATIVE_MUTATORS = new Set([
@@ -83,16 +83,21 @@ function isMutation(outcome: ToolOutcome): boolean {
   return false;
 }
 
+function outcomeTargets(outcome: ToolOutcome): readonly string[] {
+  if (Array.isArray(outcome.paths) && outcome.paths.length > 0) return outcome.paths;
+  return outcome.path ? [outcome.path] : [''];
+}
+
 function domainsOf(input: VerificationInput, mutations: readonly ToolOutcome[]): VerificationDomain[] {
   const found = new Set<VerificationDomain>();
   for (const outcome of mutations) {
     const tool = outcome.tool;
-    const target = outcome.path || '';
+    const targets = outcomeTargets(outcome);
     if (isCreativeMutation(outcome)) found.add('creative');
-    else if (tool === 'document_forge' || DOCUMENT_PATH.test(target)) found.add('document');
+    else if (tool === 'document_forge' || targets.some((t) => DOCUMENT_PATH.test(t))) found.add('document');
     else if (CODE_MUTATORS.has(tool)) {
-      if (WEB_PATH.test(target)) found.add('web');
-      else if (CODE_PATH.test(target)) found.add('code');
+      if (targets.some((t) => WEB_PATH.test(t))) found.add('web');
+      if (targets.some((t) => CODE_PATH.test(t))) found.add('code');
     }
   }
   if (input.archetype === 'web_engineering' && found.has('code')) found.add('web');
@@ -102,12 +107,12 @@ function domainsOf(input: VerificationInput, mutations: readonly ToolOutcome[]):
 function after(outcomes: readonly ToolOutcome[], domain: VerificationDomain): readonly ToolOutcome[] {
   const matches = (outcome: ToolOutcome): boolean => {
     if (!isMutation(outcome)) return false;
-    const target = outcome.path || '';
+    const targets = outcomeTargets(outcome);
     switch (domain) {
       case 'creative': return isCreativeMutation(outcome);
-      case 'document': return outcome.tool === 'document_forge' || DOCUMENT_PATH.test(target);
-      case 'web': return CODE_MUTATORS.has(outcome.tool) && WEB_PATH.test(target);
-      case 'code': return CODE_MUTATORS.has(outcome.tool) && CODE_PATH.test(target);
+      case 'document': return outcome.tool === 'document_forge' || targets.some((t) => DOCUMENT_PATH.test(t));
+      case 'web': return CODE_MUTATORS.has(outcome.tool) && targets.some((t) => WEB_PATH.test(t));
+      case 'code': return CODE_MUTATORS.has(outcome.tool) && targets.some((t) => CODE_PATH.test(t));
     }
   };
   return outcomes.slice(outcomes.findLastIndex(matches) + 1);

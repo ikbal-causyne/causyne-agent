@@ -98,7 +98,7 @@ export function extractClaimedLocalUrls(text: string): string[] {
 }
 
 const FILE_MUTATION_TOOLS = new Set([
-  'fs_write', 'fs_edit', 'MultiEdit', 'fs_delete', 'fs_move',
+  'fs_write', 'fs_edit', 'MultiEdit', 'apply_patch', 'fs_delete', 'fs_move',
   'write_file', 'write_to_file', 'edit_file', 'replace_file_content',
   'multi_replace_file_content', 'write', 'edit', 'multiedit'
 ]);

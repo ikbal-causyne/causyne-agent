@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { isWithinPhysicalPath, realpathNative } from '../agent/workspaceBoundary.js';
 import { resolveUserPath } from '../utils/paths.js';
+import { extractPatchTargetPaths, parsePatchText } from '../tools/applyPatch.js';
 
 export type RiskSeverity = 'low' | 'medium' | 'high' | 'critical';
 
@@ -38,6 +39,7 @@ export interface ToolOutcome {
   exitCode: number | null;
   command: string;
   path: string;
+  paths?: string[] | undefined;
   at: number;
   rendered?: boolean;
   observedImage?: boolean;
@@ -483,6 +485,38 @@ export function scanMutation(toolName: string, args: Record<string, unknown>, co
     'edit_file', 'replace_file_content', 'multi_replace_file_content', 'edit', 'multiedit'
   ].includes(toolName)) {
     scanWrite(toolName, args, workspaceRoot, evidence);
+  } else if (toolName === 'apply_patch') {
+    const rawPatch = typeof args.patch === 'string' ? args.patch : '';
+    if (rawPatch) {
+      let scannedFromOps = false;
+      try {
+        const ops = parsePatchText(rawPatch);
+        scannedFromOps = true;
+        for (const op of ops) {
+          if (op.type === 'delete') {
+            scanDelete({ path: op.path }, workspaceRoot, evidence);
+          } else if (op.type === 'add') {
+            scanWrite('fs_write', { path: op.path, content: op.content }, workspaceRoot, evidence);
+          } else if (op.type === 'update') {
+            scanWrite('fs_edit', { path: op.path }, workspaceRoot, evidence);
+            if (op.moveTo) {
+              scanMove({ source: op.path, destination: op.moveTo }, workspaceRoot, evidence);
+            }
+          }
+        }
+      } catch {
+        scannedFromOps = false;
+      }
+      if (!scannedFromOps) {
+        const summary = extractPatchTargetPaths(rawPatch);
+        for (const targetPath of summary.paths) {
+          scanWrite('fs_edit', { path: targetPath }, workspaceRoot, evidence);
+        }
+        if (summary.hasDelete) {
+          add(evidence, 'patch-delete', 'medium', 'patch deletes one or more files', 0.8);
+        }
+      }
+    }
   } else if (toolName === 'fs_delete') {
     scanDelete(args, workspaceRoot, evidence);
   } else if (toolName === 'fs_move') {
@@ -547,6 +581,11 @@ export function outcomeFromResult(tool: string, args: Record<string, unknown>, r
       && Array.isArray(action.data?.runtimeErrors) && action.data.runtimeErrors.length === 0;
   })));
 
+  const patchPaths = tool === 'apply_patch' && typeof args.patch === 'string'
+    ? extractPatchTargetPaths(args.patch).paths.map((p) => p.slice(0, 400))
+    : [];
+  const primaryPath = (pathArgument(args) || patchPaths[0] || '').slice(0, 400);
+
   return {
     tool,
     args: boundedArgs(args),
@@ -554,7 +593,8 @@ export function outcomeFromResult(tool: string, args: Record<string, unknown>, r
     error: rawError.slice(0, 600),
     exitCode,
     command: command.slice(0, 600),
-    path: pathArgument(args).slice(0, 400),
+    path: primaryPath,
+    ...(patchPaths.length > 0 ? { paths: patchPaths } : {}),
     at,
     ...(rendered ? { rendered: true } : {}),
     ...(observedImage ? { observedImage: true } : {}),
