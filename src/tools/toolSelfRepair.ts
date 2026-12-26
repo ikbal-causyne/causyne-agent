@@ -247,6 +247,17 @@ const PARAMETER_ALIASES: Record<string, string[]> = {
     'path', 'filepath', 'filePath', 'targetFile', 'target_file',
     'fileName', 'file_name', 'file', 'target'
   ],
+  filePath: [
+    'path', 'file_path', 'filepath', 'targetFile', 'target_file',
+    'fileName', 'file_name', 'file', 'target'
+  ],
+  targetFile: [
+    'path', 'filePath', 'file_path', 'filepath', 'target_file',
+    'fileName', 'file_name', 'file', 'target'
+  ],
+  patch: [
+    'diff', 'patchText', 'patch_text', 'unified_diff', 'input', 'content'
+  ],
   command: [
     'cmd', 'bash', 'sh', 'script', 'shell', 'exec',
     'terminalCommand', 'run', 'instruction'
@@ -689,58 +700,125 @@ export function resolveParameterAliases(
   const modified = { ...args };
   const canonicalName = canonicalizeToolName(toolName);
 
+  // 0. Parse stringified JSON arrays early so item-level alias normalization can run on them
+  for (const arrayField of ['edits', 'actions', 'steps'] as const) {
+    const rawVal = modified[arrayField];
+    if (typeof rawVal === 'string') {
+      const trimmedVal = rawVal.trim();
+      if (trimmedVal.startsWith('[') && trimmedVal.endsWith(']')) {
+        try {
+          const parsedArr: unknown = JSON.parse(trimmedVal);
+          if (Array.isArray(parsedArr)) {
+            modified[arrayField] = parsedArr;
+            repairs.push(`Parsed stringified JSON array '${arrayField}' before alias resolution`);
+          }
+        } catch {
+          // Leave for downstream type coercion/validation
+        }
+      }
+    }
+  }
+
   // 1. Specialized structural healing: fs_edit vs MultiEdit
+  const EDIT_SEARCH_ALIASES = ['old_string', 'oldText', 'find', 'search', 'targetContent', 'before'] as const;
+  const EDIT_REPLACE_ALIASES = ['new_string', 'newText', 'replace', 'replacement', 'after'] as const;
+
   if (canonicalName === 'fs_edit') {
+    const hasTopSearch = modified.searchContent !== undefined
+      || EDIT_SEARCH_ALIASES.some((k) => modified[k] !== undefined);
     // If edits is missing, synthesize from top-level fields
-    if (!modified.edits && (modified.searchContent !== undefined || modified.old_string !== undefined || modified.oldText !== undefined || modified.find !== undefined)) {
-      const search = (modified.searchContent ?? modified.old_string ?? modified.oldText ?? modified.find ?? '') as string;
-      const replace = (modified.replaceContent ?? modified.new_string ?? modified.newText ?? modified.replacement ?? '') as string;
+    if (!modified.edits && hasTopSearch) {
+      const search = (
+        modified.searchContent
+        ?? modified.old_string ?? modified.oldText ?? modified.find
+        ?? modified.search ?? modified.targetContent ?? modified.before ?? ''
+      ) as string;
+      const replace = (
+        modified.replaceContent
+        ?? modified.new_string ?? modified.newText ?? modified.replace
+        ?? modified.replacement ?? modified.after ?? ''
+      ) as string;
       modified.edits = [{ searchContent: search, replaceContent: replace }];
       delete modified.searchContent;
-      delete modified.old_string;
-      delete modified.oldText;
-      delete modified.find;
       delete modified.replaceContent;
-      delete modified.new_string;
-      delete modified.newText;
-      delete modified.replacement;
+      for (const k of EDIT_SEARCH_ALIASES) delete modified[k];
+      for (const k of EDIT_REPLACE_ALIASES) delete modified[k];
       repairs.push("Synthesized 'edits' array from top-level edit parameters for 'fs_edit'");
     } else if (Array.isArray(modified.edits)) {
       modified.edits = (modified.edits as Record<string, unknown>[]).map((item) => {
         if (!item || typeof item !== 'object') return item;
         const normalizedItem = { ...item };
-        if (normalizedItem.searchContent === undefined && (normalizedItem.old_string !== undefined || normalizedItem.oldText !== undefined || normalizedItem.find !== undefined)) {
-          normalizedItem.searchContent = normalizedItem.old_string ?? normalizedItem.oldText ?? normalizedItem.find;
+        if (normalizedItem.searchContent === undefined) {
+          for (const k of EDIT_SEARCH_ALIASES) {
+            if (normalizedItem[k] !== undefined) {
+              normalizedItem.searchContent = normalizedItem[k];
+              delete normalizedItem[k];
+              break;
+            }
+          }
+        } else {
+          for (const k of EDIT_SEARCH_ALIASES) delete normalizedItem[k];
         }
-        if (normalizedItem.replaceContent === undefined && (normalizedItem.new_string !== undefined || normalizedItem.newText !== undefined || normalizedItem.replace !== undefined)) {
-          normalizedItem.replaceContent = normalizedItem.new_string ?? normalizedItem.newText ?? normalizedItem.replace;
+        if (normalizedItem.replaceContent === undefined) {
+          for (const k of EDIT_REPLACE_ALIASES) {
+            if (normalizedItem[k] !== undefined) {
+              normalizedItem.replaceContent = normalizedItem[k];
+              delete normalizedItem[k];
+              break;
+            }
+          }
+        } else {
+          for (const k of EDIT_REPLACE_ALIASES) delete normalizedItem[k];
         }
         return normalizedItem;
       });
     }
   } else if (canonicalName === 'MultiEdit') {
-    if (!modified.edits && (modified.old_string !== undefined || modified.searchContent !== undefined || modified.oldText !== undefined || modified.find !== undefined)) {
-      const search = (modified.old_string ?? modified.searchContent ?? modified.oldText ?? modified.find ?? '') as string;
-      const replace = (modified.new_string ?? modified.replaceContent ?? modified.newText ?? modified.replacement ?? '') as string;
+    const hasTopSearch = modified.old_string !== undefined
+      || modified.searchContent !== undefined
+      || EDIT_SEARCH_ALIASES.some((k) => modified[k] !== undefined);
+    if (!modified.edits && hasTopSearch) {
+      const search = (
+        modified.old_string ?? modified.searchContent ?? modified.oldText
+        ?? modified.find ?? modified.search ?? modified.targetContent ?? modified.before ?? ''
+      ) as string;
+      const replace = (
+        modified.new_string ?? modified.replaceContent ?? modified.newText
+        ?? modified.replace ?? modified.replacement ?? modified.after ?? ''
+      ) as string;
       modified.edits = [{ old_string: search, new_string: replace }];
       delete modified.searchContent;
-      delete modified.old_string;
-      delete modified.oldText;
-      delete modified.find;
       delete modified.replaceContent;
-      delete modified.new_string;
-      delete modified.newText;
-      delete modified.replacement;
+      for (const k of EDIT_SEARCH_ALIASES) delete modified[k];
+      for (const k of EDIT_REPLACE_ALIASES) delete modified[k];
       repairs.push("Synthesized 'edits' array from top-level edit parameters for 'MultiEdit'");
     } else if (Array.isArray(modified.edits)) {
       modified.edits = (modified.edits as Record<string, unknown>[]).map((item) => {
         if (!item || typeof item !== 'object') return item;
         const normalizedItem = { ...item };
-        if (normalizedItem.old_string === undefined && (normalizedItem.searchContent !== undefined || normalizedItem.oldText !== undefined || normalizedItem.find !== undefined)) {
-          normalizedItem.old_string = normalizedItem.searchContent ?? normalizedItem.oldText ?? normalizedItem.find;
+        const multiSearchAliases = ['searchContent', 'oldText', 'find', 'search', 'targetContent', 'before'] as const;
+        const multiReplaceAliases = ['replaceContent', 'newText', 'replace', 'replacement', 'after'] as const;
+        if (normalizedItem.old_string === undefined) {
+          for (const k of multiSearchAliases) {
+            if (normalizedItem[k] !== undefined) {
+              normalizedItem.old_string = normalizedItem[k];
+              delete normalizedItem[k];
+              break;
+            }
+          }
+        } else {
+          for (const k of multiSearchAliases) delete normalizedItem[k];
         }
-        if (normalizedItem.new_string === undefined && (normalizedItem.replaceContent !== undefined || normalizedItem.newText !== undefined || normalizedItem.replace !== undefined)) {
-          normalizedItem.new_string = normalizedItem.replaceContent ?? normalizedItem.newText ?? normalizedItem.replace;
+        if (normalizedItem.new_string === undefined) {
+          for (const k of multiReplaceAliases) {
+            if (normalizedItem[k] !== undefined) {
+              normalizedItem.new_string = normalizedItem[k];
+              delete normalizedItem[k];
+              break;
+            }
+          }
+        } else {
+          for (const k of multiReplaceAliases) delete normalizedItem[k];
         }
         return normalizedItem;
       });

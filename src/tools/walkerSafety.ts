@@ -8,6 +8,7 @@ import {
   isWithinPhysicalPath,
   physicalPath
 } from '../agent/workspaceBoundary.js';
+import { isOutputRecoveryRead } from '../outputRecovery.js';
 
 export interface SearchExecutionContext {
   signal?: AbortSignal | undefined;
@@ -16,6 +17,7 @@ export interface SearchExecutionContext {
   grantAllAccess?: boolean | undefined;
   parentLoop?: {
     workspaceRoot?: string | undefined;
+    messages?: ReadonlyArray<{ spillPath?: unknown } | null | undefined> | undefined;
   } | undefined;
 }
 
@@ -120,6 +122,22 @@ export function checkSearchScope(
     context.workspacePaths.length > 0 &&
     context.grantAllAccess !== true
   ) {
+    // Allow read-only search recovery over exact spilled tool output files referenced by this session.
+    if (Array.isArray(context.parentLoop?.messages)) {
+      const knownSpills = new Set<string>();
+      for (const msg of context.parentLoop.messages) {
+        if (typeof msg?.spillPath === 'string' && msg.spillPath.trim()) {
+          knownSpills.add(path.resolve(msg.spillPath));
+        }
+      }
+      if (knownSpills.size > 0 && isOutputRecoveryRead('code_search_ripgrep', resolved, knownSpills)) {
+        return {
+          allowed: true,
+          resolvedPath: resolved,
+          realPath: real
+        };
+      }
+    }
     const allowedRoots = context.workspacePaths
       .filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0)
       .map(expandHomePath);

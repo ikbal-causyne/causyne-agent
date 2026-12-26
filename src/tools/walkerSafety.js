@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { isPhysicalPathAllowed, isProtectedPhysicalPath, isWithinPhysicalPath, physicalPath } from '../agent/workspaceBoundary.js';
+import { isOutputRecoveryRead } from '../outputRecovery.js';
 export const DEFAULT_TIMEOUT_MS = 15_000;
 export const DEFAULT_MAX_DIRS = 10_000;
 export const DEFAULT_MAX_FILES = 25_000;
@@ -80,6 +81,22 @@ export function checkSearchScope(candidatePath, context) {
     if (Array.isArray(context?.workspacePaths) &&
         context.workspacePaths.length > 0 &&
         context.grantAllAccess !== true) {
+        // Allow read-only search recovery over exact spilled tool output files referenced by this session.
+        if (Array.isArray(context.parentLoop?.messages)) {
+            const knownSpills = new Set();
+            for (const msg of context.parentLoop.messages) {
+                if (typeof msg?.spillPath === 'string' && msg.spillPath.trim()) {
+                    knownSpills.add(path.resolve(msg.spillPath));
+                }
+            }
+            if (knownSpills.size > 0 && isOutputRecoveryRead('code_search_ripgrep', resolved, knownSpills)) {
+                return {
+                    allowed: true,
+                    resolvedPath: resolved,
+                    realPath: real
+                };
+            }
+        }
         const allowedRoots = context.workspacePaths
             .filter((entry) => typeof entry === 'string' && entry.trim().length > 0)
             .map(expandHomePath);
