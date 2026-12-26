@@ -13,6 +13,7 @@
  *    staleness markers for files edited or touched after delegation, stopping
  *    post-compaction blind full-file re-reads.
  */
+import { extractPatchTargetPaths } from '../tools/applyPatch.js';
 const EDIT_TOOLS = new Set([
     'fs_write',
     'fs_edit',
@@ -206,8 +207,15 @@ export function buildCompactionWorkingSetBlock(droppedMessages, options = {}) {
                 if (DELEGATING_TOOLS.has(fnName)) {
                     lastDelegationOrder = order;
                 }
-                if (EDIT_TOOLS.has(fnName) && target) {
-                    lastEditOrder.set(target, order);
+                if (EDIT_TOOLS.has(fnName)) {
+                    if (target) {
+                        lastEditOrder.set(target, order);
+                    }
+                    else if (fnName === 'apply_patch' && typeof args?.patch === 'string') {
+                        for (const patchedPath of extractPatchTargetPaths(args.patch).paths) {
+                            lastEditOrder.set(patchedPath, order);
+                        }
+                    }
                 }
             }
             continue;
@@ -217,8 +225,10 @@ export function buildCompactionWorkingSetBlock(droppedMessages, options = {}) {
             const toolName = meta?.toolName || msg.name || '';
             if (!READ_TOOLS.has(toolName) || !meta?.path)
                 continue;
+            if (typeof msg.content === 'string' && msg.content.startsWith('[decayed]'))
+                continue;
             const text = extractReadContentText(msg.content);
-            if (!text || text.length < 40)
+            if (!text || text.length < 40 || text.startsWith('[decayed]'))
                 continue;
             reads.push({
                 path: meta.path,

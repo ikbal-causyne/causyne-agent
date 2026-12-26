@@ -15,6 +15,7 @@
 
 import { createHash } from 'node:crypto';
 import { isFileMutatingTool } from '../tools/truncatedWriteGuard.js';
+import { extractPatchTargetPaths } from '../tools/applyPatch.js';
 
 export const MAX_TOOL_CALLS_PER_RESPONSE = 100;
 export const NO_PROGRESS_STOP_THRESHOLD = 40;
@@ -51,7 +52,12 @@ export type TurnProgressDecision =
 
 function stableTargetPath(args: Record<string, unknown>): string {
   const raw = args.path ?? args.file_path ?? args.target ?? '';
-  return typeof raw === 'string' ? raw.trim() : '';
+  if (typeof raw === 'string' && raw.trim()) return raw.trim();
+  if (typeof args.patch === 'string' && args.patch.trim()) {
+    const targets = extractPatchTargetPaths(args.patch).paths;
+    if (targets.length > 0) return [...targets].sort().join(',');
+  }
+  return '';
 }
 
 function editStepSignature(outcomes: readonly StepToolOutcome[]): {
@@ -81,8 +87,17 @@ function editStepSignature(outcomes: readonly StepToolOutcome[]): {
   };
 }
 
+function normalizeVolatileOutcomeText(raw: string): string {
+  return raw
+    .slice(0, 8192)
+    .replace(/\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\b/g, '<ts>')
+    .replace(/\b\d+(?:\.\d+)?\s*(?:ms|s|sec|seconds)\b/gi, '<dur>')
+    .replace(/\bpid[=:\s]+\d+\b/gi, 'pid=<pid>');
+}
+
 export class TurnProgressGuard {
   private readonly seenOutcomes = new Set<string>();
+  private readonly failedEditCountByTarget = new Map<string, number>();
   private stepsWithoutProgress = 0;
   private identicalEditStreak = 0;
   private lastIdenticalEditKey = '';
@@ -95,6 +110,7 @@ export class TurnProgressGuard {
     this.lastIdenticalEditKey = '';
     this.variedEditStreak = 0;
     this.lastVariedTargetSet = '';
+    this.failedEditCountByTarget.clear();
   }
 
   public get noProgressStreak(): number {
@@ -104,13 +120,22 @@ export class TurnProgressGuard {
   public recordStep(outcomes: readonly StepToolOutcome[]): TurnProgressDecision {
     let progressed = false;
     let hadAcceptedMutation = false;
+    let interleavedStopTarget = '';
+    let interleavedNudgeTarget = '';
 
     for (const item of outcomes) {
       const isMutation = isFileMutatingTool(item.toolName) || EXTRA_MUTATION_TOOLS.has(item.toolName);
       if (isMutation) {
+        const target = stableTargetPath(item.args) || item.toolName;
         if (!item.failed) {
           progressed = true;
           hadAcceptedMutation = true;
+          this.failedEditCountByTarget.delete(target);
+        } else {
+          const nextFailCount = (this.failedEditCountByTarget.get(target) ?? 0) + 1;
+          this.failedEditCountByTarget.set(target, nextFailCount);
+          if (nextFailCount >= FILE_EDIT_VARIED_STOP) interleavedStopTarget = target;
+          else if (nextFailCount === FILE_EDIT_VARIED_NUDGE) interleavedNudgeTarget = target;
         }
         continue;
       }
@@ -121,7 +146,7 @@ export class TurnProgressGuard {
         .update('\0')
         .update(JSON.stringify(item.args))
         .update('\0')
-        .update(item.resultText.slice(0, 8192))
+        .update(normalizeVolatileOutcomeText(item.resultText))
         .digest('base64');
       if (!this.seenOutcomes.has(digest)) {
         this.seenOutcomes.add(digest);
@@ -159,7 +184,7 @@ export class TurnProgressGuard {
               'Stopped turn because the same rejected file edit was repeated 6 times without changing disk state. Inspect the current file or switch approach and continue.'
           };
         }
-        if (this.variedEditStreak >= FILE_EDIT_VARIED_STOP) {
+        if (this.variedEditStreak >= FILE_EDIT_VARIED_STOP || interleavedStopTarget) {
           return {
             action: 'stop',
             reason: 'file_edit_loop',
@@ -175,7 +200,7 @@ export class TurnProgressGuard {
               '[EDIT LOOP RECOVERY] You repeatedly sent the exact same file edit and every attempt was rejected. Read the target file with `fs_read` to inspect its current content before making a different edit, or explain the blocker clearly.'
           };
         }
-        if (this.variedEditStreak === FILE_EDIT_VARIED_NUDGE) {
+        if (this.variedEditStreak === FILE_EDIT_VARIED_NUDGE || interleavedNudgeTarget) {
           return {
             action: 'nudge',
             reason: 'file_edit_loop',
@@ -188,6 +213,22 @@ export class TurnProgressGuard {
         this.lastIdenticalEditKey = '';
         this.variedEditStreak = 0;
         this.lastVariedTargetSet = '';
+        if (interleavedStopTarget) {
+          return {
+            action: 'stop',
+            reason: 'file_edit_loop',
+            message:
+              `Stopped turn after ${FILE_EDIT_VARIED_STOP} rejected edits to ${interleavedStopTarget} without landing a valid change. Inspect the file state and try a different strategy.`
+          };
+        }
+        if (interleavedNudgeTarget) {
+          return {
+            action: 'nudge',
+            reason: 'file_edit_loop',
+            message:
+              `[EDIT LOOP RECOVERY] Multiple edits to ${interleavedNudgeTarget} have been rejected without changing disk state. Re-read the exact target lines and change approach, or report the blocker.`
+          };
+        }
       }
     }
 

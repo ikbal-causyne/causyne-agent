@@ -4,13 +4,14 @@ import { BUILTIN_SPECIALIST_PROFILES, listAgentProfiles, loadAgentProfile, resol
 import { resolveRoute } from '../modelRouter.js';
 import { completeSubagentJournal, failSubagentJournal, startSubagentJournal } from '../subagentJournal.js';
 import { createWorktree, inspectWorktreeDiff, removeWorktree } from '../worktreeManager.js';
+import { canonicalizeToolName } from './toolSelfRepair.js';
 import { getErrorMessage, resolveToolWorkspaceRoots, sanitizeToolError, sanitizeToolText } from './toolPathSafety.js';
 const activeSubagents = new Map();
 const MAX_CONCURRENT_SUBAGENTS = 4;
 const SUBAGENT_TOOL_NAME = 'agent.subagent_orchestrate';
 const NORMALIZED_SUBAGENT_TOOL_NAME = 'agent_subagent_orchestrate';
 const MAX_RETAINED_SUBAGENTS = 32;
-const DEFAULT_TOOL_SCOPE = ['fs_read', 'fs_find', 'fs_search', 'fs_list', 'code_search_ast'];
+const DEFAULT_TOOL_SCOPE = ['fs_read', 'fs_find', 'fs_search', 'fs_list', 'code_search_ripgrep', 'code_search_ast', 'code_lsp'];
 function childTransport(parentLoop, subagentId, name) {
     return {
         get readyState() {
@@ -261,13 +262,15 @@ export const subagentOrchestrator = {
             properties: {
                 action: {
                     type: 'string',
-                    enum: ['spawn', 'list', 'list_profiles', 'kill', 'delegate_and_wait'],
-                    description: 'spawn (start in the background), list (show active subagents), list_profiles (show static user-defined agent profiles), kill (stop one), or delegate_and_wait (run and return the result).'
+                    enum: ['spawn', 'wait', 'list', 'list_profiles', 'kill', 'delegate_and_wait'],
+                    description: 'spawn (start in the background), wait (join one or more background subagents until completion or timeout), list (show active subagents), list_profiles (show static user-defined agent profiles), kill (stop one), or delegate_and_wait (run and return the result).'
                 },
                 name: { type: 'string', description: 'A short name for the subagent, e.g. Audit_Worker.' },
                 prompt: { type: 'string', description: 'The complete instruction for the subagent. It has no memory of this conversation, so it must be self-contained.' },
                 profile: { type: 'string', description: 'Optional profile name: user-defined from ~/.causyne/agents/<name>.json, or built-in specialist (explore, review, research). Its tool and budget limits cannot be widened by the call.' },
-                subagentId: { type: 'string', description: 'Target subagent for the kill action.' },
+                subagentId: { type: 'string', description: 'Target subagent for kill or wait.' },
+                subagentIds: { type: 'array', items: { type: 'string' }, description: 'Multiple target subagent IDs to join in a single wait call.' },
+                timeoutMs: { type: 'integer', description: 'Optional max wait time in milliseconds for the wait action (default 120000).' },
                 toolScope: { type: 'array', items: { type: 'string' }, description: 'Catalogue tool names the subagent may use. Defaults to read-only inspection tools. It can never receive the delegation tool itself.' },
                 maxSteps: { type: 'integer', description: 'Hard step ceiling for the subagent. Defaults to 25.' },
                 maxTokens: { type: 'integer', description: 'Hard per-task token ceiling for the subagent. Defaults to 50000.' },
@@ -292,6 +295,9 @@ export const subagentOrchestrator = {
                     toolScope: worker.toolScope,
                     startTime: worker.startTime,
                     stepsCompleted: worker.loop ? worker.loop.stepsCompleted : 0,
+                    ...(worker.worktreeId ? { worktreeId: worker.worktreeId } : {}),
+                    ...(worker.worktreeBranch ? { worktreeBranch: worker.worktreeBranch } : {}),
+                    ...(worker.worktreePath ? { worktreePath: worker.worktreePath } : {}),
                     summary: worker.summary,
                     error: worker.error
                 }));
@@ -302,6 +308,54 @@ export const subagentOrchestrator = {
                         max_concurrent_allowed: MAX_CONCURRENT_SUBAGENTS,
                         workers: list
                     }, null, 2)
+                };
+            }
+            if (action === 'wait') {
+                const requestedIds = Array.isArray(args.subagentIds) && args.subagentIds.length > 0
+                    ? args.subagentIds.filter((id) => typeof id === 'string' && id.trim().length > 0)
+                    : (typeof args.subagentId === 'string' && args.subagentId.trim()
+                        ? [args.subagentId.trim()]
+                        : [...activeSubagents.keys()]);
+                if (requestedIds.length === 0) {
+                    return { success: true, output: JSON.stringify({ timedOut: false, workers: [] }, null, 2) };
+                }
+                const targets = requestedIds
+                    .map((id) => activeSubagents.get(id) || [...activeSubagents.values()].find((w) => w.name === id))
+                    .filter((w) => Boolean(w));
+                if (targets.length === 0) {
+                    return { success: false, error: `No matching subagents found for: ${requestedIds.join(', ')}` };
+                }
+                const waitMs = typeof args.timeoutMs === 'number' && Number.isFinite(args.timeoutMs)
+                    ? Math.max(100, Math.min(300_000, Math.floor(args.timeoutMs)))
+                    : 120_000;
+                const pending = targets
+                    .filter((w) => w.status === 'running' && w.completionPromise)
+                    .map((w) => w.completionPromise.catch(() => { }));
+                let timedOut = false;
+                if (pending.length > 0) {
+                    let timer;
+                    await Promise.race([
+                        Promise.all(pending),
+                        new Promise((resolve) => {
+                            timer = setTimeout(() => { timedOut = true; resolve(); }, waitMs);
+                        })
+                    ]);
+                    if (timer)
+                        clearTimeout(timer);
+                }
+                const workers = targets.map((worker) => ({
+                    subagentId: worker.subagentId,
+                    name: worker.name,
+                    status: worker.status,
+                    ...(worker.worktreeId ? { worktreeId: worker.worktreeId } : {}),
+                    ...(worker.worktreeBranch ? { worktreeBranch: worker.worktreeBranch } : {}),
+                    ...(worker.worktreePath ? { worktreePath: worker.worktreePath } : {}),
+                    summary: worker.summary,
+                    error: worker.error
+                }));
+                return {
+                    success: true,
+                    output: JSON.stringify({ timedOut, workers }, null, 2)
                 };
             }
             if (action === 'list_profiles') {
@@ -416,14 +470,20 @@ export const subagentOrchestrator = {
             let requestedScope = Array.isArray(args.toolScope) && args.toolScope.length > 0
                 ? args.toolScope
                 : profile?.toolScope || DEFAULT_TOOL_SCOPE;
+            const normalizeScopeTool = (raw) => canonicalizeToolName(String(raw).replace(/\./g, '_'));
             if (profile) {
-                const ceiling = new Set(profile.toolScope);
-                requestedScope = requestedScope.filter((tool) => ceiling.has(String(tool).replace(/\./g, '_')));
+                const ceiling = new Set(profile.toolScope.map(normalizeScopeTool));
+                requestedScope = requestedScope
+                    .map(normalizeScopeTool)
+                    .filter((tool) => ceiling.has(tool));
                 if (requestedScope.length === 0) {
                     return { success: false, error: `Agent profile ${profile.name} permits none of the requested tools.` };
                 }
             }
-            requestedScope = [...new Set(requestedScope.map((tool) => String(tool).replace(/\./g, '_')))];
+            else {
+                requestedScope = requestedScope.map(normalizeScopeTool);
+            }
+            requestedScope = [...new Set(requestedScope)];
             const { TOOL_DEFINITIONS } = await import('./registry.js');
             const catalogue = new Set(TOOL_DEFINITIONS.map((t) => t.name));
             const unknown = requestedScope.filter((n) => !catalogue.has(n) && n !== SUBAGENT_TOOL_NAME);
@@ -506,6 +566,7 @@ export const subagentOrchestrator = {
                 pruneCompleted();
                 throw error;
             });
+            record.completionPromise = work;
             if (action === 'delegate_and_wait') {
                 try {
                     const result = await work;
@@ -549,7 +610,10 @@ export const subagentOrchestrator = {
                     status: 'running',
                     toolScope: requestedScope,
                     maxSteps: record.maxSteps,
-                    message: `Subagent [${name}] is running. Poll it with action "list"; the result appears there when it finishes.`
+                    ...(worktreeId ? { worktreeId } : {}),
+                    ...(worktreeBranch ? { worktreeBranch } : {}),
+                    ...(worktreePath ? { worktreePath } : {}),
+                    message: `Subagent [${name}] is running. Call action "wait" with subagentId/subagentIds to join when done, or "list" to inspect status.`
                 }, null, 2)
             };
         }

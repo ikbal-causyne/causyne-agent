@@ -148,6 +148,10 @@ export function buildCodexStyleSummary(
                 } else if (['fs_read', 'view_file', 'readFile'].includes(fnName)) {
                   inspectedFiles.add(target);
                 }
+              } else if (fnName === 'apply_patch' && typeof parsed.patch === 'string') {
+                for (const patchedPath of extractPatchTargetPaths(parsed.patch).paths) {
+                  modifiedFiles.add(patchedPath);
+                }
               }
 
               // Detect architectural and technology declarations
@@ -175,17 +179,31 @@ export function buildCodexStyleSummary(
 
     if (msg.role === 'tool') {
       const contentStr = typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content ?? '');
+      const MILESTONE_TOOLS = new Set([
+        'fs_write', 'fs_edit', 'MultiEdit', 'apply_patch', 'fs_delete', 'fs_move',
+        'sysRun', 'gitOp', 'code_verify_syntax', 'browser_act', 'document_forge'
+      ]);
       try {
         const parsed = JSON.parse(contentStr);
         if (parsed && typeof parsed === 'object') {
           if (parsed.success === true) {
-            if (msg.name) verifiedMilestones.add(`${msg.name} verified`);
-          } else if (parsed.success === false && parsed.error) {
-            failures.add(`${msg.name || 'tool'}: ${String(parsed.error).slice(0, 120)}`);
+            if (msg.name && MILESTONE_TOOLS.has(msg.name)) {
+              verifiedMilestones.add(`${msg.name} verified`);
+            }
+          } else if (parsed.success === false) {
+            const errPart = typeof parsed.error === 'string' ? parsed.error.slice(0, 140) : '';
+            const stderrPart = typeof parsed.stderr === 'string' ? parsed.stderr.trim().slice(-240) : '';
+            const outPart = typeof parsed.output === 'string' ? parsed.output.trim().slice(-240) : '';
+            const detail = stderrPart || (outPart && !outPart.includes(errPart) ? `${errPart} | ${outPart}` : errPart);
+            if (detail) {
+              failures.add(`${msg.name || 'tool'}: ${detail.replace(/\s+/g, ' ').slice(0, 320)}`);
+            }
           }
         }
       } catch {
-        // Plain output or decayed marker
+        if (contentStr.startsWith('[decayed]') && /reported failure/i.test(contentStr)) {
+          failures.add(`${msg.name || 'tool'}: ${contentStr.slice(0, 220)}`);
+        }
       }
     }
   }
@@ -282,6 +300,13 @@ export function compactSessionMessages(
     };
   }
 
+  // Extract working-set declaration outlines BEFORE observation decay overwrites
+  // read payloads with 1-line [decayed] stubs so file line anchors survive compaction.
+  const preDecaySplit = findSafeCompactionSplitIndex(messages, messages.length - keepRecentTurns - 1);
+  const preDecayWorkingSet = preDecaySplit >= 1
+    ? buildCompactionWorkingSetBlock(messages.slice(1, preDecaySplit + 1))
+    : '';
+
   // Pre-pass: run Observation Elision and Argument Archiving on all messages
   pruneStaleToolObservations(messages, {
     keepRecent: keepRecentTurns,
@@ -319,10 +344,13 @@ export function compactSessionMessages(
     ? messages[0].content
     : options.originalPrompt;
 
-  const structuredSummary = buildCodexStyleSummary(dropped, rootPrompt, {
+  let structuredSummary = buildCodexStyleSummary(dropped, rootPrompt, {
     activePlan: options.activePlan,
     focusHint: options.focusHint
   });
+  if (preDecayWorkingSet && !structuredSummary.includes('### Working-Set File Outlines')) {
+    structuredSummary = `${structuredSummary}\n\n${preDecayWorkingSet}`;
+  }
   const focusFooter = options.focusHint && options.focusHint.trim()
     ? `\n\nPreserved Focus Directive: ${safeDisplay(options.focusHint.trim()).slice(0, 400)}`
     : '';

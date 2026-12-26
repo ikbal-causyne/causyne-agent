@@ -10,8 +10,8 @@
 import { PACK_PLAYBOOKS, isReverseEngineeringIntent, isWebIntent } from './toolPacks.js';
 import { isMutatingToolCall, isPureSkillOrCapabilityLookup, redactSkillAndQueryLiterals } from './decisionPolicy.js';
 const INSPECTION_TOOLS = new Set([
-    'fs_read', 'fs_list', 'fs_find', 'fs_search', 'grep_search', 'code_searcher',
-    'codebase_search', 'web_search', 'web_fetch', 'browser_snapshot',
+    'fs_read', 'fs_list', 'fs_find', 'fs_search', 'grep_search', 'code_searcher', 'code_search_ripgrep',
+    'code_repo_map', 'code_lsp', 'codebase_search', 'web_search', 'web_fetch', 'browser_snapshot',
     'browser_get_dom', 'view_image', 'pdf_read', 'dir_list',
     'read', 'read_file', 'view_file', 'viewfile', 'cat', 'glob', 'grep', 'search', 'list_dir', 'ls'
 ]);
@@ -378,6 +378,9 @@ export function determineToolScope(prompt, _taskShape) {
             'fs_read',
             'fs_list',
             'fs_search',
+            'code_search_ripgrep',
+            'code_repo_map',
+            'code_lsp',
             'sysRun',
             'update_plan',
             'tool_search'

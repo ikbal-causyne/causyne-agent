@@ -262,11 +262,34 @@ export class StallGuardController {
             this._identicalStreakSig = null;
             this._identicalStreakResultHash = '';
             this._identicalStreakCount = 0;
+            this._callHistory.push({ sig: signature, resultHash: `err:${rHash}`, repeatable: false });
+            if (this._callHistory.length > STALL_GUARD_CYCLE_HISTORY) {
+                this._callHistory.shift();
+            }
             let notice = null;
-            if (this.config.warningsEnabled && count >= this.config.identicalCallWarnAfter) {
+            let decision = null;
+            const cycle = this.detectIdenticalCycle();
+            if (cycle) {
+                const { period, laps } = cycle;
+                if (this.config.warningsEnabled) {
+                    notice = `[STALL GUARD: The last ${laps} rounds repeated the same failing cycle of ${period} tool calls (ending with '${toolName}'). Change arguments or strategy instead of repeating the loop.]`;
+                }
+                if (this.config.hardStopEnabled && laps >= this.config.identicalCallHaltAfter && !this._haltDecision) {
+                    decision = {
+                        action: 'halt',
+                        code: 'identical_call_cycle_halt',
+                        message: `Stopped ${toolName}: the same failing cycle of ${period} tool calls repeated ${laps} times in a row. Change strategy or report the blocker.`,
+                        toolName,
+                        count: laps,
+                        signature
+                    };
+                    this._haltDecision = decision;
+                }
+            }
+            else if (this.config.warningsEnabled && count >= this.config.identicalCallWarnAfter) {
                 notice = `[STALL GUARD: Tool '${toolName}' with identical arguments failed ${count} times. Stop retrying unchanged; change arguments or adopt an alternative approach.]`;
             }
-            return { notice, stub: null };
+            return { notice, stub: null, ...(decision ? { decision } : {}) };
         }
         const matchesStreak = this._identicalStreakSig !== null
             && this._identicalStreakSig.toolName === signature.toolName
