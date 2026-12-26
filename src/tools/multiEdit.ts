@@ -5,6 +5,7 @@ import { atomicWriteFileSync } from '../infra/atomicWriter.js';
 import { isWithinPhysicalPath, stripWindowsExtendedPrefix } from '../agent/workspaceBoundary.js';
 import { collectActivePostEditDiagnostics, formatDiagnosticsCompact } from '../lsp/lspClient.js';
 import { applyDeterministicEdit } from './fsEdit.js';
+import { recordFileObserved } from './fileTracker.js';
 
 export interface MultiEditItem {
   old_string: string;
@@ -149,6 +150,7 @@ export const multiEdit = {
 
       // Commit the transaction atomically, preserving original file permissions
       atomicWriteFileSync(target, workingContent, { encoding: 'utf8', mode: originalMode });
+      recordFileObserved(target);
       const wsRoot = baseRoot ? path.resolve(expandHome(baseRoot)) : path.dirname(target);
       const diags = await collectActivePostEditDiagnostics(target, wsRoot, workingContent);
       const diagNote = diags.length > 0 ? `\n\n[LSP Diagnostics]\n${formatDiagnosticsCompact(diags, wsRoot)}` : '';

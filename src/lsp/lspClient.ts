@@ -828,10 +828,173 @@ process.on('exit', () => {
   lspSessionManager.killAllSync();
 });
 
+type BabelParserLike = {
+  parse: (code: string, options: Record<string, unknown>) => {
+    errors?: Array<{
+      message?: string;
+      loc?: { line?: number; column?: number };
+    }>;
+  };
+};
+
+type SyntaxTsLike = {
+  transpileModule?: (
+    input: string,
+    transpileOptions: Record<string, unknown>
+  ) => {
+    diagnostics?: Array<{
+      start?: number;
+      code?: number;
+      messageText?: string | { messageText?: string };
+      file?: { getLineAndCharacterOfPosition?: (pos: number) => { line: number; character: number } };
+    }>;
+  };
+};
+
+let cachedBabelParser: BabelParserLike | null | undefined;
+let cachedSyntaxTs: SyntaxTsLike | null | undefined;
+const FAST_SYNTAX_MAX_BYTES = 512 * 1024;
+
+async function loadFastBabelParser(): Promise<BabelParserLike | null> {
+  if (cachedBabelParser !== undefined) return cachedBabelParser;
+  try {
+    const mod = (await import('@babel/parser')) as unknown as { default?: BabelParserLike } & BabelParserLike;
+    const candidate = typeof mod?.parse === 'function' ? mod : mod?.default;
+    cachedBabelParser = candidate && typeof candidate.parse === 'function' ? candidate : null;
+  } catch {
+    cachedBabelParser = null;
+  }
+  return cachedBabelParser;
+}
+
+async function loadFastSyntaxTs(): Promise<SyntaxTsLike | null> {
+  if (cachedSyntaxTs !== undefined) return cachedSyntaxTs;
+  try {
+    const mod = (await import('typescript')) as unknown as { default?: SyntaxTsLike } & SyntaxTsLike;
+    const candidate = typeof mod?.transpileModule === 'function' ? mod : mod?.default;
+    cachedSyntaxTs = candidate && typeof candidate.transpileModule === 'function' ? candidate : null;
+  } catch {
+    cachedSyntaxTs = null;
+  }
+  return cachedSyntaxTs;
+}
+
+function lineColFromOffset(text: string, offset: number): { line: number; column: number } {
+  const clamped = Math.max(0, Math.min(offset, text.length));
+  let line = 1;
+  let lastNl = -1;
+  for (let i = 0; i < clamped; i++) {
+    if (text.charCodeAt(i) === 10) {
+      line++;
+      lastNl = i;
+    }
+  }
+  return { line, column: clamped - lastNl };
+}
+
 /**
- * Fail-open post-edit diagnostic hook. Only queries an ALREADY-ACTIVE LSP
- * session for the edited file's workspace so standard edits never incur cold
- * LSP startup latency or hang tests.
+ * Fast, zero-execution in-process syntax check used when no warm LSP server is
+ * active for the edited file so syntax mistakes surface immediately on edit.
+ */
+export async function collectFastSyntaxDiagnostics(
+  filePath: string,
+  content?: string
+): Promise<LspDiagnostic[]> {
+  if (typeof content !== 'string' || content.length === 0 || content.length > FAST_SYNTAX_MAX_BYTES) {
+    return [];
+  }
+  const ext = path.extname(filePath).toLowerCase();
+  if (ext === '.json') {
+    try {
+      JSON.parse(content);
+      return [];
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const posMatch = msg.match(/\bposition\s+(\d+)\b/i);
+      const loc = posMatch ? lineColFromOffset(content, Number(posMatch[1])) : { line: 1, column: 1 };
+      return [{
+        file: filePath,
+        line: loc.line,
+        column: loc.column,
+        severity: 'error',
+        source: 'syntax',
+        message: msg.slice(0, 240)
+      }];
+    }
+  }
+  if (!['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'].includes(ext)) {
+    return [];
+  }
+
+  const babel = await loadFastBabelParser();
+  if (babel) {
+    const plugins: string[] = ['decorators-legacy', 'importAttributes', 'topLevelAwait'];
+    if (ext === '.ts' || ext === '.mts' || ext === '.cts' || ext === '.tsx') plugins.push('typescript');
+    if (ext === '.tsx' || ext === '.jsx') plugins.push('jsx');
+    try {
+      const ast = babel.parse(content, {
+        sourceType: 'unambiguous',
+        errorRecovery: true,
+        allowReturnOutsideFunction: true,
+        plugins
+      });
+      const errs = Array.isArray(ast?.errors) ? ast.errors : [];
+      if (errs.length === 0) return [];
+      return errs.slice(0, 8).map((err) => ({
+        file: filePath,
+        line: typeof err.loc?.line === 'number' && err.loc.line > 0 ? err.loc.line : 1,
+        column: typeof err.loc?.column === 'number' && err.loc.column >= 0 ? err.loc.column + 1 : 1,
+        severity: 'error' as const,
+        source: 'syntax',
+        message: String(err.message || 'Syntax error').slice(0, 240)
+      }));
+    } catch (err: unknown) {
+      const rec = err as { message?: unknown; loc?: { line?: number; column?: number } };
+      return [{
+        file: filePath,
+        line: typeof rec?.loc?.line === 'number' && rec.loc.line > 0 ? rec.loc.line : 1,
+        column: typeof rec?.loc?.column === 'number' && rec.loc.column >= 0 ? rec.loc.column + 1 : 1,
+        severity: 'error',
+        source: 'syntax',
+        message: String(rec?.message || 'Syntax error').slice(0, 240)
+      }];
+    }
+  }
+
+  const tsMod = await loadFastSyntaxTs();
+  if (!tsMod?.transpileModule) return [];
+  try {
+    const res = tsMod.transpileModule(content, { reportDiagnostics: true, fileName: filePath });
+    const parseDiags = Array.isArray(res?.diagnostics) ? res.diagnostics : [];
+    if (parseDiags.length === 0) return [];
+    return parseDiags.slice(0, 8).map((d) => {
+      const pos = typeof d.start === 'number' ? d.start : 0;
+      const lc = typeof d.file?.getLineAndCharacterOfPosition === 'function'
+        ? d.file.getLineAndCharacterOfPosition(pos)
+        : null;
+      const loc = lc ? { line: lc.line + 1, column: lc.character + 1 } : lineColFromOffset(content, pos);
+      const rawMsg = typeof d.messageText === 'string'
+        ? d.messageText
+        : (typeof d.messageText?.messageText === 'string' ? d.messageText.messageText : 'Syntax error');
+      return {
+        file: filePath,
+        line: loc.line,
+        column: loc.column,
+        severity: 'error' as const,
+        code: typeof d.code === 'number' ? `TS${d.code}` : undefined,
+        source: 'syntax',
+        message: rawMsg.slice(0, 240)
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Fail-open post-edit diagnostic hook. Queries an ALREADY-ACTIVE LSP session
+ * when present, and falls back to an instant (<5ms) in-process syntax parser
+ * so syntax errors surface immediately without cold LSP startup latency.
  */
 export async function collectActivePostEditDiagnostics(
   filePath: string,
@@ -841,9 +1004,12 @@ export async function collectActivePostEditDiagnostics(
 ): Promise<LspDiagnostic[]> {
   try {
     const session = lspSessionManager.getExistingSessionForFile(filePath, workspaceRoot);
-    if (!session) return [];
-    const diags = await session.getDiagnostics(filePath, waitMs, content);
-    return diags.filter((d) => d.severity === 'error' || d.severity === 'warning').slice(0, 12);
+    if (session) {
+      const diags = await session.getDiagnostics(filePath, waitMs, content);
+      const filtered = diags.filter((d) => d.severity === 'error' || d.severity === 'warning').slice(0, 12);
+      if (filtered.length > 0) return filtered;
+    }
+    return await collectFastSyntaxDiagnostics(filePath, content);
   } catch {
     return [];
   }

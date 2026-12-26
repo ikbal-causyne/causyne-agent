@@ -21,6 +21,8 @@ import path from 'node:path';
 import { atomicWriteFileSync } from '../infra/atomicWriter.js';
 import { isCredentialPath } from '../sandbox.js';
 import { collectActivePostEditDiagnostics, formatDiagnosticsCompact } from '../lsp/lspClient.js';
+import { reindentReplacement } from './fsEdit.js';
+import { recordFileObserved } from './fileTracker.js';
 import {
   assertSafeWorkspaceOutput,
   resolveScopedPath,
@@ -282,22 +284,36 @@ function findContextHeaderLine(
 }
 
 function buildClosestLineHint(lines: readonly string[], expectedOld: readonly string[]): string {
-  const probe = expectedOld.find((l) => l.trim().length > 0)?.trim() ?? '';
-  if (!probe || lines.length === 0) return '';
-  const probeTokens = new Set(probe.toLowerCase().split(/[^a-z0-9_]+/).filter((t) => t.length >= 2));
+  const needleLines = expectedOld.map((l) => l.trim()).filter((l) => l.length > 0);
+  if (needleLines.length === 0 || lines.length === 0) return '';
+  const probeTokens = new Set<string>();
+  for (const nl of needleLines.slice(0, 6)) {
+    for (const tok of nl.toLowerCase().split(/[^a-z0-9_]+/)) {
+      if (tok.length >= 2) probeTokens.add(tok);
+    }
+  }
+  const windowSize = Math.min(Math.max(1, needleLines.length), 8);
+  const firstLower = needleLines[0]!.toLowerCase();
   let bestLine = -1;
   let bestScore = 0;
   for (let i = 0; i < lines.length; i++) {
     const candidate = lines[i]!.trim();
     if (!candidate) continue;
     let score = 0;
-    if (candidate.toLowerCase().includes(probe.toLowerCase()) || probe.toLowerCase().includes(candidate.toLowerCase())) {
+    const candLower = candidate.toLowerCase();
+    if (candLower.includes(firstLower) || firstLower.includes(candLower)) {
       score += 5;
     }
     if (probeTokens.size > 0) {
-      const candTokens = candidate.toLowerCase().split(/[^a-z0-9_]+/);
-      for (const tok of candTokens) {
-        if (probeTokens.has(tok)) score++;
+      const seenWindow = new Set<string>();
+      const end = Math.min(lines.length, i + windowSize);
+      for (let j = i; j < end; j++) {
+        for (const tok of lines[j]!.toLowerCase().split(/[^a-z0-9_]+/)) {
+          if (probeTokens.has(tok) && !seenWindow.has(tok)) {
+            seenWindow.add(tok);
+            score += j === i ? 2 : 1;
+          }
+        }
       }
     }
     if (score > bestScore) {
@@ -306,7 +322,13 @@ function buildClosestLineHint(lines: readonly string[], expectedOld: readonly st
     }
   }
   if (bestLine === -1 || bestScore === 0) return '';
-  return ` Closest line ${bestLine + 1}: ${JSON.stringify(lines[bestLine]!.slice(0, 140))}`;
+  const start = Math.max(0, bestLine - 2);
+  const end = Math.min(lines.length - 1, bestLine + Math.min(4, windowSize + 1));
+  const snippet = lines
+    .slice(start, end + 1)
+    .map((line, idx) => `  ${start + idx + 1}| ${line.slice(0, 140)}`)
+    .join('\n');
+  return ` Closest line ${bestLine + 1}:\n${snippet}`;
 }
 
 export function applyHunksToText(originalContent: string, hunks: readonly PatchHunk[], label: string): string {
@@ -340,6 +362,7 @@ export function applyHunksToText(originalContent: string, hunks: readonly PatchH
     }
 
     let matchIdx = -1;
+    let usedRelaxedMatch = false;
     if (hunk.endOfFile) {
       const eofPos = lines.length - expectedOld.length;
       if (eofPos >= 0) {
@@ -348,7 +371,10 @@ export function applyHunksToText(originalContent: string, hunks: readonly PatchH
           matchIdx = eofPos;
         } else {
           const relaxedEof = findAllSequenceIndices(lines, expectedOld, eofPos, true);
-          if (relaxedEof.includes(eofPos)) matchIdx = eofPos;
+          if (relaxedEof.includes(eofPos)) {
+            matchIdx = eofPos;
+            usedRelaxedMatch = true;
+          }
         }
       }
       if (matchIdx === -1) {
@@ -375,6 +401,7 @@ export function applyHunksToText(originalContent: string, hunks: readonly PatchH
       let resolved = resolveCandidate(false);
       if (resolved === -1) {
         resolved = resolveCandidate(true);
+        if (typeof resolved === 'number' && resolved >= 0) usedRelaxedMatch = true;
       }
       if (resolved === 'ambiguous') {
         const all = findAllSequenceIndices(lines, expectedOld, 0, true).map((idx) => idx + 1).slice(0, 6);
@@ -389,8 +416,11 @@ export function applyHunksToText(originalContent: string, hunks: readonly PatchH
       matchIdx = resolved;
     }
 
-    lines.splice(matchIdx, expectedOld.length, ...replacement);
-    searchCursor = matchIdx + replacement.length;
+    const finalReplacement = usedRelaxedMatch
+      ? reindentReplacement(lines.slice(matchIdx, matchIdx + expectedOld.length), expectedOld, replacement)
+      : replacement;
+    lines.splice(matchIdx, expectedOld.length, ...finalReplacement);
+    searchCursor = matchIdx + finalReplacement.length;
   }
 
   if (lines.length === 0) return '';
@@ -633,10 +663,11 @@ export const applyPatch = {
         return { success: false, error: `Patch commit failed and rolled back: ${sanitizeToolError(commitErr)}` };
       }
 
-      // Phase 3: Fail-open post-edit LSP diagnostics on written/moved targets
+      // Phase 3: Record observed files + fail-open post-edit LSP/syntax diagnostics
       const diagBlocks: string[] = [];
       for (const step of applied) {
         if (step.kind === 'delete') continue;
+        recordFileObserved(step.targetPath);
         const diags = await collectActivePostEditDiagnostics(step.targetPath, workspaceRoot, step.content);
         if (diags.length > 0) {
           diagBlocks.push(formatDiagnosticsCompact(diags, workspaceRoot));

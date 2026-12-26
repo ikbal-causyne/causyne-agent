@@ -68,10 +68,18 @@ function lineNumberAtOffset(text, offset) {
 }
 function closestLineHint(text, needle) {
     const lines = text.replace(/\r\n/g, '\n').split('\n');
-    const firstNonEmpty = needle.replace(/\r\n/g, '\n').split('\n').find((l) => l.trim().length > 0)?.trim() ?? '';
-    if (!firstNonEmpty || lines.length === 0)
+    const needleLines = needle.replace(/\r\n/g, '\n').split('\n').map((l) => l.trim()).filter((l) => l.length > 0);
+    if (needleLines.length === 0 || lines.length === 0)
         return '';
-    const probeTokens = new Set(firstNonEmpty.toLowerCase().split(/[^a-z0-9_]+/).filter((t) => t.length >= 2));
+    const probeTokens = new Set();
+    for (const nl of needleLines.slice(0, 6)) {
+        for (const tok of nl.toLowerCase().split(/[^a-z0-9_]+/)) {
+            if (tok.length >= 2)
+                probeTokens.add(tok);
+        }
+    }
+    const windowSize = Math.min(Math.max(1, needleLines.length), 8);
+    const firstLineLower = needleLines[0].toLowerCase();
     let bestLine = -1;
     let bestScore = 0;
     for (let i = 0; i < lines.length; i++) {
@@ -79,13 +87,20 @@ function closestLineHint(text, needle) {
         if (!candidate)
             continue;
         let score = 0;
-        if (candidate.toLowerCase().includes(firstNonEmpty.toLowerCase()) || firstNonEmpty.toLowerCase().includes(candidate.toLowerCase())) {
+        const candLower = candidate.toLowerCase();
+        if (candLower.includes(firstLineLower) || firstLineLower.includes(candLower)) {
             score += 5;
         }
         if (probeTokens.size > 0) {
-            for (const tok of candidate.toLowerCase().split(/[^a-z0-9_]+/)) {
-                if (probeTokens.has(tok))
-                    score++;
+            const seenWindow = new Set();
+            const end = Math.min(lines.length, i + windowSize);
+            for (let j = i; j < end; j++) {
+                for (const tok of lines[j].toLowerCase().split(/[^a-z0-9_]+/)) {
+                    if (probeTokens.has(tok) && !seenWindow.has(tok)) {
+                        seenWindow.add(tok);
+                        score += j === i ? 2 : 1;
+                    }
+                }
             }
         }
         if (score > bestScore) {
@@ -95,9 +110,15 @@ function closestLineHint(text, needle) {
     }
     if (bestLine === -1 || bestScore === 0)
         return '';
-    return ` Closest line ${bestLine + 1}: ${JSON.stringify(lines[bestLine].slice(0, 140))}`;
+    const start = Math.max(0, bestLine - 2);
+    const end = Math.min(lines.length - 1, bestLine + Math.min(4, windowSize + 1));
+    const snippet = lines
+        .slice(start, end + 1)
+        .map((line, idx) => `  ${start + idx + 1}| ${line.slice(0, 140)}`)
+        .join('\n');
+    return ` Closest line ${bestLine + 1}:\n${snippet}`;
 }
-function reindentReplacement(matchedLines, searchLines, replaceLines) {
+export function reindentReplacement(matchedLines, searchLines, replaceLines) {
     const firstNonEmptyIdx = searchLines.findIndex((l) => l.trim().length > 0);
     if (firstNonEmptyIdx === -1 || firstNonEmptyIdx >= matchedLines.length)
         return [...replaceLines];
@@ -108,7 +129,15 @@ function reindentReplacement(matchedLines, searchLines, replaceLines) {
     return replaceLines.map((line) => {
         if (!line.trim())
             return '';
-        if (searchIndent && line.startsWith(searchIndent)) {
+        if (searchIndent.length === 0) {
+            // Preserve relative inner indentation when the model omitted the outer block indent.
+            return `${fileIndent}${line}`;
+        }
+        if (line.startsWith(searchIndent)) {
+            return `${fileIndent}${line.slice(searchIndent.length)}`;
+        }
+        const lineIndent = (line.match(/^[ \t]*/) ?? [''])[0];
+        if (lineIndent.length >= searchIndent.length) {
             return `${fileIndent}${line.slice(searchIndent.length)}`;
         }
         return `${fileIndent}${line.trimStart()}`;
