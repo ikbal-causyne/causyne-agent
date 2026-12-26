@@ -24,6 +24,7 @@ import {
   type OsSandboxWrapOptions
 } from './osSandbox.js';
 import { detectShellMismatchHint } from './shellMismatchHint.js';
+import { spillToolResult } from '../outputStore.js';
 
 export interface SysRunArgs {
   command: string;
@@ -34,6 +35,8 @@ export interface SysRunArgs {
 export interface SysRunResult {
   success: boolean;
   output: string;
+  stderr?: string | undefined;
+  spillPath?: string | undefined;
   error?: string | undefined;
   exitCode: number | null;
   running?: boolean;
@@ -73,11 +76,13 @@ export interface SysRunBgResult {
  * Strips ANSI escape sequences and terminal control codes from string output.
  */
 export function stripAnsi(str: string): string {
+  // Strip OSC sequences terminated by BEL (\x07) or ST (\x1b\\), then CSI/2-byte escape sequences.
+  const withoutOsc = str.replace(/\u001B\][^\u0007\u001B]*(?:\u0007|\u001B\\)/g, '');
   const pattern = [
     '[\\u001B\\u009B][[\\]()#;?]*(?:(?:(?:(?:;[-a-zA-Z\\d\\/#&.:=?%@~_]+)*|[a-zA-Z\\d]+(?:;[-a-zA-Z\\d\\/#&.:=?%@~_]*)*)?\\u0007)',
     '(?:(?:\\d{1,4}(?:;\\d{0,4})*)?[\\dA-PR-TZcf-nq-uy=><~]))'
   ].join('|');
-  return str.replace(new RegExp(pattern, 'g'), '');
+  return withoutOsc.replace(new RegExp(pattern, 'g'), '');
 }
 
 export function resolvePortableShell(command: string): { shell: string; shellArgs: string[]; isWin: boolean } {
@@ -112,7 +117,7 @@ export function cleanSubprocessOutput(str: string): string {
  * Commands whose exit code 1 indicates a normal query result (e.g. no matches found,
  * differences found, or condition evaluated to false) rather than a system error.
  */
-export const SEARCH_COMMAND_PATTERN = /(^|\s|\||&&|;)(grep|egrep|fgrep|diff|test|which|where|cmp|pidof|pgrep)(\s|$)/;
+export const SEARCH_COMMAND_PATTERN = /(^|\s|\||&&|;)(grep|egrep|fgrep|rg|diff|test|which|where|cmp|pidof|pgrep)(\s|$)/;
 
 /**
  * Resolves an enriched environment for subprocess execution with full toolchain
@@ -242,6 +247,15 @@ export function getEnhancedEnv(baseEnv?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   } else {
     env.PATH = enrichedPath;
   }
+
+  // 4. Non-interactive defaults so git/pagers/installers never hang waiting on a TTY
+  if (env.CI === undefined) env.CI = 'true';
+  if (env.GIT_TERMINAL_PROMPT === undefined) env.GIT_TERMINAL_PROMPT = '0';
+  if (env.GCM_INTERACTIVE === undefined) env.GCM_INTERACTIVE = 'never';
+  if (env.DEBIAN_FRONTEND === undefined) env.DEBIAN_FRONTEND = 'noninteractive';
+  if (env.PAGER === undefined) env.PAGER = 'cat';
+  if (env.GIT_PAGER === undefined) env.GIT_PAGER = 'cat';
+  if (env.NO_COLOR === undefined) env.NO_COLOR = '1';
   return env;
 }
 
@@ -265,7 +279,7 @@ export function isFinalCommandSearch(rawCommand: string): boolean {
   const rawFinalCmd = pipeParts.at(-1)?.trim().replace(/["'\)\s]+$/, '') || '';
   const finalCmd = rawFinalCmd.replace(/^(?:adb\s+(?:-s\s+\S+\s+)?shell|ssh\s+\S+)\s+/i, '');
 
-  return /^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:(?:\/(?:usr\/)?bin\/)?(?:grep|egrep|fgrep|diff|test|which|where|cmp|pidof|pgrep))(?:\s|$)/.test(finalCmd);
+  return /^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:(?:\/(?:usr\/)?bin\/)?(?:grep|egrep|fgrep|rg|diff|test|which|where|cmp|pidof|pgrep))(?:\s|$)/.test(finalCmd);
 }
 
 /**
@@ -290,7 +304,7 @@ export function isPersistentServerCommand(cmd: string): boolean {
   }
   if (
     /(?:^|\s)(?:python[0-9.]*|node|deno|bun)\s/i.test(trimmed)
-    && /\b(?:server|app|main)\.(?:py|js|ts|mjs|cjs)\b/i.test(trimmed)
+    && /\b(?:server|app)\.(?:py|js|ts|mjs|cjs)\b/i.test(trimmed)
   ) {
     return true;
   }
@@ -504,18 +518,37 @@ export const sysRun = {
         }
       };
 
-      // Preserve head (first 12KB) + tail (last 38KB) so error headers at the top survive long builds
+      // Preserve head (first 12KB) + tail (last 38KB) in-memory AND retain up to 4MB
+      // raw log for full disk spill when truncated so middle compiler/test lines are never lost.
       const MAX_LENGTH = 50_000;
       const HEAD_KEEP = 12_000;
       const TAIL_KEEP = MAX_LENGTH - HEAD_KEEP;
+      const MAX_FULL_CAPTURE = 4 * 1024 * 1024;
+      const STDERR_TAIL_KEEP = 8_000;
       let outputBuffer = '';
       let headPrefix = '';
+      let stderrTail = '';
       let truncatedOutput = false;
+      const fullChunks: string[] = [];
+      let fullCaptureBytes = 0;
+      let fullCaptureOverflow = false;
       let isDetached = false;
 
-      const formatOutputBuffer = (): string => (
+      const spillFullOutputIfTruncated = (): string | undefined => {
+        if (!truncatedOutput || fullChunks.length === 0) return undefined;
+        const fullRaw = cleanSubprocessOutput(fullChunks.join(''))
+          + (fullCaptureOverflow ? '\n...[CAPTURE CAP REACHED AT 4MB]...\n' : '');
+        const spilled = spillToolResult(fullRaw, {
+          taskId: 'sysRun',
+          step: Date.now() % 100000,
+          tool: 'sysRun'
+        });
+        return spilled?.path;
+      };
+
+      const formatOutputBuffer = (spillPath?: string): string => (
         truncatedOutput
-          ? `${headPrefix}\n...[OUTPUT TRUNCATED — MIDDLE OMITTED]...\n${outputBuffer}`
+          ? `${headPrefix}\n...[OUTPUT TRUNCATED — MIDDLE OMITTED${spillPath ? `; full untruncated log saved at ${spillPath}` : ''}]...\n${outputBuffer}`
           : outputBuffer
       );
 
@@ -567,6 +600,23 @@ export const sysRun = {
           outputBuffer += '\n';
         }
         lastStream = stream;
+        if (stream === 'stderr') {
+          stderrTail += chunk;
+          if (stderrTail.length > STDERR_TAIL_KEEP) {
+            stderrTail = stderrTail.slice(stderrTail.length - STDERR_TAIL_KEEP);
+          }
+        }
+        if (!fullCaptureOverflow) {
+          if (fullCaptureBytes + chunk.length <= MAX_FULL_CAPTURE) {
+            fullChunks.push(chunk);
+            fullCaptureBytes += chunk.length;
+          } else {
+            const remaining = MAX_FULL_CAPTURE - fullCaptureBytes;
+            if (remaining > 0) fullChunks.push(chunk.slice(0, remaining));
+            fullCaptureBytes = MAX_FULL_CAPTURE;
+            fullCaptureOverflow = true;
+          }
+        }
         outputBuffer += chunk;
         if (!truncatedOutput && outputBuffer.length > MAX_LENGTH) {
           headPrefix = outputBuffer.slice(0, HEAD_KEEP);
@@ -618,29 +668,44 @@ export const sysRun = {
         settled = true;
         if (signal) signal.removeEventListener('abort', onAbort);
         if (timeoutId) clearTimeout(timeoutId);
+        if (killGraceTimer) clearTimeout(killGraceTimer);
         if (serverGraceTimer) clearTimeout(serverGraceTimer);
         resolve(result);
       };
 
       let timeoutId: NodeJS.Timeout | undefined;
+      let killGraceTimer: NodeJS.Timeout | undefined;
       if (timeoutMs > 0) {
         timeoutId = setTimeout(() => {
           if (isDetached || settled) return;
-          killChildTree(true);
-          finish({
-            success: false,
-            output: cleanSubprocessOutput(formatOutputBuffer()),
-            error: `Process timed out after ${timeoutMs}ms`,
-            exitCode: 124
-          });
+          killChildTree(false);
+          const graceMs = Math.min(350, Math.max(80, Math.floor(timeoutMs * 0.2)));
+          killGraceTimer = setTimeout(() => {
+            if (isDetached || settled) return;
+            killChildTree(true);
+            const spillPath = spillFullOutputIfTruncated();
+            const cleanStderr = stderrTail ? cleanSubprocessOutput(stderrTail).trim() : '';
+            finish({
+              success: false,
+              output: cleanSubprocessOutput(formatOutputBuffer(spillPath)),
+              ...(cleanStderr ? { stderr: cleanStderr } : {}),
+              ...(spillPath ? { spillPath } : {}),
+              error: `Process timed out after ${timeoutMs}ms`,
+              exitCode: 124
+            });
+          }, graceMs);
         }, timeoutMs);
       }
 
       child.on('error', (err: Error) => {
         if (isDetached || settled) return;
+        const spillPath = spillFullOutputIfTruncated();
+        const cleanStderr = stderrTail ? cleanSubprocessOutput(stderrTail).trim() : '';
         finish({
           success: false,
-          output: cleanSubprocessOutput(formatOutputBuffer()),
+          output: cleanSubprocessOutput(formatOutputBuffer(spillPath)),
+          ...(cleanStderr ? { stderr: cleanStderr } : {}),
+          ...(spillPath ? { spillPath } : {}),
           error: err.message,
           exitCode: 1
         });
@@ -648,12 +713,21 @@ export const sysRun = {
 
       child.on('close', (code: number | null) => {
         if (isDetached || settled) return;
-        const cleanOutput = cleanSubprocessOutput(formatOutputBuffer());
+        if (killGraceTimer) clearTimeout(killGraceTimer);
+        const spillPath = spillFullOutputIfTruncated();
+        const cleanOutput = cleanSubprocessOutput(formatOutputBuffer(spillPath));
+        const cleanStderr = stderrTail ? cleanSubprocessOutput(stderrTail).trim() : '';
         const exitCode = typeof code === 'number' ? code : 1;
 
         if (exitCode === 0) {
-          const res: SysRunResult = { success: true, output: cleanOutput, exitCode: 0 };
-          if (isIdempotent) {
+          const res: SysRunResult = {
+            success: true,
+            output: cleanOutput,
+            ...(cleanStderr ? { stderr: cleanStderr } : {}),
+            ...(spillPath ? { spillPath } : {}),
+            exitCode: 0
+          };
+          if (isIdempotent && !spillPath) {
             setCachedResult(cacheKey, {
               output: cleanOutput,
               exitCode: 0,
@@ -667,10 +741,12 @@ export const sysRun = {
           const res: SysRunResult = {
             success: true,
             output: cleanOutput || '(no matches found)',
+            ...(cleanStderr ? { stderr: cleanStderr } : {}),
+            ...(spillPath ? { spillPath } : {}),
             exitCode: 1,
             note: 'Command executed successfully with 0 search matches.'
           };
-          if (isIdempotent) {
+          if (isIdempotent && !spillPath) {
             setCachedResult(cacheKey, {
               output: res.output,
               exitCode: 1,
@@ -697,9 +773,23 @@ export const sysRun = {
             }
           }
           if (signal && signal.aborted) {
-            finish({ success: false, output: cleanOutput, error: 'Process killed by user.', exitCode: 1 });
+            finish({
+              success: false,
+              output: cleanOutput,
+              ...(cleanStderr ? { stderr: cleanStderr } : {}),
+              ...(spillPath ? { spillPath } : {}),
+              error: 'Process killed by user.',
+              exitCode: 1
+            });
           } else {
-            finish({ success: false, output: cleanOutput, error: errorMsg, exitCode });
+            finish({
+              success: false,
+              output: cleanOutput,
+              ...(cleanStderr ? { stderr: cleanStderr } : {}),
+              ...(spillPath ? { spillPath } : {}),
+              error: errorMsg,
+              exitCode
+            });
           }
         }
       });
