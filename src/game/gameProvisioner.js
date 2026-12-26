@@ -342,12 +342,14 @@ async function resolveExtractedRoot(stageDir) {
     if (inspectCandidateDir(stageDir, 'managed'))
         return stageDir;
     const children = await fs.readdir(stageDir, { withFileTypes: true });
-    const dirs = children.filter((item) => item.isDirectory());
-    if (dirs.length === 1 && dirs[0]) {
-        const nested = path.join(stageDir, dirs[0].name);
-        if (inspectCandidateDir(nested, 'managed'))
-            return nested;
-    }
+    const candidates = children
+        .filter((item) => item.isDirectory())
+        .map((item) => path.join(stageDir, item.name))
+        .filter((nested) => inspectCandidateDir(nested, 'managed') !== null);
+    if (candidates.length === 1 && candidates[0])
+        return candidates[0];
+    if (candidates.length > 1)
+        throw new Error('Extracted archive contains multiple Causyne Game runtime directories');
     throw new Error('Extracted archive does not contain a valid Causyne Game runtime (missing server.ts or package.json)');
 }
 async function assertNoEscapingSymlinks(rootDir) {
@@ -463,6 +465,9 @@ async function installGameStudioOnce(options, manifestLocation, root) {
             });
             await assertNoEscapingSymlinks(extractDir);
             const validRoot = await resolveExtractedRoot(extractDir);
+            // The selected runtime must remain self-contained after it is moved.
+            if (validRoot !== extractDir)
+                await assertNoEscapingSymlinks(validRoot);
             const candidate = inspectCandidateDir(validRoot, 'managed');
             if (!candidate?.hasNodeModules || !candidate.hasStudioBuild) {
                 throw new Error('Causyne Game archive is missing runtime dependencies or the studio build');
