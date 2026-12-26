@@ -718,6 +718,36 @@ export async function streamAnthropicMessages(
           } else if (deltaType === 'input_json_delta' && typeof delta.partial_json === 'string') {
             acc.partialJson += delta.partial_json;
           }
+          return;
+        }
+
+        if (eventType === 'content_block_stop' && typeof parsed.index === 'number') {
+          const acc = blockMap.get(parsed.index);
+          if (acc && acc.block.type === 'tool_use' && typeof acc.block.name === 'string' && acc.block.name) {
+            const rawJson = acc.partialJson.trim();
+            if (rawJson.length > 0) {
+              try {
+                const parsedArgs: unknown = JSON.parse(rawJson);
+                if (isRecord(parsedArgs)) {
+                  acc.block.input = parsedArgs;
+                  options.onToolCallReady?.({
+                    id: typeof acc.block.id === 'string' && acc.block.id ? acc.block.id : `toolu_${parsed.index}`,
+                    type: 'function',
+                    function: { name: acc.block.name, arguments: rawJson }
+                  });
+                }
+              } catch {
+                // Keep raw partial JSON intact so downstream truncated-write guards detect truncation.
+                acc.block._rawPartialJson = acc.partialJson;
+              }
+            } else if (isRecord(acc.block.input)) {
+              options.onToolCallReady?.({
+                id: typeof acc.block.id === 'string' && acc.block.id ? acc.block.id : `toolu_${parsed.index}`,
+                type: 'function',
+                function: { name: acc.block.name, arguments: JSON.stringify(acc.block.input) }
+              });
+            }
+          }
         }
       },
       options.signal,
@@ -731,9 +761,20 @@ export async function streamAnthropicMessages(
     .sort((a, b) => a[0] - b[0])
     .map(([, acc]) => {
       if (acc.block.type === 'tool_use' && acc.partialJson.trim().length > 0) {
-        const recovered = safeParseJsonObject(acc.partialJson);
-        if (Object.keys(recovered).length > 0) {
-          acc.block.input = recovered;
+        const rawJson = acc.partialJson.trim();
+        let parsedStrict: Record<string, unknown> | null = null;
+        try {
+          const candidate: unknown = JSON.parse(rawJson);
+          if (isRecord(candidate)) parsedStrict = candidate;
+        } catch {
+          parsedStrict = null;
+        }
+        if (parsedStrict && stopReason !== 'max_tokens') {
+          acc.block.input = parsedStrict;
+        } else {
+          // Never auto-balance truncated Anthropic tool_use JSON: preserve the raw prefix
+          // so selfRepairToolCall / truncatedWriteGuard rejects half-written files cleanly.
+          acc.block._rawPartialJson = acc.partialJson;
         }
       }
       return acc.block;
@@ -853,7 +894,25 @@ export async function streamGeminiGenerateContent(
             const fcPart: Record<string, unknown> = { functionCall: part.functionCall };
             const sig = typeof part.thoughtSignature === 'string' ? part.thoughtSignature : (typeof part.thought_signature === 'string' ? part.thought_signature : undefined);
             if (sig) fcPart.thoughtSignature = sig;
+            const callIdx = functionCallParts.length;
             functionCallParts.push(fcPart);
+            if (options.onToolCallReady && typeof part.functionCall.name === 'string' && part.functionCall.name) {
+              const rawId = typeof part.functionCall.id === 'string' && part.functionCall.id
+                ? part.functionCall.id
+                : `call_gemini_stream_${callIdx}`;
+              let serialized = '{}';
+              try {
+                serialized = JSON.stringify(isRecord(part.functionCall.args) ? part.functionCall.args : {});
+              } catch {
+                serialized = '{}';
+              }
+              options.onToolCallReady({
+                id: rawId,
+                type: 'function',
+                function: { name: part.functionCall.name, arguments: serialized },
+                ...(sig ? { thoughtSignature: sig } : {})
+              });
+            }
           }
         }
       },

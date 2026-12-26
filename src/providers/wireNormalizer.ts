@@ -23,6 +23,7 @@ export interface NormalizedChoiceResult {
   content: string;
   toolCalls?: ChatResponseToolCall[];
   reasoningContent?: string;
+  finishReason?: string | null;
   rawUsage: Record<string, unknown>;
 }
 
@@ -269,12 +270,16 @@ export function normalizeOpenAIChatChoiceResponse(
   let content = '';
   let reasoningContent = '';
   let rawToolCalls: unknown = undefined;
+  let finishReason: string | null = null;
 
   if (payload['reply'] !== undefined) {
     content = typeof payload['reply'] === 'string' ? payload['reply'] : '';
     rawToolCalls = payload['tool_calls'];
   } else if (Array.isArray(payload['choices']) && payload['choices'].length > 0) {
     const choice = isPlainObject(payload['choices'][0]) ? payload['choices'][0] : null;
+    if (choice && typeof choice['finish_reason'] === 'string') {
+      finishReason = choice['finish_reason'];
+    }
     const message = choice && isPlainObject(choice['message']) ? choice['message'] : null;
     if (message) {
       if (typeof message['content'] === 'string') {
@@ -315,7 +320,8 @@ export function normalizeOpenAIChatChoiceResponse(
 
   const result: NormalizedChoiceResult = {
     content,
-    rawUsage
+    rawUsage,
+    finishReason
   };
   if (toolCalls.length > 0) result.toolCalls = toolCalls;
   if (reasoningContent) result.reasoningContent = reasoningContent;
