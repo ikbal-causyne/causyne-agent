@@ -473,6 +473,20 @@ test('StdioAcpTransport clears stale Turn-1 stderr on Turn 2 and inspectPeerDiag
   const sid = await client.newSession(dir, []);
   const res1 = await client.prompt(sid, 'turn1');
   assert.equal(res1.text, 'ok1');
+  // Wait for fd 2 (stderr) pipe chunk from Turn 1 to arrive before invoking Turn 2 so Linux epoll ordering cannot deliver it after clearStderrTail().
+  if (!transport.stderrTail.includes('STALE_TURN1_STDERR')) {
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, 2000);
+      const off = transport.onStderr(() => {
+        if (transport.stderrTail.includes('STALE_TURN1_STDERR')) {
+          clearTimeout(timer);
+          off();
+          resolve();
+        }
+      });
+    });
+  }
+  assert.ok(transport.stderrTail.includes('STALE_TURN1_STDERR'));
 
   await assert.rejects(
     () => client.prompt(sid, 'turn2'),
