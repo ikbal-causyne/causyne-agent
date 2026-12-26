@@ -6,16 +6,56 @@
 .sidebar {
   width: var(--sidebar-w);
   flex: 0 0 var(--sidebar-w);
+  min-width: 0;
   height: 100%;
   background: var(--sidebar-bg);
   border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
-  transition: width 0.18s ease, transform 0.18s ease;
+  visibility: visible;
+  transition:
+    width 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    flex-basis 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-right-color 200ms ease,
+    border-right-width 220ms ease,
+    transform 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s linear 0s;
   overflow: hidden;
   z-index: 30;
 }
-.app.sidebar-collapsed .sidebar { width: 0; flex-basis: 0; border-right: 0 solid transparent; }
+.sidebar > * {
+  width: var(--sidebar-w);
+  min-width: var(--sidebar-w);
+  opacity: 1;
+  transform: translateX(0);
+  transition:
+    opacity 200ms ease 40ms,
+    transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.app.sidebar-collapsed .sidebar {
+  width: 0;
+  flex-basis: 0;
+  border-right-color: transparent;
+  border-right-width: 0;
+  pointer-events: none;
+  visibility: hidden;
+  transition:
+    width 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    flex-basis 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-right-color 160ms ease,
+    border-right-width 200ms ease,
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s linear 240ms;
+}
+.app.sidebar-collapsed .sidebar > * {
+  opacity: 0;
+  transform: translateX(-12px);
+  transition:
+    opacity 120ms ease 0s,
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
 .sidebar-head {
   height: var(--topbar-h);
   padding: 0 10px 0 12px;
@@ -282,8 +322,42 @@
 
 .usage-pill { display: none; font-size: 12px; color: var(--text-dim); padding: 0 6px; }
 .usage-pill.visible { display: inline-flex; }
-#open-sidebar-btn { display: none; }
-.app.sidebar-collapsed #open-sidebar-btn { display: inline-flex; }
+#open-sidebar-btn {
+  display: inline-flex;
+  width: 0;
+  min-width: 0;
+  padding: 0;
+  margin-right: -6px;
+  opacity: 0;
+  visibility: hidden;
+  overflow: hidden;
+  transform: translateX(-6px) scale(0.92);
+  pointer-events: none;
+  transition:
+    width 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    margin-right 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 160ms ease,
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s linear 220ms,
+    background 0.14s,
+    color 0.14s;
+}
+.app.sidebar-collapsed #open-sidebar-btn {
+  width: 32px;
+  margin-right: 0;
+  opacity: 1;
+  visibility: visible;
+  transform: translateX(0) scale(1);
+  pointer-events: auto;
+  transition:
+    width 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    margin-right 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms ease 40ms,
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s linear 0s,
+    background 0.14s,
+    color 0.14s;
+}
 
 .model-trigger {
   height: 34px;

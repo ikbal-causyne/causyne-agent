@@ -140,8 +140,15 @@ function wireModuleCallbacks() {
 function bindShellAndNavigationEvents() {
     bindThreadViewportObserver();
     dom.scrollBottomBtn.addEventListener('click', () => scrollToBottom(true, true, true));
+    const syncSidebarAriaState = () => {
+        const expanded = !dom.appEl.classList.contains('sidebar-collapsed');
+        dom.openSidebarBtn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+        dom.closeSidebarBtn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    };
+    syncSidebarAriaState();
     dom.closeSidebarBtn.addEventListener('click', () => {
         dom.appEl.classList.add('sidebar-collapsed');
+        syncSidebarAriaState();
         if (dom.appEl.classList.contains('studio-open'))
             applyStudioWidth(state.studioWidth, false);
     });
@@ -149,11 +156,13 @@ function bindShellAndNavigationEvents() {
         if (window.innerWidth <= 960 && dom.appEl.classList.contains('studio-open'))
             closeStudio();
         dom.appEl.classList.remove('sidebar-collapsed');
+        syncSidebarAriaState();
         if (dom.appEl.classList.contains('studio-open'))
             applyStudioWidth(state.studioWidth, false);
     });
     dom.sidebarBackdrop.addEventListener('click', () => {
         dom.appEl.classList.add('sidebar-collapsed');
+        syncSidebarAriaState();
         if (window.innerWidth <= 960 && dom.appEl.classList.contains('studio-open'))
             closeStudio();
     });
@@ -201,20 +210,31 @@ function bindShellAndNavigationEvents() {
         closeAllPopovers();
         openSettingsModal('diagnostics');
     });
+    const eventHitsElement = (e, el) => {
+        if (!el)
+            return false;
+        const target = e.target;
+        if (target && el.contains(target))
+            return true;
+        if (typeof e.composedPath === 'function') {
+            return e.composedPath().includes(el);
+        }
+        return false;
+    };
     document.addEventListener('click', (e) => {
         const target = e.target;
-        if (!dom.modelPopover.contains(target) && !dom.modelTriggerBtn.contains(target)
-            && !dom.plusPopover.contains(target) && !dom.plusBtn.contains(target)
-            && !dom.permPopover.contains(target) && !dom.permTriggerBtn.contains(target)
-            && !dom.browserMorePopover.contains(target) && !dom.browserMoreBtn.contains(target)
-            && !dom.mentionPopover.contains(target)
-            && !(dom.studioContextMenu && dom.studioContextMenu.contains(target))
+        if (!eventHitsElement(e, dom.modelPopover) && !eventHitsElement(e, dom.modelTriggerBtn)
+            && !eventHitsElement(e, dom.plusPopover) && !eventHitsElement(e, dom.plusBtn)
+            && !eventHitsElement(e, dom.permPopover) && !eventHitsElement(e, dom.permTriggerBtn)
+            && !eventHitsElement(e, dom.browserMorePopover) && !eventHitsElement(e, dom.browserMoreBtn)
+            && !eventHitsElement(e, dom.mentionPopover)
+            && !eventHitsElement(e, dom.studioContextMenu)
             && !isInsideCustomSelectMenu(target)) {
             closeAllPopovers();
         }
         if (dom.filesSearchSettingsPop && !dom.filesSearchSettingsPop.hidden
-            && !dom.filesSearchSettingsPop.contains(target)
-            && !(dom.filesSearchSettingsBtn && dom.filesSearchSettingsBtn.contains(target))) {
+            && !eventHitsElement(e, dom.filesSearchSettingsPop)
+            && !eventHitsElement(e, dom.filesSearchSettingsBtn)) {
             dom.filesSearchSettingsPop.hidden = true;
             dom.filesSearchSettingsBtn?.setAttribute('aria-expanded', 'false');
         }
@@ -274,6 +294,7 @@ function bindShellAndNavigationEvents() {
             if (window.innerWidth <= 960 && dom.appEl.classList.contains('sidebar-collapsed') && dom.appEl.classList.contains('studio-open'))
                 closeStudio();
             dom.appEl.classList.toggle('sidebar-collapsed');
+            syncSidebarAriaState();
             if (dom.appEl.classList.contains('studio-open'))
                 applyStudioWidth(state.studioWidth, false);
         }
