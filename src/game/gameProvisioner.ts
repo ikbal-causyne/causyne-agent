@@ -253,8 +253,12 @@ async function fetchHttpsBounded(
   throw new Error('Causyne Game download exceeded maximum redirect hops');
 }
 
+function isManifestUrl(location: string): boolean {
+  return /^(?:https?|file):/i.test(location) || /^[a-z][a-z0-9+.-]+:\/\//i.test(location);
+}
+
 async function readManifestLocation(location: string, signal?: AbortSignal): Promise<{ text: string; base: string }> {
-  if (/^http:/i.test(location)) throw new Error('Causyne Game manifest must use HTTPS or a local file');
+  if (isManifestUrl(location) && !/^(?:https|file):/i.test(location)) throw new Error('Causyne Game manifest must use HTTPS or a local file');
   if (/^https:/i.test(location)) {
     const { buffer, finalUrl } = await fetchHttpsBounded(
       location,
