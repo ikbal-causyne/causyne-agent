@@ -32,7 +32,7 @@ export function gameInstallRoot() {
 export function gameDataDir() {
     const override = process.env['CAUSYNE_GAME_DATA_DIR'];
     if (override && override.trim())
-        return path.resolve(override.trim());
+        return resolveUserPath(override);
     return path.join(causyneHome(), 'game-data');
 }
 function validVersion(value) {
@@ -125,11 +125,11 @@ function readManagedCurrentPointer() {
  */
 export function locateGameStudio(explicitDir) {
     if (explicitDir && explicitDir.trim()) {
-        return inspectCandidateDir(explicitDir.trim(), 'explicit');
+        return inspectCandidateDir(resolveUserPath(explicitDir), 'explicit');
     }
     const envDir = process.env['CAUSYNE_GAME_DIR'];
     if (envDir && envDir.trim()) {
-        const found = inspectCandidateDir(envDir.trim(), 'env');
+        const found = inspectCandidateDir(resolveUserPath(envDir), 'env');
         if (found)
             return found;
     }

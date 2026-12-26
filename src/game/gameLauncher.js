@@ -14,6 +14,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { openBrowserUrl } from '../utils/browserOpen.js';
 import { writeClipboardSync } from '../tui/clipboardSync.js';
+import { resolveUserPath } from '../utils/paths.js';
 import { defaultGameManifestUrl, gameDataDir, locateGameStudio } from './gameProvisioner.js';
 import { startCausyneCoreBridge } from './causyneCoreBridge.js';
 let activeGame = null;
@@ -206,7 +207,7 @@ async function ensureGameStudio(options, generation) {
     assertCurrentLaunch(generation);
     const located = assertRunnableInstallation(locateGameStudio(options.dir), options.dir);
     const dataDir = options.dataDir?.trim();
-    const targetDataDir = dataDir ? path.resolve(dataDir) : gameDataDir();
+    const targetDataDir = dataDir ? resolveUserPath(dataDir) : gameDataDir();
     const requestedPort = options.port ?? 0;
     if (!Number.isInteger(requestedPort) || requestedPort < 0 || requestedPort > 65535) {
         throw new RangeError('Causyne Game port must be an integer from 0 to 65535.');
@@ -316,7 +317,11 @@ async function ensureGameStudio(options, generation) {
 }
 export async function launchGameStudio(options = {}) {
     const dataDir = options.dataDir?.trim();
-    options = { ...options, dataDir: dataDir ? path.resolve(dataDir) : gameDataDir() };
+    options = {
+        ...options,
+        ...(options.dir?.trim() ? { dir: resolveUserPath(options.dir) } : {}),
+        dataDir: dataDir ? resolveUserPath(dataDir) : gameDataDir()
+    };
     // Serialize slot selection and startup, not caller-provided browser callbacks.
     const generation = launchGeneration;
     pendingStarts++;
