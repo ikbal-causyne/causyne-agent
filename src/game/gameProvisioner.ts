@@ -143,7 +143,7 @@ function inspectCandidateDir(dir: string, source: GameInstallSource): LocatedGam
 function readManagedCurrentPointer(root = gameInstallRoot()): { version: string; dir: string; sha256?: string } | null {
   const pointerFile = path.join(root, 'current.json');
   try {
-    const parsed = JSON.parse(fsSync.readFileSync(pointerFile, 'utf8')) as Record<string, unknown>;
+    const parsed = JSON.parse(fsSync.readFileSync(pointerFile, 'utf8').replace(/^\uFEFF/, '')) as Record<string, unknown>;
     if (typeof parsed.version !== 'string' || !validVersion(parsed.version)) return null;
     const versionsRoot = path.resolve(root, 'versions');
     const target = path.resolve(versionsRoot, parsed.version);
