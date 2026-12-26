@@ -390,10 +390,15 @@ export class OllamaProvider extends LLMProvider {
         const completionTokens = typeof data['eval_count'] === 'number' && Number.isFinite(data['eval_count']) && data['eval_count'] > 0
             ? data['eval_count']
             : 0;
+        const rawDoneReason = typeof data['done_reason'] === 'string' ? data['done_reason'] : null;
+        const finishReason = rawDoneReason === 'length'
+            ? 'max_tokens'
+            : (rawDoneReason ?? (data['done'] === true ? 'stop' : null));
         return {
             content,
             toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
             ...(reasoningContent ? { reasoningContent } : {}),
+            finishReason,
             usage: {
                 promptTokens,
                 completionTokens,

@@ -122,7 +122,8 @@ export class QwenByokProvider extends LLMProvider {
             ...requestOpts,
             payload: reqPayload,
             onChunk: options.onChunk,
-            onReasoningChunk: options.onReasoningChunk
+            onReasoningChunk: options.onReasoningChunk,
+            onToolCallReady: options.onToolCallReady
           })
         : await safeProviderFetchJson({
             ...requestOpts,
@@ -153,6 +154,7 @@ export class QwenByokProvider extends LLMProvider {
       content: normalized.content,
       toolCalls: normalized.toolCalls,
       reasoningContent: normalized.reasoningContent,
+      finishReason: normalized.finishReason ?? null,
       usage: this.normalizeUsage(normalized.rawUsage)
     };
   }

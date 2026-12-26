@@ -71,8 +71,15 @@ export class GeminiProvider extends LLMProvider {
                 const text = typeof msg.content === 'string'
                     ? msg.content
                     : JSON.stringify(msg.content);
-                if (text)
+                if (!text)
+                    continue;
+                if (contents.length > 0) {
+                    // Preserve chronological order and keep systemInstruction prefix cache stable.
+                    pushContent('user', [{ text: `<system-reminder>\n${text}\n</system-reminder>` }]);
+                }
+                else {
                     systemParts.push({ text });
+                }
                 continue;
             }
             const role = msg.role === 'assistant' ? 'model' : 'user';
@@ -227,7 +234,8 @@ export class GeminiProvider extends LLMProvider {
                 ...requestOpts,
                 payload: reqPayload,
                 onChunk: options.onChunk,
-                onReasoningChunk: options.onReasoningChunk
+                onReasoningChunk: options.onReasoningChunk,
+                onToolCallReady: options.onToolCallReady
             })
             : await safeProviderFetchJson({
                 ...requestOpts,
@@ -287,11 +295,18 @@ export class GeminiProvider extends LLMProvider {
                 });
             }
         }
+        const rawFinish = typeof firstCandidate.finishReason === 'string' ? firstCandidate.finishReason : null;
+        const finishReason = rawFinish === 'MAX_TOKENS'
+            ? 'max_tokens'
+            : rawFinish === 'STOP'
+                ? 'stop'
+                : rawFinish;
         const reasoningContent = (partReasoning || streamReasoning).trim();
         return {
             content: content.trim(),
             toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
             ...(reasoningContent ? { reasoningContent } : {}),
+            finishReason,
             usage: this.normalizeUsage(geminiUsageToOpenAIShape(data['usageMetadata']))
         };
     }

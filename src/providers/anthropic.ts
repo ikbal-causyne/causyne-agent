@@ -219,23 +219,26 @@ export class AnthropicProvider extends LLMProvider {
     };
 
     const allowInlineSystem = this.supportsMidConversationSystem();
+    const anchoredSystemIndices: number[] = [];
 
     for (const msg of messages) {
       if (msg.role === 'system') {
         const isMidConversation = anthropicMessages.length > 0;
         const lastEmitted = anthropicMessages[anthropicMessages.length - 1];
-        if (isMidConversation && allowInlineSystem && lastEmitted?.['role'] === 'user') {
-          anthropicMessages.push({ role: 'system', content: String(msg.content ?? '') });
+        const sysText = String(msg.content ?? '');
+        if (!sysText.trim()) continue;
+        if (isMidConversation) {
+          if (allowInlineSystem && lastEmitted?.['role'] === 'user') {
+            anthropicMessages.push({ role: 'system', content: sysText });
+          } else {
+            // Keep mid-conversation notices in chronological order without mutating the cached top system prefix.
+            pushAnthropicMessage('user', `<system-reminder>\n${sysText}\n</system-reminder>`);
+          }
           continue;
         }
 
-        const sysText = String(msg.content ?? '');
-        if (!sysText.trim()) continue;
         const block: Record<string, any> = { type: 'text', text: sysText };
-        if (msg.cacheAnchor && this.enableCaching && totalCacheBreakpoints < MAX_SYSTEM_CACHE_BREAKPOINTS) {
-          block['cache_control'] = this.cacheControl();
-          totalCacheBreakpoints++;
-        }
+        if (msg.cacheAnchor) anchoredSystemIndices.push(systemBlocks.length);
         systemBlocks.push(block);
       } else if (msg.role === 'tool') {
         let toolContent: unknown = msg.content ?? '';
@@ -290,6 +293,22 @@ export class AnthropicProvider extends LLMProvider {
           pushAnthropicMessage(clean.role, nextContent);
         } else {
           anthropicMessages.push({ ...clean, content: nextContent });
+        }
+      }
+    }
+
+    // Place up to 2 system cache breakpoints on the first AND last cache-anchored
+    // system blocks so the entire static system prefix (base prompt + tools +
+    // workspace/instructions + active skill) stays cached under Anthropic's 4-breakpoint limit.
+    if (this.enableCaching && anchoredSystemIndices.length > 0) {
+      const selectedIndices = anchoredSystemIndices.length <= MAX_SYSTEM_CACHE_BREAKPOINTS
+        ? anchoredSystemIndices
+        : [anchoredSystemIndices[0]!, anchoredSystemIndices[anchoredSystemIndices.length - 1]!];
+      for (const idx of selectedIndices) {
+        const targetBlock = systemBlocks[idx];
+        if (targetBlock && totalCacheBreakpoints < MAX_SYSTEM_CACHE_BREAKPOINTS) {
+          targetBlock['cache_control'] = this.cacheControl();
+          totalCacheBreakpoints++;
         }
       }
     }
@@ -406,7 +425,8 @@ export class AnthropicProvider extends LLMProvider {
             ...requestOpts,
             payload: reqPayload,
             onChunk: options.onChunk,
-            onReasoningChunk: options.onReasoningChunk
+            onReasoningChunk: options.onReasoningChunk,
+            onToolCallReady: options.onToolCallReady
           })
         : await safeProviderFetchJson({
             ...requestOpts,
@@ -457,16 +477,28 @@ export class AnthropicProvider extends LLMProvider {
       } else if (block.type === 'tool_use') {
         const callName = normalizeToolName(block.name || '');
         if (!callName) continue;
+        const serializedArgs = typeof block._rawPartialJson === 'string' && block._rawPartialJson.trim().length > 0
+          ? block._rawPartialJson
+          : serializeAndDecodeArguments(block.input || {}, callName, freeFormPaths);
         toolCalls.push({
           id: sanitizeProviderToolId(block.id, 'toolu', toolCalls.length),
           type: 'function',
           function: {
             name: callName,
-            arguments: serializeAndDecodeArguments(block.input || {}, callName, freeFormPaths)
+            arguments: serializedArgs
           }
         });
       }
     }
+
+    const rawStopReason = typeof data['stop_reason'] === 'string' ? data['stop_reason'] : null;
+    const finishReason = rawStopReason === 'max_tokens'
+      ? 'max_tokens'
+      : rawStopReason === 'end_turn'
+        ? 'stop'
+        : rawStopReason === 'tool_use'
+          ? 'tool_calls'
+          : rawStopReason;
 
     const rawUsage = data['usage'];
     const nonNeg = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0);
@@ -480,6 +512,7 @@ export class AnthropicProvider extends LLMProvider {
       toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
       thinkingBlocks: thinkingBlocks.length > 0 ? thinkingBlocks : undefined,
       reasoningContent: reasoningContent.trim() || undefined,
+      finishReason,
       usage: {
         promptTokens: totalPromptTokens,
         completionTokens: outputTokens,

@@ -152,13 +152,22 @@ export class OpenRouterProvider extends LLMProvider {
         }
         const basePrepared = this.prepareMessages(messages);
         const alignedByIndex = basePrepared.length === messages.length;
-        const preparedMessages = basePrepared.map((msg, idx) => {
+        const eligibleSystemAnchors = [];
+        for (let idx = 0; idx < basePrepared.length; idx++) {
+            const msg = basePrepared[idx];
             if (supportsExplicitCacheControl
-                && alignedByIndex
-                && cacheAnchorIndices.has(idx)
                 && msg?.role === 'system'
                 && typeof msg.content === 'string'
-                && msg.content.length >= 1024) {
+                && msg.content.length >= 1024
+                && (!alignedByIndex || cacheAnchorIndices.has(idx) || cacheAnchorIndices.size === 0)) {
+                eligibleSystemAnchors.push(idx);
+            }
+        }
+        const selectedSystemAnchors = new Set(eligibleSystemAnchors.length <= 2
+            ? eligibleSystemAnchors
+            : [eligibleSystemAnchors[0], eligibleSystemAnchors[eligibleSystemAnchors.length - 1]]);
+        const preparedMessages = basePrepared.map((msg, idx) => {
+            if (selectedSystemAnchors.has(idx)) {
                 return {
                     ...msg,
                     content: [{ type: 'text', text: msg.content, cache_control: { type: 'ephemeral' } }]
@@ -166,6 +175,30 @@ export class OpenRouterProvider extends LLMProvider {
             }
             return msg;
         });
+        // Rolling conversation-history cache breakpoint on the latest user turn
+        if (supportsExplicitCacheControl && preparedMessages.length >= 2) {
+            for (let i = preparedMessages.length - 1; i >= 0; i--) {
+                const candidate = preparedMessages[i];
+                if (candidate?.role !== 'user')
+                    continue;
+                if (typeof candidate.content === 'string' && candidate.content.trim().length > 0) {
+                    preparedMessages[i] = {
+                        ...candidate,
+                        content: [{ type: 'text', text: candidate.content, cache_control: { type: 'ephemeral' } }]
+                    };
+                    break;
+                }
+                if (Array.isArray(candidate.content) && candidate.content.length > 0) {
+                    const cloned = candidate.content.map((block) => (block && typeof block === 'object' ? { ...block } : block));
+                    const lastBlock = cloned[cloned.length - 1];
+                    if (lastBlock && typeof lastBlock === 'object' && !lastBlock.cache_control) {
+                        lastBlock.cache_control = { type: 'ephemeral' };
+                        preparedMessages[i] = { ...candidate, content: cloned };
+                        break;
+                    }
+                }
+            }
+        }
         const shouldStream = wantsStreaming(options);
         const hasTools = Boolean(options.tools && Array.isArray(options.tools) && options.tools.length > 0);
         let adaptedTools;
@@ -174,6 +207,12 @@ export class OpenRouterProvider extends LLMProvider {
             const scanReport = scanAndAdaptToolsForProvider(options.tools, 'openai');
             adaptedTools = scanReport.adaptedTools;
             freeFormPaths = scanReport.freeFormPaths;
+            if (supportsExplicitCacheControl && Array.isArray(adaptedTools) && adaptedTools.length > 0) {
+                const lastTool = adaptedTools[adaptedTools.length - 1];
+                if (lastTool && typeof lastTool === 'object') {
+                    adaptedTools[adaptedTools.length - 1] = { ...lastTool, cache_control: { type: 'ephemeral' } };
+                }
+            }
         }
         const headers = {
             'Content-Type': 'application/json',
@@ -393,6 +432,7 @@ export class OpenRouterProvider extends LLMProvider {
             content: normalized.content,
             toolCalls: normalized.toolCalls,
             reasoningContent: normalized.reasoningContent,
+            finishReason: normalized.finishReason ?? null,
             usage
         };
     }
@@ -425,6 +465,7 @@ export class OpenRouterProvider extends LLMProvider {
             }
         };
         const toolCallsMap = new Map();
+        const emittedReadyToolIndices = new Set();
         let rawUsage = null;
         const processLine = (line) => {
             const stripped = line.charCodeAt(0) === 0xfeff ? line.slice(1) : line;
@@ -513,6 +554,24 @@ export class OpenRouterProvider extends LLMProvider {
                             }
                             let existing = toolCallsMap.get(idx);
                             if (!existing) {
+                                if (options.onToolCallReady && toolCallsMap.size > 0) {
+                                    const prevIdx = Math.max(...toolCallsMap.keys());
+                                    const prevEntry = toolCallsMap.get(prevIdx);
+                                    if (prevEntry && prevEntry.name && !emittedReadyToolIndices.has(prevIdx)) {
+                                        emittedReadyToolIndices.add(prevIdx);
+                                        const normalizedName = normalizeToolName(prevEntry.name);
+                                        if (normalizedName) {
+                                            options.onToolCallReady({
+                                                id: prevEntry.id,
+                                                type: 'function',
+                                                function: {
+                                                    name: normalizedName,
+                                                    arguments: serializeAndDecodeArguments(prevEntry.arguments || '{}', normalizedName, freeFormPaths)
+                                                }
+                                            });
+                                        }
+                                    }
+                                }
                                 existing = { id: sanitizeProviderToolId(tc.id, 'call_openrouter', idx), name: '', arguments: '' };
                                 toolCallsMap.set(idx, existing);
                             }
