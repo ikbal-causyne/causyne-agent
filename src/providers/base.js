@@ -4,6 +4,7 @@ import { canonicalModelId } from '../modelIds.js';
 const INTERNAL_MESSAGE_FIELDS = [
     'cacheAnchor',
     'spillPath',
+    'isRecoveryRead',
     'causyne_synthetic_no_final',
     'external_actions'
 ];

@@ -93,6 +93,7 @@ export interface ChatOptions {
 const INTERNAL_MESSAGE_FIELDS: readonly string[] = [
   'cacheAnchor',
   'spillPath',
+  'isRecoveryRead',
   'causyne_synthetic_no_final',
   'external_actions'
 ];

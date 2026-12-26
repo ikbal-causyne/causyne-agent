@@ -6,6 +6,7 @@ export interface ToolObservation {
   name?: string;
   content: unknown;
   spillPath?: string;
+  isRecoveryRead?: boolean;
   tool_call_id?: string;
   tool_calls?: Array<{ id?: string; function?: { name?: string; arguments?: unknown } }>;
 }
@@ -68,21 +69,43 @@ export interface ObservationPruneResult {
  */
 export function shortenOversizedToolObservations(
   messages: ToolObservation[],
-  options: { threshold?: number; taskId?: string } = {}
+  options: {
+    threshold?: number;
+    taskId?: string;
+    preserveRecent?: number;
+    fsReadThreshold?: number;
+    skipRecoveryReads?: boolean;
+  } = {}
 ): ObservationPruneResult {
   const explicitThreshold = options.threshold !== undefined ? Math.max(1, options.threshold) : undefined;
+  const fsReadThreshold = options.fsReadThreshold !== undefined ? Math.max(1, options.fsReadThreshold) : 2500;
+  const preserveRecent = Math.max(0, options.preserveRecent ?? 0);
+  const skipRecoveryReads = options.skipRecoveryReads === true;
   const thresholdFor = (toolName?: string): number => {
     if (explicitThreshold !== undefined) return explicitThreshold;
     if (toolName === 'fs_read_skill') return 16000;
+    if (toolName === 'fs_read') return fsReadThreshold;
     if (toolName === 'tool_search') return 8000;
     return 2500;
   };
+  const protectedIndices = new Set<number>();
+  if (preserveRecent > 0) {
+    let remaining = preserveRecent;
+    for (let i = messages.length - 1; i >= 0 && remaining > 0; i--) {
+      if (messages[i]?.role === 'tool') {
+        protectedIndices.add(i);
+        remaining--;
+      }
+    }
+  }
   let pruned = 0;
   let reclaimedChars = 0;
   let spillFailures = 0;
   for (let index = 0; index < messages.length; index++) {
+    if (protectedIndices.has(index)) continue;
     const message = messages[index];
     if (!message || message.role !== 'tool' || typeof message.content !== 'string') continue;
+    if (skipRecoveryReads && message.isRecoveryRead === true) continue;
     const original = message.content;
     const threshold = thresholdFor(message.name);
     if (original.length <= threshold || original.startsWith(MARKER)) continue;
