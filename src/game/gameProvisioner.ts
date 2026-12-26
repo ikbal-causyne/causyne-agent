@@ -140,8 +140,7 @@ function inspectCandidateDir(dir: string, source: GameInstallSource): LocatedGam
   };
 }
 
-function readManagedCurrentPointer(): { version: string; dir: string; sha256?: string } | null {
-  const root = gameInstallRoot();
+function readManagedCurrentPointer(root = gameInstallRoot()): { version: string; dir: string; sha256?: string } | null {
   const pointerFile = path.join(root, 'current.json');
   try {
     const parsed = JSON.parse(fsSync.readFileSync(pointerFile, 'utf8')) as Record<string, unknown>;
@@ -428,11 +427,13 @@ async function assertNoEscapingSymlinks(rootDir: string): Promise<void> {
  */
 export function installGameStudio(options: InstallGameStudioOptions): Promise<InstallGameStudioResult> {
   const request = { ...options, manifestUrl: options.manifestUrl?.trim() || defaultGameManifestUrl() };
+  const manifestLocation = isManifestUrl(request.manifestUrl) ? request.manifestUrl : resolveUserPath(request.manifestUrl);
+  const root = gameInstallRoot();
   const signal = request.signal;
   let cancelQueued: (() => void) | undefined;
   const result = installQueue.then(() => {
     if (cancelQueued) signal?.removeEventListener('abort', cancelQueued);
-    return installGameStudioOnce(request);
+    return installGameStudioOnce(request, manifestLocation, root);
   });
   installQueue = result.then(() => {}, () => {});
   if (!signal) return result;
@@ -455,15 +456,14 @@ export function installGameStudio(options: InstallGameStudioOptions): Promise<In
 
 let installQueue: Promise<void> = Promise.resolve();
 
-async function installGameStudioOnce(options: InstallGameStudioOptions): Promise<InstallGameStudioResult> {
+async function installGameStudioOnce(options: InstallGameStudioOptions, manifestLocation: string, root: string): Promise<InstallGameStudioResult> {
   const manifestUrl = options.manifestUrl?.trim() || defaultGameManifestUrl();
   const baseResult: InstallGameStudioResult = { success: false, manifestUrl };
   try {
     options.signal?.throwIfAborted();
-    const { manifest, base } = await parseGameManifest(manifestUrl, options.signal);
-    const root = gameInstallRoot();
+    const { manifest, base } = await parseGameManifest(manifestLocation, options.signal);
     const targetDir = path.join(root, 'versions', manifest.version);
-    const current = readManagedCurrentPointer();
+    const current = readManagedCurrentPointer(root);
     const installed = current?.version === manifest.version && current.sha256 === manifest.archive.sha256
       ? inspectCandidateDir(targetDir, 'managed')
       : null;
