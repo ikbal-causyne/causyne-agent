@@ -131,16 +131,17 @@ function fuzzyMatchModelItem(item: ModelPickerItem, query: string): boolean {
   return true;
 }
 
-function getVisibleModelItems(): ModelPickerItem[] {
-  if (!state.models || !state.models.tabs) return [];
-  const tab = state.modelTab || state.models.initialTab || 'acp';
-  const rawItems = Array.isArray(state.models.tabs[tab]) ? state.models.tabs[tab] : [];
-  const q = String(state.modelQuery || '').trim();
-  if (q) {
-    return rawItems.filter((item) => !(item.value && item.value.isToggle) && fuzzyMatchModelItem(item, q));
-  }
-  if (tab !== 'acp') return rawItems;
-  const MAX_ACP = 10;
+const MAX_ACP_MODELS = 10;
+
+interface ModelListGroup {
+  key: string;
+  category: string;
+  primary: ModelPickerItem[];
+  overflow: ModelPickerItem[];
+  providerLabel: string;
+}
+
+function buildAcpModelGroups(rawItems: ModelPickerItem[]): ModelListGroup[] {
   const byPeer = new Map<string, ModelPickerItem[]>();
   const orderedPeers: string[] = [];
   for (const item of rawItems) {
@@ -153,49 +154,189 @@ function getVisibleModelItems(): ModelPickerItem[] {
     }
     list.push(item);
   }
-  const out: ModelPickerItem[] = [];
+  const groups: ModelListGroup[] = [];
   for (const key of orderedPeers) {
     const peerItems = byPeer.get(key) || [];
     const installedModels = peerItems.filter((it) => it.value?.installed && !it.value?.isToggle);
-    if (installedModels.length <= MAX_ACP) {
-      for (const it of peerItems) out.push(it);
+    if (installedModels.length <= MAX_ACP_MODELS) {
+      groups.push({
+        key,
+        category: peerItems[0]?.category || '',
+        primary: peerItems,
+        overflow: [],
+        providerLabel: peerItems[0]?.value?.providerLabel || key
+      });
       continue;
     }
-    const expanded = state.modelExpandedPeers.has(key);
-    const slice = expanded ? installedModels : installedModels.slice(0, MAX_ACP);
-    for (const it of slice) out.push(it);
     const first = installedModels[0];
-    out.push({
-      id: key + (expanded ? ':__load_less__' : ':__load_more__'),
-      label: expanded
-        ? `Show fewer (top ${MAX_ACP})`
-        : `Show ${installedModels.length - MAX_ACP} more models...`,
+    groups.push({
+      key,
       category: first?.category || '',
-      description: expanded ? 'collapse' : 'expand',
-      value: {
-        type: 'toggle',
-        isToggle: true,
-        action: expanded ? 'collapse' : 'expand',
-        peerKey: key,
-        providerId: key,
-        modelId: '',
-        providerLabel: first?.value?.providerLabel || key,
-        installed: true,
-        isCurrent: false,
-        isConfigured: true
-      }
+      primary: installedModels.slice(0, MAX_ACP_MODELS),
+      overflow: installedModels.slice(MAX_ACP_MODELS),
+      providerLabel: first?.value?.providerLabel || key
     });
+  }
+  return groups;
+}
+
+function makeToggleItem(group: ModelListGroup, expanded: boolean): ModelPickerItem {
+  return {
+    id: group.key + (expanded ? ':__load_less__' : ':__load_more__'),
+    label: expanded
+      ? `Show fewer (top ${MAX_ACP_MODELS})`
+      : `Show ${group.overflow.length} more models...`,
+    category: group.category,
+    description: expanded ? 'collapse' : 'expand',
+    value: {
+      type: 'toggle',
+      isToggle: true,
+      action: expanded ? 'collapse' : 'expand',
+      peerKey: group.key,
+      providerId: group.key,
+      modelId: '',
+      providerLabel: group.providerLabel,
+      installed: true,
+      isCurrent: false,
+      isConfigured: true
+    }
+  };
+}
+
+function getVisibleModelItems(): ModelPickerItem[] {
+  if (!state.models || !state.models.tabs) return [];
+  const tab = state.modelTab || state.models.initialTab || 'acp';
+  const rawItems = Array.isArray(state.models.tabs[tab]) ? state.models.tabs[tab] : [];
+  const q = String(state.modelQuery || '').trim();
+  if (q) {
+    return rawItems.filter((item) => !(item.value && item.value.isToggle) && fuzzyMatchModelItem(item, q));
+  }
+  if (tab !== 'acp') return rawItems;
+  const out: ModelPickerItem[] = [];
+  for (const group of buildAcpModelGroups(rawItems)) {
+    for (const it of group.primary) out.push(it);
+    if (group.overflow.length > 0) {
+      const expanded = state.modelExpandedPeers.has(group.key);
+      if (expanded) {
+        for (const it of group.overflow) out.push(it);
+      }
+      out.push(makeToggleItem(group, expanded));
+    }
   }
   return out;
 }
 
-function activateModelPickerItem(item: ModelPickerItem | undefined): void {
+function getVisibleRowButtons(listEl: HTMLElement): HTMLButtonElement[] {
+  return Array.from(listEl.querySelectorAll<HTMLButtonElement>('.mp-row')).filter(
+    (btn) => !btn.closest('.mp-overflow-drawer:not(.is-open)')
+  );
+}
+
+function updateModelFootCount(): void {
+  const footCount = dom.modelPopover.querySelector<HTMLElement>('.mp-foot-count');
+  if (!footCount) return;
+  const items = getVisibleModelItems();
+  const selectableCount = items.filter((it) => !(it.value && (it.value.isToggle || it.value.type === 'action'))).length;
+  footCount.textContent = `${selectableCount}${selectableCount === 1 ? ' model' : ' models'}`;
+}
+
+function syncFocusedModelRow(scrollFocused: boolean): void {
+  const listEl = dom.modelPopover.querySelector<HTMLElement>('.mp-list');
+  if (!listEl) return;
+  const visibleRows = getVisibleRowButtons(listEl);
+  if (visibleRows.length === 0) {
+    state.modelSelectedIndex = 0;
+    return;
+  }
+  if (state.modelSelectedIndex < 0) state.modelSelectedIndex = 0;
+  if (state.modelSelectedIndex >= visibleRows.length) {
+    state.modelSelectedIndex = visibleRows.length - 1;
+  }
+  let focusedBtn: HTMLButtonElement | null = null;
+  visibleRows.forEach((row, idx) => {
+    const active = idx === state.modelSelectedIndex;
+    row.classList.toggle('focused', active);
+    if (active) focusedBtn = row;
+  });
+  if (scrollFocused && focusedBtn) {
+    (focusedBtn as HTMLButtonElement).scrollIntoView({ block: 'nearest' });
+  }
+}
+
+function createToggleChevronSvg(): SVGSVGElement {
+  const svgNs = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(svgNs, 'svg');
+  svg.setAttribute('class', 'mp-toggle-chevron');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS(svgNs, 'path');
+  path.setAttribute('d', 'M4 6l4 4 4-4');
+  svg.appendChild(path);
+  return svg;
+}
+
+function applyPeerDrawerState(listEl: HTMLElement, peerKey: string, expanded: boolean): boolean {
+  const drawers = Array.from(listEl.querySelectorAll<HTMLElement>('.mp-overflow-drawer'));
+  const drawer = drawers.find((el) => el.dataset.peerDrawer === peerKey);
+  const toggles = Array.from(listEl.querySelectorAll<HTMLButtonElement>('.mp-row.toggle'));
+  const toggleBtn = toggles.find((el) => el.dataset.peerToggle === peerKey);
+  if (!drawer || !toggleBtn) return false;
+
+  drawer.classList.toggle('is-open', expanded);
+  drawer.setAttribute('aria-hidden', expanded ? 'false' : 'true');
+  drawer.querySelectorAll<HTMLButtonElement>('.mp-row').forEach((row) => {
+    row.tabIndex = expanded ? 0 : -1;
+    if (!expanded) row.classList.remove('focused');
+  });
+
+  const overflowCount = Number(toggleBtn.dataset.overflowCount || '0');
+  toggleBtn.classList.toggle('is-expanded', expanded);
+  toggleBtn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+  toggleBtn.title = peerKey + (expanded ? ':__load_less__' : ':__load_more__');
+  const lbl = toggleBtn.querySelector<HTMLElement>('.mp-row-label');
+  if (lbl) {
+    lbl.textContent = expanded
+      ? `Show fewer (top ${MAX_ACP_MODELS})`
+      : `Show ${overflowCount} more models...`;
+  }
+  const st = toggleBtn.querySelector<HTMLElement>('.mp-row-status');
+  if (st) st.textContent = expanded ? 'collapse' : 'expand';
+  return true;
+}
+
+function togglePeerExpanded(peerKey: string, scrollFocused: boolean): void {
+  const nextExpanded = !state.modelExpandedPeers.has(peerKey);
+  if (nextExpanded) state.modelExpandedPeers.add(peerKey);
+  else state.modelExpandedPeers.delete(peerKey);
+
+  const listEl = dom.modelPopover.querySelector<HTMLElement>('.mp-list');
+  if (!listEl || !applyPeerDrawerState(listEl, peerKey, nextExpanded)) {
+    renderModelListOnly(scrollFocused);
+    return;
+  }
+
+  const visibleRows = getVisibleRowButtons(listEl);
+  if (nextExpanded) {
+    const drawer = Array.from(listEl.querySelectorAll<HTMLElement>('.mp-overflow-drawer'))
+      .find((el) => el.dataset.peerDrawer === peerKey);
+    const firstOverflow = drawer?.querySelector<HTMLButtonElement>('.mp-row') || null;
+    const targetIdx = firstOverflow ? visibleRows.indexOf(firstOverflow) : -1;
+    if (targetIdx >= 0) state.modelSelectedIndex = targetIdx;
+  } else {
+    const toggleBtn = Array.from(listEl.querySelectorAll<HTMLButtonElement>('.mp-row.toggle'))
+      .find((el) => el.dataset.peerToggle === peerKey) || null;
+    const targetIdx = toggleBtn ? visibleRows.indexOf(toggleBtn) : -1;
+    if (targetIdx >= 0) state.modelSelectedIndex = targetIdx;
+  }
+  updateModelFootCount();
+  syncFocusedModelRow(scrollFocused);
+}
+
+function activateModelPickerItem(item: ModelPickerItem | undefined, fromKeyboard = false): void {
   if (!item || !item.value) return;
   const v = item.value;
   if (v.isToggle && v.peerKey) {
-    if (state.modelExpandedPeers.has(v.peerKey)) state.modelExpandedPeers.delete(v.peerKey);
-    else state.modelExpandedPeers.add(v.peerKey);
-    renderModelListOnly(false);
+    togglePeerExpanded(v.peerKey, fromKeyboard);
     return;
   }
   if (v.type === 'action' && v.action === 'disconnect' && v.providerId === 'openrouter') {
@@ -237,6 +378,12 @@ function switchModelTab(nextTab: 'acp' | 'byok' | 'free'): void {
 export function ensureModelPickerShell(): void {
   if (dom.modelPopover.querySelector('.mp-head')) return;
   dom.modelPopover.textContent = '';
+  if (dom.modelPopover.dataset.clickGuardBound !== '1') {
+    dom.modelPopover.dataset.clickGuardBound = '1';
+    dom.modelPopover.addEventListener('click', (e) => {
+      e.stopPropagation();
+    });
+  }
   const head = document.createElement('div');
   head.className = 'mp-head';
   const topRow = document.createElement('div');
@@ -256,14 +403,20 @@ export function ensureModelPickerShell(): void {
     tb.setAttribute('role', 'tab');
     tb.dataset.mptab = def.id;
     tb.textContent = def.label;
-    tb.addEventListener('click', () => switchModelTab(def.id));
+    tb.addEventListener('click', (e) => {
+      e.stopPropagation();
+      switchModelTab(def.id);
+    });
     tabsEl.appendChild(tb);
   }
   const refreshBtn = document.createElement('button');
   refreshBtn.type = 'button';
   refreshBtn.className = 'mp-refresh-btn';
   refreshBtn.textContent = 'Refresh';
-  refreshBtn.addEventListener('click', () => { void loadModels('refresh'); });
+  refreshBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    void loadModels('refresh');
+  });
   topRow.appendChild(tabsEl);
   topRow.appendChild(refreshBtn);
 
@@ -297,7 +450,7 @@ export function ensureModelPickerShell(): void {
       e.preventDefault();
       if (items.length > 0) {
         state.modelSelectedIndex = (state.modelSelectedIndex + 1) % items.length;
-        renderModelListOnly(true);
+        syncFocusedModelRow(true);
       }
       return;
     }
@@ -305,7 +458,7 @@ export function ensureModelPickerShell(): void {
       e.preventDefault();
       if (items.length > 0) {
         state.modelSelectedIndex = (state.modelSelectedIndex - 1 + items.length) % items.length;
-        renderModelListOnly(true);
+        syncFocusedModelRow(true);
       }
       return;
     }
@@ -313,7 +466,7 @@ export function ensureModelPickerShell(): void {
       e.preventDefault();
       if (items.length > 0) {
         const chosen = items[Math.min(state.modelSelectedIndex, items.length - 1)];
-        activateModelPickerItem(chosen);
+        activateModelPickerItem(chosen, true);
       }
       return;
     }
@@ -346,10 +499,69 @@ export function ensureModelPickerShell(): void {
   dom.modelPopover.appendChild(footEl);
 }
 
+function createModelRowButton(
+  listEl: HTMLElement,
+  item: ModelPickerItem,
+  hiddenInDrawer = false
+): HTMLButtonElement {
+  const v = item.value || {};
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  const isCurrent = Boolean(v.isCurrent);
+  const isMuted = (v.type === 'acp' && !v.installed)
+    || ((v.type === 'byok' || v.type === 'free') && !v.isConfigured && v.providerId !== 'ollama');
+  const isDanger = v.type === 'action' && v.action === 'disconnect';
+  btn.className = 'mp-row'
+    + (isCurrent ? ' current' : '')
+    + (v.isToggle ? ' toggle' : '')
+    + (isMuted ? ' muted' : '')
+    + (isDanger ? ' danger' : '');
+  btn.title = item.id || item.label || '';
+  if (hiddenInDrawer) btn.tabIndex = -1;
+
+  const lbl = document.createElement('span');
+  lbl.className = 'mp-row-label';
+  lbl.textContent = item.label || '';
+  const st = document.createElement('span');
+  st.className = `mp-row-status${isCurrent ? ' is-active' : (v.installed && v.isConfigured ? ' is-ready' : '')}`;
+  st.textContent = item.description || '';
+  btn.appendChild(lbl);
+  if (v.isToggle) {
+    const meta = document.createElement('span');
+    meta.className = 'mp-toggle-meta';
+    meta.appendChild(st);
+    meta.appendChild(createToggleChevronSvg());
+    btn.appendChild(meta);
+  } else {
+    btn.appendChild(st);
+  }
+
+  btn.addEventListener('mouseenter', () => {
+    const visibleRows = getVisibleRowButtons(listEl);
+    const idx = visibleRows.indexOf(btn);
+    if (idx < 0 || state.modelSelectedIndex === idx) return;
+    state.modelSelectedIndex = idx;
+    visibleRows.forEach((row) => row.classList.remove('focused'));
+    btn.classList.add('focused');
+  });
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    activateModelPickerItem(item, false);
+  });
+  return btn;
+}
+
+function computeModelListSignature(tab: string, query: string, rawItems: ModelPickerItem[]): string {
+  const itemSig = rawItems.map((it) => {
+    const v = it.value || {};
+    return `${it.id || ''}|${it.label || ''}|${it.category || ''}|${it.description || ''}|${v.installed ? 1 : 0}|${v.isCurrent ? 1 : 0}|${v.isConfigured ? 1 : 0}`;
+  }).join('\n');
+  return `${tab}\u0000${query}\u0000${itemSig}`;
+}
+
 function renderModelListOnly(scrollFocused: boolean): void {
   const listEl = dom.modelPopover.querySelector<HTMLElement>('.mp-list');
   const noteEl = dom.modelPopover.querySelector<HTMLElement>('.mp-note');
-  const footCount = dom.modelPopover.querySelector<HTMLElement>('.mp-foot-count');
   if (!listEl) return;
   if (noteEl) {
     if (state.modelNotice) {
@@ -360,62 +572,83 @@ function renderModelListOnly(scrollFocused: boolean): void {
       noteEl.style.display = 'none';
     }
   }
-  listEl.textContent = '';
-  const items = getVisibleModelItems();
-  if (state.modelSelectedIndex >= items.length) state.modelSelectedIndex = Math.max(0, items.length - 1);
-  const selectableCount = items.filter((it) => !(it.value && (it.value.isToggle || it.value.type === 'action'))).length;
-  if (footCount) footCount.textContent = `${selectableCount}${selectableCount === 1 ? ' model' : ' models'}`;
-  if (items.length === 0) {
-    const empty = document.createElement('div');
-    empty.className = 'mp-empty';
-    empty.textContent = state.modelQuery ? 'No models matched your search in this tab.' : 'Loading models...';
-    listEl.appendChild(empty);
+  const tab = state.modelTab || state.models?.initialTab || 'acp';
+  const rawItems = Array.isArray(state.models?.tabs?.[tab]) ? state.models.tabs[tab] : [];
+  const q = String(state.modelQuery || '').trim();
+  const nextSig = computeModelListSignature(tab, q, rawItems);
+
+  if (listEl.dataset.renderSig === nextSig && listEl.childElementCount > 0) {
+    listEl.querySelectorAll<HTMLElement>('.mp-overflow-drawer').forEach((drawer) => {
+      const peerKey = drawer.dataset.peerDrawer || '';
+      if (peerKey) applyPeerDrawerState(listEl, peerKey, state.modelExpandedPeers.has(peerKey));
+    });
+    updateModelFootCount();
+    syncFocusedModelRow(scrollFocused);
     return;
   }
+
+  listEl.dataset.renderSig = nextSig;
+  listEl.textContent = '';
+
+  const visibleItems = getVisibleModelItems();
+  updateModelFootCount();
+  if (visibleItems.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'mp-empty';
+    empty.textContent = q ? 'No models matched your search in this tab.' : 'Loading models...';
+    listEl.appendChild(empty);
+    state.modelSelectedIndex = 0;
+    return;
+  }
+
   let currentCategory = '';
-  let focusedBtn: HTMLButtonElement | null = null;
-  items.forEach((item, idx) => {
-    if (item.category && item.category !== currentCategory) {
-      currentCategory = item.category;
+  const appendCategoryHeader = (category: string): void => {
+    if (category && category !== currentCategory) {
+      currentCategory = category;
       const cat = document.createElement('div');
       cat.className = 'mp-cat';
       cat.textContent = currentCategory;
       listEl.appendChild(cat);
     }
-    const v = item.value || {};
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    const isFocused = idx === state.modelSelectedIndex;
-    const isCurrent = Boolean(v.isCurrent);
-    const isMuted = (v.type === 'acp' && !v.installed)
-      || ((v.type === 'byok' || v.type === 'free') && !v.isConfigured && v.providerId !== 'ollama');
-    const isDanger = v.type === 'action' && v.action === 'disconnect';
-    btn.className = 'mp-row'
-      + (isFocused ? ' focused' : '')
-      + (isCurrent ? ' current' : '')
-      + (v.isToggle ? ' toggle' : '')
-      + (isMuted ? ' muted' : '')
-      + (isDanger ? ' danger' : '');
-    btn.title = item.id || item.label || '';
-    const lbl = document.createElement('span');
-    lbl.className = 'mp-row-label';
-    lbl.textContent = item.label || '';
-    const st = document.createElement('span');
-    st.className = `mp-row-status${isCurrent ? ' is-active' : (v.installed && v.isConfigured ? ' is-ready' : '')}`;
-    st.textContent = item.description || '';
-    btn.appendChild(lbl);
-    btn.appendChild(st);
-    btn.addEventListener('mouseenter', () => {
-      if (state.modelSelectedIndex === idx) return;
-      state.modelSelectedIndex = idx;
-      listEl.querySelectorAll<HTMLButtonElement>('.mp-row.focused').forEach((row) => row.classList.remove('focused'));
-      btn.classList.add('focused');
-    });
-    btn.addEventListener('click', () => activateModelPickerItem(item));
-    listEl.appendChild(btn);
-    if (isFocused) focusedBtn = btn;
-  });
-  if (scrollFocused && focusedBtn) (focusedBtn as HTMLButtonElement).scrollIntoView({ block: 'nearest' });
+  };
+
+  if (q || tab !== 'acp') {
+    for (const item of visibleItems) {
+      appendCategoryHeader(item.category || '');
+      listEl.appendChild(createModelRowButton(listEl, item, false));
+    }
+  } else {
+    for (const group of buildAcpModelGroups(rawItems)) {
+      for (const item of group.primary) {
+        appendCategoryHeader(item.category || group.category);
+        listEl.appendChild(createModelRowButton(listEl, item, false));
+      }
+      if (group.overflow.length > 0) {
+        const expanded = state.modelExpandedPeers.has(group.key);
+        const drawer = document.createElement('div');
+        drawer.className = `mp-overflow-drawer${expanded ? ' is-open' : ''}`;
+        drawer.dataset.peerDrawer = group.key;
+        drawer.setAttribute('aria-hidden', expanded ? 'false' : 'true');
+        const inner = document.createElement('div');
+        inner.className = 'mp-overflow-inner';
+        for (const extraItem of group.overflow) {
+          inner.appendChild(createModelRowButton(listEl, extraItem, !expanded));
+        }
+        drawer.appendChild(inner);
+        listEl.appendChild(drawer);
+
+        const toggleItem = makeToggleItem(group, expanded);
+        const toggleBtn = createModelRowButton(listEl, toggleItem, false);
+        toggleBtn.dataset.peerToggle = group.key;
+        toggleBtn.dataset.overflowCount = String(group.overflow.length);
+        toggleBtn.classList.toggle('is-expanded', expanded);
+        toggleBtn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+        listEl.appendChild(toggleBtn);
+      }
+    }
+  }
+
+  syncFocusedModelRow(scrollFocused);
 }
 
 export function renderModelPopover(): void {
