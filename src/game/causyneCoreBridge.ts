@@ -435,6 +435,14 @@ export async function startCausyneCoreBridge(): Promise<CausyneCoreBridgeHandle>
           sessions.set(sessionState.id, sessionState);
         }
 
+        // A session's memory is loaded once per AgentLoop. Overlapping turns
+        // would read stale history and race when persisting their messages.
+        for (const active of activeTurns.values()) {
+          if (active.sessionId === sessionState.id) {
+            sendJson(res, 409, { ok: false, error: 'A turn is already running for this thread' });
+            return;
+          }
+        }
         const turnId = `core-${crypto.randomUUID()}`;
         const turn: ActiveCoreTurn = {
           turnId,
