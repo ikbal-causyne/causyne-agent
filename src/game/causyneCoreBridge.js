@@ -48,7 +48,7 @@ function readPackageVersion() {
     try {
         const here = path.dirname(fileURLToPath(import.meta.url));
         const pkgPath = path.resolve(here, '..', '..', 'package.json');
-        const parsed = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+        const parsed = JSON.parse(fs.readFileSync(pkgPath, 'utf8').replace(/^\uFEFF/, ''));
         return typeof parsed.version === 'string' && parsed.version.trim() ? parsed.version.trim() : '0.0.0';
     }
     catch {
