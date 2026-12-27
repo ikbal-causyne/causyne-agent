@@ -161,7 +161,7 @@ function parseStdioMcpServers(raw, cwd) {
         if (typeof item.command !== 'string' || !item.command.trim()) {
             throw new BridgeRequestError('MCP server requires a non-empty command', 400);
         }
-        if (!Array.isArray(item.args) || !item.args.every((a) => typeof a === 'string')) {
+        if (item.args !== undefined && (!Array.isArray(item.args) || !item.args.every((a) => typeof a === 'string'))) {
             throw new BridgeRequestError('MCP server requires string[] args', 400);
         }
         let env;
@@ -198,7 +198,7 @@ function parseStdioMcpServers(raw, cwd) {
         const def = {
             name: item.name.trim(),
             command: item.command.trim(),
-            args: [...item.args],
+            args: Array.isArray(item.args) ? [...item.args] : [],
             cwd,
             ...(env ? { env } : {})
         };
