@@ -223,7 +223,7 @@ async function ensureGameStudio(options, generation, location) {
     if (activeGame && isProcessAlive(activeGame.child)) {
         const sameDir = activeGame.canonicalDir === canonicalDir;
         const samePort = requestedPort === 0 || activeGame.port === requestedPort;
-        if (sameDir && samePort && activeGame.canonicalDataDir === canonicalDataDir && activeGame.version === located.version) {
+        if (sameDir && samePort && activeGame.canonicalDataDir === canonicalDataDir && activeGame.version === located.version && activeGame.installRevision === located.installRevision) {
             reused = true;
         }
         else {
@@ -290,6 +290,7 @@ async function ensureGameStudio(options, generation, location) {
             dir: located.dir,
             source: located.source,
             ...(located.version ? { version: located.version } : {}),
+            ...(located.installRevision ? { installRevision: located.installRevision } : {}),
             dataDir: targetDataDir
         };
         activeGame = record;

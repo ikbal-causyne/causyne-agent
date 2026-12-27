@@ -109,7 +109,9 @@ function readManagedCurrentPointer(root = gameInstallRoot()) {
         const sha256 = typeof parsed.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(parsed.sha256)
             ? parsed.sha256.toLowerCase()
             : undefined;
-        return { version: parsed.version, dir: target, ...(sha256 ? { sha256 } : {}) };
+        const installedAt = typeof parsed.installedAt === 'string' ? parsed.installedAt : undefined;
+        const revision = sha256 || installedAt ? JSON.stringify([sha256 ?? '', installedAt ?? '']) : undefined;
+        return { version: parsed.version, dir: target, ...(sha256 ? { sha256 } : {}), ...(revision ? { revision } : {}) };
     }
     catch {
         return null;
@@ -140,7 +142,7 @@ export function locateGameStudio(explicitDir, location = snapshotGameStudioLocat
     if (managed) {
         const found = inspectCandidateDir(managed.dir, 'managed');
         if (found)
-            return found;
+            return { ...found, ...(managed.revision ? { installRevision: managed.revision } : {}) };
     }
     const sibling = path.resolve(packageRootDir(), '..', 'causyne-game');
     return inspectCandidateDir(sibling, 'sibling');

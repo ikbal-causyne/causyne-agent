@@ -34,6 +34,7 @@ export interface LocatedGameStudio {
   packageJson: string;
   source: GameInstallSource;
   version?: string | undefined;
+  installRevision?: string | undefined;
   hasStudioBuild: boolean;
   hasNodeModules: boolean;
 }
@@ -140,7 +141,7 @@ function inspectCandidateDir(dir: string, source: GameInstallSource): LocatedGam
   };
 }
 
-function readManagedCurrentPointer(root = gameInstallRoot()): { version: string; dir: string; sha256?: string } | null {
+function readManagedCurrentPointer(root = gameInstallRoot()): { version: string; dir: string; sha256?: string; revision?: string } | null {
   const pointerFile = path.join(root, 'current.json');
   try {
     const parsed = JSON.parse(fsSync.readFileSync(pointerFile, 'utf8').replace(/^\uFEFF/, '')) as Record<string, unknown>;
@@ -152,7 +153,9 @@ function readManagedCurrentPointer(root = gameInstallRoot()): { version: string;
     const sha256 = typeof parsed.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(parsed.sha256)
       ? parsed.sha256.toLowerCase()
       : undefined;
-    return { version: parsed.version, dir: target, ...(sha256 ? { sha256 } : {}) };
+    const installedAt = typeof parsed.installedAt === 'string' ? parsed.installedAt : undefined;
+    const revision = sha256 || installedAt ? JSON.stringify([sha256 ?? '', installedAt ?? '']) : undefined;
+    return { version: parsed.version, dir: target, ...(sha256 ? { sha256 } : {}), ...(revision ? { revision } : {}) };
   } catch {
     return null;
   }
@@ -189,7 +192,7 @@ export function locateGameStudio(explicitDir?: string, location = snapshotGameSt
   const managed = readManagedCurrentPointer(location.managedRoot);
   if (managed) {
     const found = inspectCandidateDir(managed.dir, 'managed');
-    if (found) return found;
+    if (found) return { ...found, ...(managed.revision ? { installRevision: managed.revision } : {}) };
   }
 
   const sibling = path.resolve(packageRootDir(), '..', 'causyne-game');

@@ -78,6 +78,7 @@ interface ActiveGameProcess {
   dir: string;
   source: GameInstallSource;
   version?: string | undefined;
+  installRevision?: string | undefined;
   dataDir: string;
 }
 
@@ -288,7 +289,7 @@ async function ensureGameStudio(options: LaunchGameStudioOptions, generation: nu
   if (activeGame && isProcessAlive(activeGame.child)) {
     const sameDir = activeGame.canonicalDir === canonicalDir;
     const samePort = requestedPort === 0 || activeGame.port === requestedPort;
-    if (sameDir && samePort && activeGame.canonicalDataDir === canonicalDataDir && activeGame.version === located.version) {
+    if (sameDir && samePort && activeGame.canonicalDataDir === canonicalDataDir && activeGame.version === located.version && activeGame.installRevision === located.installRevision) {
       reused = true;
     } else {
       await stopActiveGame();
@@ -356,6 +357,7 @@ async function ensureGameStudio(options: LaunchGameStudioOptions, generation: nu
       dir: located.dir,
       source: located.source,
       ...(located.version ? { version: located.version } : {}),
+      ...(located.installRevision ? { installRevision: located.installRevision } : {}),
       dataDir: targetDataDir
     };
     activeGame = record;
