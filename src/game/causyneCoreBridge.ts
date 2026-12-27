@@ -231,6 +231,10 @@ function parseStdioMcpServers(raw: unknown, cwd: string): McpServerDefinition[] 
       throw new BridgeRequestError(`Duplicate MCP server name "${def.name}"`, 400);
     }
     names.add(def.name);
+    if (item.enabled !== undefined && typeof item.enabled !== 'boolean') {
+      throw new BridgeRequestError('MCP server enabled must be a boolean', 400);
+    }
+    if (item.enabled === false) continue;
     defs.push(def);
   }
   return defs;
