@@ -158,6 +158,16 @@ function readManagedCurrentPointer(root = gameInstallRoot()): { version: string;
   }
 }
 
+export interface GameStudioLocationContext {
+  envDir: string | undefined;
+  managedRoot: string;
+}
+
+export function snapshotGameStudioLocation(): GameStudioLocationContext {
+  const envDir = process.env['CAUSYNE_GAME_DIR'];
+  return { envDir: envDir?.trim() ? resolveUserPath(envDir) : undefined, managedRoot: gameInstallRoot() };
+}
+
 /**
  * Locate an installed Causyne Game workspace in priority order:
  * 1. Explicit `--dir` argument
@@ -165,18 +175,18 @@ function readManagedCurrentPointer(root = gameInstallRoot()): { version: string;
  * 3. Managed installation under `~/.causyne/game/current.json`
  * 4. Sibling workspace checkout (`../causyne-game`)
  */
-export function locateGameStudio(explicitDir?: string): LocatedGameStudio | null {
+export function locateGameStudio(explicitDir?: string, location = snapshotGameStudioLocation()): LocatedGameStudio | null {
   if (explicitDir && explicitDir.trim()) {
     return inspectCandidateDir(resolveUserPath(explicitDir), 'explicit');
   }
 
-  const envDir = process.env['CAUSYNE_GAME_DIR'];
-  if (envDir && envDir.trim()) {
-    const found = inspectCandidateDir(resolveUserPath(envDir), 'env');
+  const envDir = location.envDir;
+  if (envDir) {
+    const found = inspectCandidateDir(envDir, 'env');
     if (found) return found;
   }
 
-  const managed = readManagedCurrentPointer();
+  const managed = readManagedCurrentPointer(location.managedRoot);
   if (managed) {
     const found = inspectCandidateDir(managed.dir, 'managed');
     if (found) return found;

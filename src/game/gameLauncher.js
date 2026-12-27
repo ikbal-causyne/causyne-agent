@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { openBrowserUrl } from '../utils/browserOpen.js';
 import { writeClipboardSync } from '../tui/clipboardSync.js';
 import { resolveUserPath } from '../utils/paths.js';
-import { defaultGameManifestUrl, gameDataDir, locateGameStudio } from './gameProvisioner.js';
+import { defaultGameManifestUrl, gameDataDir, locateGameStudio, snapshotGameStudioLocation } from './gameProvisioner.js';
 import { startCausyneCoreBridge } from './causyneCoreBridge.js';
 let activeGame = null;
 let exitHookInstalled = false;
@@ -203,9 +203,9 @@ function assertCurrentLaunch(generation) {
     if (generation !== launchGeneration)
         throw new Error('Causyne Game stopped before startup completed.');
 }
-async function ensureGameStudio(options, generation) {
+async function ensureGameStudio(options, generation, location) {
     assertCurrentLaunch(generation);
-    const located = assertRunnableInstallation(locateGameStudio(options.dir), options.dir);
+    const located = assertRunnableInstallation(locateGameStudio(options.dir, location), options.dir);
     const dataDir = options.dataDir?.trim();
     const targetDataDir = dataDir ? resolveUserPath(dataDir) : gameDataDir();
     const requestedPort = options.port ?? 0;
@@ -324,8 +324,9 @@ export async function launchGameStudio(options = {}) {
     };
     // Serialize slot selection and startup, not caller-provided browser callbacks.
     const generation = launchGeneration;
+    const location = snapshotGameStudioLocation();
     pendingStarts++;
-    const startup = launchQueue.then(() => ensureGameStudio(options, generation)).finally(() => { pendingStarts--; });
+    const startup = launchQueue.then(() => ensureGameStudio(options, generation, location)).finally(() => { pendingStarts--; });
     launchQueue = startup.then(() => { }, () => { });
     const { running, reused } = await startup;
     const assertStillRunning = () => {
