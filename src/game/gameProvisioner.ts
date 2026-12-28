@@ -479,6 +479,7 @@ async function installGameStudioOnce(options: InstallGameStudioOptions, manifest
   try {
     options.signal?.throwIfAborted();
     const { manifest, base } = await parseGameManifest(manifestLocation, options.signal);
+    options.signal?.throwIfAborted();
     const targetDir = path.join(root, 'versions', manifest.version);
     const current = readManagedCurrentPointer(root);
     const installed = current?.version === manifest.version && current.sha256 === manifest.archive.sha256
@@ -561,6 +562,7 @@ async function installGameStudioOnce(options: InstallGameStudioOptions, manifest
           sha256: manifest.archive.sha256,
           installedAt: new Date().toISOString()
         }, null, 2), { mode: 0o600 });
+        options.signal?.throwIfAborted();
         await fs.rename(pointerTmp, pointerFile);
       } catch (error) {
         try {
