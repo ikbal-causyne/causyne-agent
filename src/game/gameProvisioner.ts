@@ -404,14 +404,17 @@ async function verifyTarSafety(archivePath: string, signal?: AbortSignal): Promi
 }
 
 async function resolveExtractedRoot(stageDir: string): Promise<string> {
-  if (inspectCandidateDir(stageDir, 'managed')) return stageDir;
+  const direct = inspectCandidateDir(stageDir, 'managed');
+  if (direct?.hasNodeModules && direct.hasStudioBuild) return stageDir;
   const children = await fs.readdir(stageDir, { withFileTypes: true });
   const candidates = children
     .filter((item) => item.isDirectory())
-    .map((item) => path.join(stageDir, item.name))
-    .filter((nested) => inspectCandidateDir(nested, 'managed') !== null);
-  if (candidates.length === 1 && candidates[0]) return candidates[0];
-  if (candidates.length > 1) throw new Error('Extracted archive contains multiple Causyne Game runtime directories');
+    .map((item) => inspectCandidateDir(path.join(stageDir, item.name), 'managed'))
+    .filter((candidate): candidate is LocatedGameStudio => candidate !== null);
+  const runnable = candidates.filter((candidate) => candidate.hasNodeModules && candidate.hasStudioBuild);
+  if (runnable.length === 1 && runnable[0]) return runnable[0].dir;
+  if (runnable.length > 1) throw new Error('Extracted archive contains multiple Causyne Game runtime directories');
+  if (direct || candidates.length > 0) throw new Error('Causyne Game archive is missing runtime dependencies or the studio build');
   throw new Error('Extracted archive does not contain a valid Causyne Game runtime (missing server.ts or package.json)');
 }
 
