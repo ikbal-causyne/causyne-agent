@@ -354,12 +354,15 @@ function resolveArchiveUrl(url: string, base: string): string {
   return resolved;
 }
 
-async function readArchiveBytes(url: string, base: string, signal?: AbortSignal): Promise<Buffer> {
+async function readArchiveBytes(url: string, base: string, signal?: AbortSignal, expectedSize?: number): Promise<Buffer> {
   const resolved = resolveArchiveUrl(url, base);
   if (new URL(resolved).protocol === 'file:') {
     const file = fileURLToPath(resolved);
     const stat = await fs.stat(file);
     if (!stat.isFile() || stat.size > ARCHIVE_LIMIT) throw new Error('Causyne Game archive is missing or too large');
+    if (expectedSize !== undefined && stat.size !== expectedSize) {
+      throw new Error('Causyne Game archive size does not match the manifest');
+    }
     const buffer = await fs.readFile(file, { ...(signal ? { signal } : {}) });
     if (buffer.byteLength > ARCHIVE_LIMIT) throw new Error('Causyne Game archive is too large');
     return buffer;
@@ -508,7 +511,7 @@ async function installGameStudioOnce(options: InstallGameStudioOptions, manifest
       return { ...details, requiresConsent: true };
     }
 
-    const bytes = await readArchiveBytes(manifest.archive.url, base, options.signal);
+    const bytes = await readArchiveBytes(manifest.archive.url, base, options.signal, manifest.archive.size);
     if (manifest.archive.size !== undefined && bytes.length !== manifest.archive.size) {
       throw new Error('Causyne Game archive size does not match the manifest');
     }
