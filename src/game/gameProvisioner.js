@@ -466,6 +466,7 @@ async function installGameStudioOnce(options, manifestLocation, root) {
             return { ...details, requiresConsent: true };
         }
         const bytes = await readArchiveBytes(manifest.archive.url, base, options.signal, manifest.archive.size);
+        options.signal?.throwIfAborted();
         if (manifest.archive.size !== undefined && bytes.length !== manifest.archive.size) {
             throw new Error('Causyne Game archive size does not match the manifest');
         }
