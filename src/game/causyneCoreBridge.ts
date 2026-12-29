@@ -547,7 +547,9 @@ export async function startCausyneCoreBridge(): Promise<CausyneCoreBridgeHandle>
               case 'budget_warning':
               case 'notice': {
                 const label = String((event.type === 'agent_activity' ? event.activity : event.message) ?? '').trim();
-                if (label) sendSse(res, 'status', { phase: 'thinking', label });
+                if (label || (event.type === 'status' && event.message === '')) {
+                  sendSse(res, 'status', { phase: 'thinking', label });
+                }
                 return;
               }
               case 'step_start': {
