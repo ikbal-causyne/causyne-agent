@@ -151,7 +151,7 @@ function timeoutSignal(timeoutMs, signal) {
     const timeout = AbortSignal.timeout(timeoutMs);
     return signal ? AbortSignal.any([signal, timeout]) : timeout;
 }
-async function fetchHttpsBounded(initialUrl, headers, limit, timeoutMs, signal) {
+async function fetchHttpsBounded(initialUrl, headers, limit, timeoutMs, signal, expectedSize) {
     let current = initialUrl;
     for (let hops = 0; hops < 6; hops++) {
         const verified = await assertPublicWebUrl(current);
@@ -175,12 +175,19 @@ async function fetchHttpsBounded(initialUrl, headers, limit, timeoutMs, signal) 
             throw new Error(`Request failed with HTTP ${response.status}`);
         }
         const declared = Number(response.headers.get('content-length') || 0);
+        const encoding = response.headers.get('content-encoding');
+        if (expectedSize !== undefined && declared > 0 && (!encoding || encoding.toLowerCase() === 'identity') && declared !== expectedSize) {
+            await response.body?.cancel().catch(() => { });
+            throw new Error('Causyne Game archive size does not match the manifest');
+        }
         if (Number.isFinite(declared) && declared > limit) {
             await response.body?.cancel().catch(() => { });
             throw new Error(`Response exceeds maximum allowed size (${limit} bytes)`);
         }
         if (!response.body) {
             const ab = await response.arrayBuffer();
+            if (expectedSize !== undefined && ab.byteLength !== expectedSize)
+                throw new Error('Causyne Game archive size does not match the manifest');
             if (ab.byteLength > limit)
                 throw new Error(`Response exceeds maximum allowed size (${limit} bytes)`);
             return { buffer: Buffer.from(ab), finalUrl: verified.href };
@@ -195,6 +202,10 @@ async function fetchHttpsBounded(initialUrl, headers, limit, timeoutMs, signal) 
                     break;
                 if (value) {
                     total += value.byteLength;
+                    if (expectedSize !== undefined && total > expectedSize) {
+                        await reader.cancel().catch(() => { });
+                        throw new Error('Causyne Game archive size does not match the manifest');
+                    }
                     if (total > limit) {
                         await reader.cancel().catch(() => { });
                         throw new Error(`Response exceeds maximum allowed size (${limit} bytes)`);
@@ -315,7 +326,7 @@ async function readArchiveBytes(url, base, signal, expectedSize) {
             throw new Error('Causyne Game archive is too large');
         return buffer;
     }
-    const { buffer } = await fetchHttpsBounded(resolved, { accept: 'application/octet-stream', 'user-agent': 'Causyne-Agent' }, ARCHIVE_LIMIT, 600_000, signal);
+    const { buffer } = await fetchHttpsBounded(resolved, { accept: 'application/octet-stream', 'user-agent': 'Causyne-Agent' }, ARCHIVE_LIMIT, 600_000, signal, expectedSize);
     return buffer;
 }
 function resolveTarExecutable() {
