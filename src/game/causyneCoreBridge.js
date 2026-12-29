@@ -78,7 +78,7 @@ function sendSse(res, event, data) {
 }
 function isAuthorized(req, expectedToken) {
     const raw = req.headers.authorization;
-    if (typeof raw !== 'string' || !raw.startsWith('Bearer '))
+    if (typeof raw !== 'string' || !/^Bearer /i.test(raw))
         return false;
     const provided = raw.slice('Bearer '.length).trim();
     const a = Buffer.from(provided, 'utf8');

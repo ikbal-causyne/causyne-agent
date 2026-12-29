@@ -107,7 +107,7 @@ function sendSse(res: ServerResponse, event: string, data: unknown): void {
 
 function isAuthorized(req: IncomingMessage, expectedToken: string): boolean {
   const raw = req.headers.authorization;
-  if (typeof raw !== 'string' || !raw.startsWith('Bearer ')) return false;
+  if (typeof raw !== 'string' || !/^Bearer /i.test(raw)) return false;
   const provided = raw.slice('Bearer '.length).trim();
   const a = Buffer.from(provided, 'utf8');
   const b = Buffer.from(expectedToken, 'utf8');
