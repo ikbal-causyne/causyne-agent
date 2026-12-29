@@ -152,7 +152,7 @@ function parseStdioMcpServers(raw, cwd) {
         }
         const item = entry;
         const rawType = typeof item.type === 'string' ? item.type.trim().toLowerCase() : '';
-        if (rawType === 'http' || rawType === 'sse' || typeof item.url === 'string') {
+        if ((item.type !== undefined && typeof item.type !== 'string') || (rawType && rawType !== 'stdio') || typeof item.url === 'string') {
             throw new BridgeRequestError('Only stdio MCP servers are accepted by Causyne Core Bridge', 400);
         }
         if (typeof item.name !== 'string' || !item.name.trim()) {
