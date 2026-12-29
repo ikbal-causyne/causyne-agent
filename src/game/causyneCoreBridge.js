@@ -224,12 +224,14 @@ function buildModelsPayload(version) {
     const provider = typeof config.provider === 'string' && config.provider.trim()
         ? config.provider.trim()
         : 'deepseek';
+    const norm = provider.toLowerCase();
+    const prefixedPeer = norm.startsWith('acp/') || norm.startsWith('acp:');
+    const peerKey = prefixedPeer ? (norm.slice(4).split('/')[0] || 'opencode') : norm;
+    const catalogueProvider = prefixedPeer ? `acp/${peerKey}` : provider;
     const configuredModel = typeof config.model === 'string' && config.model.trim()
         ? config.model.trim()
-        : (DEFAULT_MODEL_BY_PROVIDER[provider.toLowerCase()] || '');
+        : (DEFAULT_MODEL_BY_PROVIDER[catalogueProvider.toLowerCase()] || '');
     const overview = getAvailableProvidersOverview(config);
-    const norm = provider.toLowerCase();
-    const peerKey = norm.startsWith('acp/') ? norm.slice(4) : norm;
     const seen = new Set();
     const modelIds = [];
     const add = (id) => {
@@ -263,9 +265,9 @@ function buildModelsPayload(version) {
         ? getLiveAntigravityModels(config)
         : undefined;
     const models = modelIds.slice(0, 40).map((id) => {
-        const peerModelVariants = isAcpProvider(provider) ? getModelVariantsForPeer(provider, id, config) : undefined;
+        const peerModelVariants = isAcpProvider(provider) ? getModelVariantsForPeer(catalogueProvider, id, config) : undefined;
         const spec = resolveModelVariants({
-            provider,
+            provider: catalogueProvider,
             model: id,
             currentVariant: typeof config.reasoningEffort === 'string' ? config.reasoningEffort : null,
             peerModelVariants,
