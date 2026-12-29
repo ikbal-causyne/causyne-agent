@@ -636,6 +636,9 @@ export async function startCausyneCoreBridge() {
                             return Promise.resolve(null);
                         const rec = (request && typeof request === 'object' ? request : {});
                         const requestId = typeof rec.id === 'string' && rec.id ? rec.id : crypto.randomUUID();
+                        // Do not overwrite a pending approval or leave its promise orphaned.
+                        if (turn.pendingDecisions.has(requestId))
+                            return Promise.resolve(null);
                         const title = typeof rec.question === 'string' ? rec.question.slice(0, 300) : 'Approval required';
                         const detail = typeof rec.detail === 'string' ? rec.detail.slice(0, 1200) : '';
                         const kind = typeof rec.kind === 'string' ? rec.kind : 'other';
