@@ -444,7 +444,7 @@ async function assertNoEscapingSymlinks(rootDir: string): Promise<void> {
       if (entry.isSymbolicLink()) {
         const target = await fs.realpath(full);
         const rel = path.relative(realRoot, target);
-        if (rel.startsWith('..') || path.isAbsolute(rel)) {
+        if (rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) {
           throw new Error(`Refusing archive with symlink escaping install root: ${entry.name}`);
         }
       } else if (entry.isDirectory()) {
