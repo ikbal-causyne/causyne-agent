@@ -424,8 +424,20 @@ export async function startCausyneCoreBridge(): Promise<CausyneCoreBridgeHandle>
         const mcpDefs = parseStdioMcpServers(body.mcpServers, cwd);
 
         let sessionState = requestedThreadId ? sessions.get(requestedThreadId) : undefined;
+        if (sessionState && path.relative(sessionState.cwd, cwd) !== '') {
+          sendJson(res, 409, { ok: false, error: 'Thread belongs to a different workspace' });
+          return;
+        }
         if (!sessionState) {
           const existingRecord = requestedThreadId ? getSession(requestedThreadId) : null;
+          if (existingRecord?.workspace) {
+            let originalWorkspace = path.resolve(existingRecord.workspace);
+            try { originalWorkspace = realpathNative(originalWorkspace); } catch { /* compare stored path */ }
+            if (path.relative(originalWorkspace, cwd) !== '') {
+              sendJson(res, 409, { ok: false, error: 'Thread belongs to a different workspace' });
+              return;
+            }
+          }
           const record = existingRecord ?? createSession(cwd, prompt.slice(0, 80), false);
           sessionState = {
             id: record.id,
