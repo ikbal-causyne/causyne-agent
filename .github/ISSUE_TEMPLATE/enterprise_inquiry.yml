@@ -1,0 +1,16 @@
+name: Enterprise Inquiry / Feature Request
+description: Request an enterprise feature, cloud integration, MDM control, or commercial licensing guidance.
+title: "[Enterprise]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Requirement Summary
+      placeholder: Describe your deployment environment (cloud provider, MDM, proxy/CA, SIEM/OTel, or licensing scope).
+    validations:
+      required: true
+  - type: markdown
+    attributes:
+      value: |
+        For private commercial licensing, security questionnaires, or air-gapped enterprise licenses, email `contact@causyne.com` or `security@causyne.com`.

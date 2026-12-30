@@ -752,7 +752,38 @@ export function formatEvalScorecard(scorecard) {
     ];
     for (const r of scorecard.results) {
         const icon = r.passed ? '✓' : '✗';
-        lines.push(`  ${icon} [${r.category}] ${r.id} (${r.elapsedMs}ms) — ${r.detail}`);
+        const tokenParts = [];
+        if (typeof r.promptTokens === 'number' && r.promptTokens > 0)
+            tokenParts.push(`in:${r.promptTokens}`);
+        if (typeof r.cachedTokens === 'number' && r.cachedTokens > 0)
+            tokenParts.push(`cached:${r.cachedTokens}`);
+        if (typeof r.completionTokens === 'number' && r.completionTokens > 0)
+            tokenParts.push(`out:${r.completionTokens}`);
+        const tokSuffix = tokenParts.length > 0 ? ` [${tokenParts.join(' ')}]` : '';
+        lines.push(`  ${icon} [${r.category}] ${r.id} (${r.elapsedMs}ms)${tokSuffix} — ${r.detail}`);
     }
     return lines.join('\n');
+}
+/**
+ * Creates a live-model `ExternalEvalSolver` backed by `runHeadlessTask()` so
+ * `causyne eval --live` runs real provider inference against isolated Git eval repos.
+ */
+export function createLiveEvalSolver(options = {}) {
+    return async ({ repoDir, prompt }) => {
+        const { runHeadlessTask } = await import('../headlessCli.js');
+        const res = await runHeadlessTask(prompt, {
+            outputFormat: 'json',
+            workspaceRoot: repoDir,
+            permissionMode: 'workspace-write',
+            provider: options.provider,
+            model: options.model,
+            maxTurns: options.maxTurns ?? 15,
+            timeoutMs: options.timeoutMs ?? 120_000
+        });
+        return {
+            ...(typeof res.usage?.inputTokens === 'number' ? { promptTokens: res.usage.inputTokens } : {}),
+            ...(typeof res.usage?.cachedTokens === 'number' ? { cachedTokens: res.usage.cachedTokens } : {}),
+            ...(typeof res.usage?.outputTokens === 'number' ? { completionTokens: res.usage.outputTokens } : {})
+        };
+    };
 }

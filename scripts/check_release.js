@@ -32,7 +32,7 @@ for (const file of required) assert.ok(paths.includes(file), `Missing readable r
 const forbidden = /(^|\/)(HOLD|node_modules|\.git|\.env(?:\..*)?|\.wrangler|private|app|build_stage)(\/|$)|\.(jsc|tgz|pem|key|jks|p12)$|(^|\/)(create\.md|install\.(sh|ps1|cmd))$/i;
 for (const file of paths) assert.ok(!forbidden.test(file), `Private/retired artifact in package: ${file}`);
 assert.ok(paths.every(file => ['bin/', 'src/', 'native-skills/'].some(dir => file.startsWith(dir)) ||
-  ['package.json','README.md','SECURITY.md','LICENSE','docs/ARCHITECTURE.md','docs/PROVENANCE.md','docs/SECURITY_REVIEW.md','docs/THIRD_PARTY_NOTICES.md'].includes(file)), 'Unexpected package content');
+  ['package.json','README.md','SECURITY.md','LICENSE','docs/ARCHITECTURE.md','docs/ENTERPRISE_DEPLOYMENT.md','docs/PROVENANCE.md','docs/SECURITY_REVIEW.md','docs/THIRD_PARTY_NOTICES.md'].includes(file)), 'Unexpected package content');
 
 // Supply-chain scanner anti-obfuscation and false-positive guards:
 // 1. No line in distributed code may exceed 1000 characters (anti-obfuscation detector safety).

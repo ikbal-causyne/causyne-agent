@@ -3,6 +3,18 @@
   "version": "1.20.142",
   "description": "Agentic AI for software, tools, and computer workflows",
   "main": "bin/causyne.js",
+  "types": "./src/sdk.d.ts",
+  "exports": {
+    ".": {
+      "types": "./src/sdk.d.ts",
+      "import": "./src/sdk.js"
+    },
+    "./sdk": {
+      "types": "./src/sdk.d.ts",
+      "import": "./src/sdk.js"
+    },
+    "./package.json": "./package.json"
+  },
   "type": "module",
   "bin": {
     "causyne": "bin/causyne.js",
@@ -16,6 +28,7 @@
     "SECURITY.md",
     "LICENSE",
     "docs/ARCHITECTURE.md",
+    "docs/ENTERPRISE_DEPLOYMENT.md",
     "docs/PROVENANCE.md",
     "docs/SECURITY_REVIEW.md",
     "docs/THIRD_PARTY_NOTICES.md"
@@ -39,7 +52,8 @@
     "verify:properties": "node --test --import ./tests/helpers/isolateState.js tests/boundedExplorer.test.ts tests/verificationPropertyProbe.test.ts",
     "verify:statechart": "node scripts/verify-statechart.mjs",
     "verify:tla": "node scripts/verify-tla.mjs",
-    "verify:bench": "node scripts/verify-bench.mjs"
+    "verify:bench": "node scripts/verify-bench.mjs",
+    "sbom": "node scripts/generate-sbom.mjs"
   },
   "engines": {
     "node": ">=24.0.0"

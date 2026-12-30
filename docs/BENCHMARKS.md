@@ -1,14 +1,14 @@
 # Causyne Agent Benchmarks & Verification
 
-Measurement date: 2026-11-23. All figures below reflect observed local and CI runs
+Measurement date: 2026-12-30. All figures below reflect observed local and CI runs
 against the repository source; no external or synthetic benchmark claims are
 included.
 
-## 1. Reproducible Harness Coding Eval (`npm run verify:bench`)
+## 1. Reproducible Harness Coding Eval (`npm run verify:bench` / `causyne eval`)
 
-`src/benchmarks/codingEval.ts` runs 15 isolated temporary-repository tasks with
-real filesystem I/O, real Git operations, real OS-sandboxed background tasks,
-and real `node --test` assertions:
+`src/benchmarks/codingEval.ts` runs **21 isolated temporary-repository tasks**
+with real filesystem I/O, real Git operations, real OS-sandboxed background
+tasks, and real `node --test` assertions:
 
 | # | Task ID | Category | Verified Invariant |
 | ---: | --- | --- | --- |
@@ -27,8 +27,25 @@ and real `node --test` assertions:
 | 13 | `audit-hash-chain-tamper-detection` | `governance` | SHA-256 hash chain passes clean and detects single-byte tampering |
 | 14 | `hierarchical-enterprise-policy-layering` | `governance` | Managed `deny` overrides lower-precedence workspace `allow` |
 | 15 | `multi-language-repomap-edges` | `repo-map` | Python relative import resolution and hub centrality ranking |
+| 16 | `nested-indent-preservation-edit` | `edit-precision` | Tier-3 trimmed edit preserves nested 8-space / 12-space Python indentation |
+| 17 | `apply-patch-verification-gate` | `governance` | `apply_patch` mutation requires verification before completion |
+| 18 | `large-output-spill-and-search-recovery` | `spill-recovery` | `sysRun` preserves middle bytes >50 KB to spill file; `code_search` recovers needle |
+| 19 | `instant-post-edit-syntax-diagnostics` | `edit-precision` | In-process TS/JSON syntax diagnostics with zero false positives |
+| 20 | `compaction-plan-failure-outline-preservation` | `compaction` | Compaction retains active plan, failure tail, and pre-decay declaration outlines |
+| 21 | `worktree-conflict-detection-and-rollback` | `parallel-worktree` | Conflicting parallel worktree merge rejects cleanly keeping parent branch intact |
 
-Observed scorecard: **15/15 (100.0%)** in ~2.2 seconds on macOS arm64 (Node.js 24).
+Observed scorecard (`2026-12-30`, macOS arm64, Node.js): **21/21 (100.0%)** in **2,190 ms**.
+
+### Running Live-Model Evaluations
+
+Evaluate any configured or enterprise cloud provider (`bedrock`, `vertex`,
+`azure-openai`, `anthropic`, `openai`, `ollama`, ACP peers) directly against the
+isolated temporary Git repositories:
+
+```sh
+causyne eval --live --provider bedrock --model us.anthropic.claude-sonnet-4-5-20250929-v1:0
+causyne eval --live --json
+```
 
 ## 2. Live Zero-API-Key (`$0`) End-to-End Measurements
 

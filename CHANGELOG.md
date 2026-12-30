@@ -1,0 +1,27 @@
+# Changelog
+
+All notable releases of `@causyne/agent` are documented in this file.
+
+## 1.20.143 (2026-12-30)
+
+### Security & Governance
+- Hardened OS-managed MDM policy resolution so `CAUSYNE_MANAGED_POLICY_FILE` layers additively after OS system policy files rather than overriding them.
+- Enforced strict per-tier policy evaluation so lower-tier workspace `allow` rules cannot weaken upper-tier `defaultEffect`, `ask`, or `deny`.
+- Added managed-policy controls for `providers`, `models`, `disableBypassPermissions`, `minOsSandboxMode`, `disallowSandboxNetwork`, `disableRemoteWebOrigins`, `budget`, and `updatePolicy`, plus pre-spawn MCP server policy enforcement.
+- Encrypted `config.mcpServers[*].headers` and `config.mcpServers[*].env` at rest via the OS Keychain + AES-256-GCM vault.
+
+### Enterprise Cloud, Networking & Licensing
+- Added zero-dependency corporate proxy (`HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY`), custom CA bundle (`CAUSYNE_CA_BUNDLE`), and mTLS transport across providers, licensing, and OTLP/SIEM exports.
+- Added native enterprise providers for **AWS Bedrock** (SigV4 + Converse/ConverseStream), **Google Cloud Vertex AI** (Gemini & Claude-on-Vertex + Service Account RS256/ADC), and **Azure OpenAI / Azure AI Foundry** (`api-key` + Entra ID).
+- Synced Phase 2 commercial licensing commands (`causyne login`, `causyne activate`, `causyne license devices|revoke|invite|join`), all 8 plans, signed 72-hour offline grace leases, and air-gapped Ed25519 enterprise license verification (`enterprise.lic`).
+- Hardened `install/install.sh` and `install/install.ps1` (fixed nvm Node PATH shadowing, Fish PATH guard, temp-dir cleanup, proxy/CA support, `--version` pinning, and `--uninstall`).
+
+### Observability, SDK, MCP & Compliance
+- Added zero-dependency OpenTelemetry OTLP/HTTP JSON trace and metric export (`OTEL_EXPORTER_OTLP_*`).
+- Hardened `auditLog` with cross-process file locking, optional HMAC-SHA256 signing, CEF SIEM export, cost-center envelopes, and optional HTTPS SIEM webhook delivery.
+- Added cross-process persisted diagnostics (`diagnostics.jsonl`), redacted support bundles (`causyne doctor --bundle`), crash-dump persistence, and `causyne update --version` / `--rollback` / `--registry`.
+- Shipped typed programmatic SDK (`@causyne/agent/sdk`, `src/sdk-types/sdk.d.ts`), governed stdio MCP server (`causyne mcp serve [--read-only]`), enhanced `--json-schema` (`$ref`, `oneOf`, `anyOf`, `allOf`, bounds, formats), `SessionStart`/`Stop` hooks, project-scoped `.causyne/skills/`, `causyne pr comment`, ACP `embeddedContext`, `causyne eval --live`, and CycloneDX 1.5 SBOM generation.
+
+## 1.20.142 (2026-12-28)
+- Published via GitHub Actions OIDC Trusted Publishing with SLSA v1 provenance.
+- Frontier engine hardening wave across history pruning, tool self-repair, `sysRun` spill capture, `fs_edit` indentation & syntax diagnostics, `apply_patch` observer/verification integration, provider cache breakpoints, compaction working-set retention, mid-batch steering, and Web Studio UX.
