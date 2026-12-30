@@ -23,6 +23,9 @@ const RESERVED = new Set([
 export function userSkillsRoot() {
     return path.join(causyneHome(), 'skills');
 }
+export function projectSkillsRoot(workspaceRoot) {
+    return path.join(path.resolve(workspaceRoot), '.causyne', 'skills');
+}
 /** Is this a usable path segment? Returns a reason when it is not. */
 export function validateSegment(value, what = 'name') {
     const text = String(value == null ? '' : value);
@@ -169,6 +172,35 @@ export function loadUserSkills(root = userSkillsRoot()) {
         }
     }
     return { skills, problems };
+}
+/**
+ * Load both workspace-scoped skills (`<workspace>/.causyne/skills`) and user skills
+ * (`~/.causyne/skills`). Project skills take precedence on matching `domain/id` while
+ * enforcing the exact same traversal, symlink, size, and Windows reserved-name guards.
+ */
+export function loadWorkspaceSkills(workspaceRoot = process.cwd(), userRoot = userSkillsRoot()) {
+    const projectLoaded = loadUserSkills(projectSkillsRoot(workspaceRoot));
+    const userLoaded = loadUserSkills(userRoot);
+    const seen = new Set();
+    const combined = [];
+    for (const skill of projectLoaded.skills) {
+        const key = `${skill.domain}/${skill.id}`;
+        if (seen.has(key) || combined.length >= MAX_USER_SKILLS)
+            continue;
+        seen.add(key);
+        combined.push({ ...skill, source: 'project' });
+    }
+    for (const skill of userLoaded.skills) {
+        const key = `${skill.domain}/${skill.id}`;
+        if (seen.has(key) || combined.length >= MAX_USER_SKILLS)
+            continue;
+        seen.add(key);
+        combined.push(skill);
+    }
+    return {
+        skills: combined,
+        problems: [...projectLoaded.problems, ...userLoaded.problems]
+    };
 }
 /** The starting point a new skill is written from. */
 export function skillTemplate(_domain, name, description = '') {

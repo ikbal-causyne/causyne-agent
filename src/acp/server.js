@@ -5,6 +5,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { AgentLoop } from '../agentLoop.js';
 import { createApprovalScope } from '../approvalGrants.js';
 import { loadConfig } from '../config.js';
+import { auditLog } from '../auditLog.js';
 import { DEFAULT_MODEL_BY_PROVIDER, MODEL_CATALOGUE, PEER_MODEL_CATALOGUE } from '../modelCatalogue.js';
 import { resolveModelVariants } from '../modelVariants.js';
 import { McpClient } from '../mcp/mcpClient.js';
@@ -147,13 +148,30 @@ function textFromPrompt(prompt) {
     const parts = [];
     let length = 0;
     for (const block of prompt) {
-        if (!block || typeof block !== 'object' || block.type !== 'text' || typeof block.text !== 'string') {
+        if (!block || typeof block !== 'object')
             return null;
+        if (block.type === 'text' && typeof block.text === 'string') {
+            length += block.text.length + (parts.length ? 1 : 0);
+            if (length > MAX_PROMPT_CHARS)
+                return null;
+            parts.push(block.text);
+            continue;
         }
-        length += block.text.length + (parts.length ? 1 : 0);
-        if (length > MAX_PROMPT_CHARS)
-            return null;
-        parts.push(block.text);
+        const rec = block;
+        if (rec.type === 'resource' && rec.resource && typeof rec.resource === 'object' && !Array.isArray(rec.resource)) {
+            const resource = rec.resource;
+            const uri = typeof resource.uri === 'string' ? resource.uri.trim() : '';
+            const text = typeof resource.text === 'string' ? resource.text : '';
+            if (!text && !uri)
+                return null;
+            const formatted = uri ? `[Embedded Context: ${uri}]\n${text}` : text;
+            length += formatted.length + (parts.length ? 1 : 0);
+            if (length > MAX_PROMPT_CHARS)
+                return null;
+            parts.push(formatted);
+            continue;
+        }
+        return null;
     }
     return parts.join('\n');
 }
@@ -494,7 +512,7 @@ export class AcpServer {
             : null;
         const capabilities = {
             loadSession: true,
-            promptCapabilities: { image: false, audio: false, embeddedContext: false },
+            promptCapabilities: { image: false, audio: false, embeddedContext: true },
             mcpCapabilities: { http: false, sse: false },
             sessionCapabilities: { list: {}, close: {}, fork: {}, delete: {}, resume: {} }
         };
@@ -851,6 +869,7 @@ export class AcpServer {
             : '';
         const effectivePrompt = steeringPrefix ? `${steeringPrefix}${text}` : text;
         session.busy = true;
+        auditLog.setContext({ sessionId: session.id, workspace: session.cwd });
         const taskId = `acp-${crypto.randomUUID()}`;
         let acceptingEvents = true;
         const sink = {

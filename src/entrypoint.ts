@@ -13,7 +13,7 @@ import {
   parseTimeoutMs,
   parseVariantOption
 } from './headlessCli.js';
-import { runLicenseCommand } from './licensing/entitlements.js';
+import { runDeviceLoginCommand, runLicenseCommand } from './licensing/entitlements.js';
 import { runSelfUpdate, checkForUpdate, diagnoseInstallation, formatDoctorReport, refreshUpdateStateInBackground } from './autoUpdate.js';
 import { printContextReport, printUsageReport, printCheckpoints, printUndo, buildStatusText, printReport } from './reporting.js';
 import { runCommand } from './commands.js';
@@ -24,6 +24,8 @@ import { getPackageVersion } from './version.js';
 import { formatRedactedProviderErrorReport, redactProviderSecrets } from './providers/byokHttp.js';
 import { loadConfig } from './config.js';
 import { formatByokProbeReport, runZeroSpendByokProbe } from './verification/byokSmokeProbe.js';
+import { writeSupportBundle } from './diagnostics/supportBundle.js';
+import { auditLog } from './auditLog.js';
 
 export function requestedWorkingDirectory(argv: readonly unknown[] = []): string | null {
   const tokens = Array.isArray(argv) ? argv.slice(2) : [];
@@ -55,6 +57,15 @@ function applyRequestedWorkingDirectory(argv: readonly unknown[]): void {
 }
 
 applyRequestedWorkingDirectory(process.argv);
+try {
+  const bootCfg = loadConfig();
+  auditLog.setContext({
+    workspace: process.cwd(),
+    ...(typeof bootCfg.provider === 'string' && bootCfg.provider ? { provider: bootCfg.provider } : {})
+  });
+} catch {
+  // never fail boot on audit context init
+}
 
 function announceDevEmulator(requested: unknown): void {
   if (requested) console.log('Developer emulator mode is retired. Configure local budgets explicitly.');
@@ -171,9 +182,12 @@ program
 
 program
   .command('update')
-  .description('Check for and install the latest Causyne Agent release')
+  .description('Check for, install, pin, or roll back Causyne Agent releases')
   .option('--check', 'Check for a newer release without installing')
-  .action(async (options: { check?: boolean }) => {
+  .option('--version <semver>', 'Install a specific pinned Causyne Agent version')
+  .option('--rollback', 'Roll back to the previously installed Causyne Agent version')
+  .option('--registry <url>', 'Use a custom enterprise npm registry mirror')
+  .action(async (options: { check?: boolean; version?: string; rollback?: boolean; registry?: string }) => {
     if (options?.check) {
       try {
         const status = await checkForUpdate({ timeoutMs: 15_000 });
@@ -188,7 +202,12 @@ program
       }
       return;
     }
-    const result = await runSelfUpdate(true, { force: true });
+    const result = await runSelfUpdate(true, {
+      force: true,
+      ...(options?.version ? { version: options.version } : {}),
+      ...(options?.rollback ? { rollback: true } : {}),
+      ...(options?.registry ? { registryUrl: options.registry } : {})
+    });
     if (result.reason === 'failed') {
       process.exitCode = 1;
     }
@@ -196,10 +215,17 @@ program
 
 program
   .command('doctor')
-  .description('Inspect the installation, runtime, redacted HTTP errors (--report), or run $0 live probe (--probe)')
+  .description('Inspect the installation, redacted HTTP errors (--report), export support bundle (--bundle), or run $0 live probe (--probe)')
   .option('--report', 'Print a secret-redacted provider HTTP error report')
+  .option('--bundle [path]', 'Export a secret-redacted enterprise support bundle JSON file')
   .option('--probe', 'Run a zero-spend ($0) live wire probe across local Ollama and configured free-tier keys')
   .action(async (options: Record<string, any>) => {
+    if (options.bundle) {
+      const targetPath = typeof options.bundle === 'string' ? options.bundle : undefined;
+      const { path: writtenPath } = writeSupportBundle(targetPath, { workspaceRoot: process.cwd() });
+      console.log(`Redacted support bundle written to: ${safeDisplay(writtenPath)}`);
+      return;
+    }
     if (options.report) {
       const cfg = loadConfig();
       printReport(formatRedactedProviderErrorReport({
@@ -598,8 +624,23 @@ program
   });
 
 program
+  .command('login')
+  .description('Sign in passwordlessly using a one-time device approval code')
+  .option('--label <name>', 'Optional device label shown in linked devices')
+  .action(async (options: Record<string, any>) => {
+    await runDeviceLoginCommand(typeof options.label === 'string' ? options.label : undefined);
+  });
+
+program
+  .command('activate <keyOrInvite...>')
+  .description('Activate a Causyne license key (CSYN-...) or team seat invite (CSYN-INV-...)')
+  .action(async (parts: string[]) => {
+    await runLicenseCommand('activate', parts.join(' '));
+  });
+
+program
   .command('license [action] [plan]')
-  .description('Show software access or open an authenticated payment checkout')
+  .description('Manage Causyne software licensing, plans, devices, and team seat invites')
   .action(async (action = 'status', plan = '') => {
     await runLicenseCommand(action, plan);
   });
@@ -654,9 +695,16 @@ program
 
 program
   .command('mcp [action] [args...]')
-  .description('Manage MCP servers: list (default), add, remove, grant, revoke')
+  .description('Manage MCP servers (list, add, remove, grant, revoke) or run governed MCP stdio server (serve [--read-only])')
   .allowUnknownOption()
   .action(async (action: string | undefined, args: string[] | undefined) => {
+    if (String(action || '').trim().toLowerCase() === 'serve') {
+      const flagList = Array.isArray(args) ? args : [];
+      const readOnly = flagList.includes('--read-only');
+      const { runCausyneMcpServer } = await import('./mcp/mcpServer.js');
+      await runCausyneMcpServer({ workspaceRoot: process.cwd(), readOnly });
+      return;
+    }
     const argv = action ? [action, ...(args || [])] : [];
     const result = await runCommand('mcp', argv, { surface: 'terminal' });
     console.log('\n' + result.output + '\n');
@@ -751,8 +799,16 @@ program
 
 program
   .command('pr [action] [arg]')
-  .description('Pull Request & CI helper: status (default), draft [baseBranch], logs [runId]')
-  .action(async (action: string | undefined, arg: string | undefined) => {
+  .description('Pull Request & CI helper: status (default), draft [baseBranch], logs [runId], comment --body <text>')
+  .option('--body <text>', 'Comment body text for `causyne pr comment`')
+  .action(async (action: string | undefined, arg: string | undefined, options: { body?: string }) => {
+    if (String(action || '').trim().toLowerCase() === 'comment') {
+      const { postPrComment } = await import('./prWorkflow.js');
+      const bodyText = typeof options?.body === 'string' && options.body.trim() ? options.body : (arg || '');
+      const res = postPrComment(process.cwd(), bodyText);
+      console.log(res.output);
+      process.exit(res.ok ? 0 : 1);
+    }
     const argv: string[] = [];
     if (action) argv.push(action);
     if (arg) argv.push(arg);
@@ -783,9 +839,26 @@ program
 
 program
   .command('eval')
-  .description('Run the reproducible Causyne coding & governance benchmark suite')
+  .description('Run the reproducible Causyne coding & governance benchmark suite (or --live against a real model)')
   .option('--json', 'Emit machine-readable JSON scorecard')
+  .option('--live', 'Run live-model solver tasks against the configured or specified provider/model')
+  .option('--provider <name>', 'Provider override for --live evaluation')
+  .option('--model <name>', 'Model override for --live evaluation')
   .action(async (options: Record<string, any>) => {
+    if (options.live) {
+      const { runCodingEvalSuite, createLiveEvalSolver, formatEvalScorecard } = await import('./benchmarks/codingEval.js');
+      const solver = createLiveEvalSolver({
+        provider: typeof options.provider === 'string' ? options.provider : undefined,
+        model: typeof options.model === 'string' ? options.model : undefined
+      });
+      const scorecard = await runCodingEvalSuite({ solver });
+      if (options.json) {
+        process.stdout.write(`${JSON.stringify(scorecard, null, 2)}\n`);
+      } else {
+        console.log('\n' + formatEvalScorecard(scorecard) + '\n');
+      }
+      process.exit(scorecard.passedTasks === scorecard.totalTasks ? 0 : 1);
+    }
     const argv = options.json ? ['--json'] : [];
     const result = await runCommand('eval', argv, { surface: 'terminal' });
     if (result.ok && result.raw) {

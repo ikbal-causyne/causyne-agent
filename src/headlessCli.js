@@ -13,6 +13,11 @@ import { safeDisplay } from './tui/text.js';
 import { lspSessionManager } from './lsp/lspClient.js';
 import { backgroundTaskManager } from './backgroundTasks.js';
 import { closeAll as closeAllMcpServers } from './mcp/mcpRegistry.js';
+import { getEnterpriseGovernanceControls } from './enterprisePolicy.js';
+import { auditLog } from './auditLog.js';
+import { defaultTelemetry } from './infra/telemetry.js';
+import { runConfiguredHooks } from './hooks.js';
+import { loadConfig } from './config.js';
 import { normalizePermissionPreset, presetToAutonomyMode } from './permissionPresets.js';
 export const MAX_STDIN_PROMPT_BYTES = 1_048_576;
 export const MAX_HEADLESS_TURNS = 500;
@@ -70,9 +75,77 @@ function loadJsonSchemaObject(raw) {
     }
     return parsed;
 }
-function validateSchemaNode(value, schema, pathLabel, depth) {
-    if (depth > 12)
+function resolveLocalRef(rootSchema, ref) {
+    if (!ref.startsWith('#/'))
         return null;
+    const parts = ref.slice(2).split('/').map((s) => s.replace(/~1/g, '/').replace(/~0/g, '~'));
+    let cur = rootSchema;
+    for (const part of parts) {
+        if (!cur || typeof cur !== 'object' || Array.isArray(cur) || !Object.hasOwn(cur, part))
+            return null;
+        cur = cur[part];
+    }
+    return cur && typeof cur === 'object' && !Array.isArray(cur) ? cur : null;
+}
+function validateStringFormat(value, format, pathLabel) {
+    if (format === 'uuid') {
+        return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)
+            ? null
+            : `${pathLabel} must be a valid UUID`;
+    }
+    if (format === 'email') {
+        const at = value.indexOf('@');
+        const dot = at > 0 ? value.indexOf('.', at + 2) : -1;
+        return at > 0 && dot > at + 1 && dot < value.length - 1 && !/\s/.test(value)
+            ? null
+            : `${pathLabel} must be a valid email address`;
+    }
+    if (format === 'uri') {
+        try {
+            new URL(value);
+            return null;
+        }
+        catch {
+            return `${pathLabel} must be a valid URI`;
+        }
+    }
+    if (format === 'date-time') {
+        return Number.isFinite(Date.parse(value)) && value.includes('T')
+            ? null
+            : `${pathLabel} must be a valid ISO date-time`;
+    }
+    return null;
+}
+function validateSchemaNode(value, schema, pathLabel, depth, rootSchema = schema) {
+    if (depth > 16)
+        return null;
+    if (typeof schema.$ref === 'string') {
+        const target = resolveLocalRef(rootSchema, schema.$ref);
+        if (!target)
+            return `${pathLabel} references unresolved schema $ref "${schema.$ref}"`;
+        return validateSchemaNode(value, target, pathLabel, depth + 1, rootSchema);
+    }
+    if (Array.isArray(schema.allOf)) {
+        for (const sub of schema.allOf) {
+            if (sub && typeof sub === 'object' && !Array.isArray(sub)) {
+                const err = validateSchemaNode(value, sub, pathLabel, depth + 1, rootSchema);
+                if (err)
+                    return err;
+            }
+        }
+    }
+    if (Array.isArray(schema.anyOf) && schema.anyOf.length > 0) {
+        const anyMatch = schema.anyOf.some((sub) => sub && typeof sub === 'object' && !Array.isArray(sub)
+            && validateSchemaNode(value, sub, pathLabel, depth + 1, rootSchema) === null);
+        if (!anyMatch)
+            return `${pathLabel} did not satisfy any schema in anyOf`;
+    }
+    if (Array.isArray(schema.oneOf) && schema.oneOf.length > 0) {
+        const matches = schema.oneOf.filter((sub) => sub && typeof sub === 'object' && !Array.isArray(sub)
+            && validateSchemaNode(value, sub, pathLabel, depth + 1, rootSchema) === null).length;
+        if (matches !== 1)
+            return `${pathLabel} must match exactly one schema in oneOf (matched ${matches})`;
+    }
     if (Array.isArray(schema.enum) && schema.enum.length > 0) {
         const matched = schema.enum.some((candidate) => Object.is(candidate, value) || JSON.stringify(candidate) === JSON.stringify(value));
         if (!matched) {
@@ -104,6 +177,27 @@ function validateSchemaNode(value, schema, pathLabel, depth) {
             return `${pathLabel} expected type ${expectedTypes.join('|')}`;
         }
     }
+    if (typeof value === 'number' && Number.isFinite(value)) {
+        if (typeof schema.minimum === 'number' && value < schema.minimum) {
+            return `${pathLabel} must be >= ${schema.minimum}`;
+        }
+        if (typeof schema.maximum === 'number' && value > schema.maximum) {
+            return `${pathLabel} must be <= ${schema.maximum}`;
+        }
+    }
+    if (typeof value === 'string') {
+        if (typeof schema.minLength === 'number' && value.length < schema.minLength) {
+            return `${pathLabel} length must be >= ${schema.minLength}`;
+        }
+        if (typeof schema.maxLength === 'number' && value.length > schema.maxLength) {
+            return `${pathLabel} length must be <= ${schema.maxLength}`;
+        }
+        if (typeof schema.format === 'string') {
+            const fmtErr = validateStringFormat(value, schema.format, pathLabel);
+            if (fmtErr)
+                return fmtErr;
+        }
+    }
     if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
         const record = value;
         if (Array.isArray(schema.required)) {
@@ -120,7 +214,7 @@ function validateSchemaNode(value, schema, pathLabel, depth) {
                 if (!Object.hasOwn(record, key))
                     continue;
                 if (propSchema && typeof propSchema === 'object' && !Array.isArray(propSchema)) {
-                    const err = validateSchemaNode(record[key], propSchema, `${pathLabel}.${key}`, depth + 1);
+                    const err = validateSchemaNode(record[key], propSchema, `${pathLabel}.${key}`, depth + 1, rootSchema);
                     if (err)
                         return err;
                 }
@@ -133,17 +227,25 @@ function validateSchemaNode(value, schema, pathLabel, depth) {
             }
         }
     }
-    if (Array.isArray(value) && schema.items && typeof schema.items === 'object' && !Array.isArray(schema.items)) {
-        const itemSchema = schema.items;
-        for (let i = 0; i < Math.min(value.length, 200); i++) {
-            const err = validateSchemaNode(value[i], itemSchema, `${pathLabel}[${i}]`, depth + 1);
-            if (err)
-                return err;
+    if (Array.isArray(value)) {
+        if (typeof schema.minItems === 'number' && value.length < schema.minItems) {
+            return `${pathLabel} must have at least ${schema.minItems} item(s)`;
+        }
+        if (typeof schema.maxItems === 'number' && value.length > schema.maxItems) {
+            return `${pathLabel} must have at most ${schema.maxItems} item(s)`;
+        }
+        if (schema.items && typeof schema.items === 'object' && !Array.isArray(schema.items)) {
+            const itemSchema = schema.items;
+            for (let i = 0; i < Math.min(value.length, 200); i++) {
+                const err = validateSchemaNode(value[i], itemSchema, `${pathLabel}[${i}]`, depth + 1, rootSchema);
+                if (err)
+                    return err;
+            }
         }
     }
     return null;
 }
-function extractAndValidateStructuredOutput(responseText, schema) {
+export function extractAndValidateStructuredOutput(responseText, schema) {
     let candidate = responseText.trim();
     const fenceStart = candidate.indexOf('```');
     if (fenceStart !== -1) {
@@ -484,12 +586,23 @@ export async function runHeadlessTask(taskPrompt, options = {}) {
             ...(options.model ? { model: options.model } : {}),
             ...(variant ? { variant } : {})
         });
-    if (permissionPreset) {
+    const effectivePermissionPreset = (() => {
+        if (!permissionPreset)
+            return undefined;
+        if (permissionPreset === 'danger-full-access') {
+            const governance = getEnterpriseGovernanceControls(options.workspaceRoot);
+            if (governance.disableBypassPermissions) {
+                throw new Error('Enterprise policy blocks --permission-mode full-access (disableBypassPermissions is active).');
+            }
+        }
+        return permissionPreset;
+    })();
+    if (effectivePermissionPreset) {
         if (typeof loop.setPermissionPreset === 'function') {
-            loop.setPermissionPreset(permissionPreset);
+            loop.setPermissionPreset(effectivePermissionPreset);
         }
         else {
-            loop.autonomyOverride = presetToAutonomyMode(permissionPreset);
+            loop.autonomyOverride = presetToAutonomyMode(effectivePermissionPreset);
         }
     }
     if (options.provider)
@@ -546,13 +659,52 @@ export async function runHeadlessTask(taskPrompt, options = {}) {
         }, timeoutMs);
         timeoutHandle.unref?.();
     }
+    const activeWorkspace = options.workspaceRoot || process.cwd();
+    auditLog.setContext({
+        sessionId: explicitSessionId ?? taskId,
+        workspace: activeWorkspace,
+        ...(options.provider ? { provider: options.provider } : {})
+    });
+    const hookConfig = (() => {
+        try {
+            return loadConfig().hooks;
+        }
+        catch {
+            return undefined;
+        }
+    })();
     try {
-        await loop.run();
+        if (Array.isArray(hookConfig) && hookConfig.length > 0) {
+            const startHook = await runConfiguredHooks({
+                hooks: hookConfig,
+                event: 'SessionStart',
+                toolName: 'session',
+                args: { taskId, workspaceRoot: activeWorkspace },
+                taskId,
+                workspacePaths: [activeWorkspace]
+            });
+            if (startHook.denied) {
+                fatalError = startHook.reason || 'Blocked by SessionStart hook.';
+            }
+        }
+        if (!fatalError) {
+            await loop.run();
+        }
     }
     catch (err) {
         fatalError = safeDisplay(err instanceof Error ? err.message : String(err));
     }
     finally {
+        if (Array.isArray(hookConfig) && hookConfig.length > 0) {
+            await runConfiguredHooks({
+                hooks: hookConfig,
+                event: 'Stop',
+                toolName: 'session',
+                args: { taskId, status: fatalError ? 'error' : (loop._causyneTaskOutcome || 'done') },
+                taskId,
+                workspacePaths: [activeWorkspace]
+            }).catch(() => { });
+        }
         process.removeListener('SIGINT', onSigInt);
         process.removeListener('SIGTERM', onSigTerm);
         if (timeoutHandle)
@@ -590,6 +742,7 @@ export async function runHeadlessTask(taskPrompt, options = {}) {
     }
     const completed = rawCompleted && schemaError === null;
     const lastError = fatalError ?? schemaError ?? (sink.errors.length > 0 ? sink.errors[sink.errors.length - 1] ?? null : null);
+    const durationMs = Date.now() - startedAt;
     const result = {
         ok: completed,
         status: (fatalError || schemaError) ? 'error' : (completed ? 'completed' : 'incomplete'),
@@ -603,8 +756,25 @@ export async function runHeadlessTask(taskPrompt, options = {}) {
         steps: typeof loop.stepsCompleted === 'number' ? loop.stepsCompleted : 0,
         toolCalls: sink.toolCalls,
         usage: sink.usage,
-        durationMs: Date.now() - startedAt
+        durationMs
     };
+    defaultTelemetry.recordTurn({
+        sessionId: result.sessionId ?? taskId,
+        taskId,
+        turnIndex: result.steps,
+        provider: result.provider,
+        model: result.model,
+        promptTokens: result.usage?.inputTokens ?? 0,
+        completionTokens: result.usage?.outputTokens ?? 0,
+        cachedPromptTokens: result.usage?.cachedTokens ?? 0,
+        noncachedTokens: Math.max(0, (result.usage?.inputTokens ?? 0) - (result.usage?.cachedTokens ?? 0)),
+        costUsd: result.usage?.estimatedCostUsd,
+        durationMs,
+        planCacheHit: false,
+        toolOutputTruncatedCount: 0,
+        historyCompactedChars: 0
+    });
+    await defaultTelemetry.flushOtlp().catch(() => { });
     if (format === 'json') {
         stdout.write(`${JSON.stringify(result, null, 2)}\n`);
     }

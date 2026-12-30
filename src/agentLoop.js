@@ -5845,6 +5845,26 @@ Verify Web/UI/3D work programmatically via browser_act (DOM snapshot + runtimeEr
             workspacePaths: this.sandbox?.workspacePaths
         });
     }
+    async runSessionStartHook() {
+        return runConfiguredHooks({
+            hooks: this.config?.hooks,
+            event: 'SessionStart',
+            toolName: 'session',
+            args: { taskId: this.taskId, workspaceRoot: this.workspaceRoot },
+            taskId: this.taskId,
+            workspacePaths: this.sandbox?.workspacePaths
+        });
+    }
+    async runStopHook(outcome) {
+        return runConfiguredHooks({
+            hooks: this.config?.hooks,
+            event: 'Stop',
+            toolName: 'session',
+            args: { taskId: this.taskId, outcome: outcome || this._causyneTaskOutcome || 'done' },
+            taskId: this.taskId,
+            workspacePaths: this.sandbox?.workspacePaths
+        });
+    }
     // V5: Validate tool call arguments before execution
     validateToolArgs(toolName, args) {
         return validateAndNormalizeToolArgs(toolName, args, this.workspaceRoot || process.cwd());
