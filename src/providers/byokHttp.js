@@ -7,7 +7,11 @@
 //   - Secret redaction & ANSI sanitization in error diagnostics
 //   - Structured HTTP status & Retry-After metadata preservation
 // Authored in Strict TypeScript. Source-available under BUSL-1.1.
+import fs from 'node:fs';
+import path from 'node:path';
 import { safeDisplay } from '../tui/text.js';
+import { causyneHome } from '../utils/paths.js';
+import { corporateFetch } from './corporateNetwork.js';
 export const DEFAULT_PROVIDER_TIMEOUT_MS = 180_000;
 export const MIN_PROVIDER_TIMEOUT_MS = 1_000;
 export const MAX_PROVIDER_TIMEOUT_MS = 600_000;
@@ -16,7 +20,62 @@ export const MAX_PROVIDER_ERROR_BYTES = 64 * 1024;
 export const MAX_PROVIDER_ERROR_CHARS = 2_048;
 export const MAX_SSE_BUFFER_BYTES = 4 * 1024 * 1024;
 const MAX_PROVIDER_DIAGNOSTICS = 12;
+const MAX_DIAGNOSTICS_FILE_BYTES = 256 * 1024;
 const recentProviderDiagnostics = [];
+function diagnosticsLogPath() {
+    return path.join(causyneHome(), 'logs', 'diagnostics.jsonl');
+}
+function persistProviderDiagnostic(snapshot) {
+    try {
+        const file = diagnosticsLogPath();
+        fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+        try {
+            const stat = fs.lstatSync(file);
+            if (stat.isSymbolicLink() || !stat.isFile())
+                return;
+            if (stat.size > MAX_DIAGNOSTICS_FILE_BYTES) {
+                const lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).slice(-MAX_PROVIDER_DIAGNOSTICS);
+                fs.writeFileSync(file, lines.join('\n') + (lines.length ? '\n' : ''), { encoding: 'utf8', mode: 0o600 });
+            }
+        }
+        catch (err) {
+            const code = typeof err === 'object' && err !== null && 'code' in err ? String(err.code) : '';
+            if (code !== 'ENOENT')
+                return;
+        }
+        fs.appendFileSync(file, JSON.stringify(snapshot) + '\n', { encoding: 'utf8', mode: 0o600 });
+    }
+    catch {
+        // Non-fatal diagnostic persistence failure
+    }
+}
+function readPersistedProviderDiagnostics() {
+    try {
+        const file = diagnosticsLogPath();
+        if (!fs.existsSync(file))
+            return [];
+        const stat = fs.lstatSync(file);
+        if (stat.isSymbolicLink() || !stat.isFile() || stat.size === 0 || stat.size > 512 * 1024)
+            return [];
+        const lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).slice(-MAX_PROVIDER_DIAGNOSTICS);
+        const out = [];
+        for (const line of lines) {
+            try {
+                const parsed = JSON.parse(line);
+                if (parsed && typeof parsed === 'object' && typeof parsed.timestamp === 'string') {
+                    out.push(parsed);
+                }
+            }
+            catch {
+                continue;
+            }
+        }
+        return out;
+    }
+    catch {
+        return [];
+    }
+}
 export function sanitizeEndpointForDiagnostics(rawUrl) {
     try {
         const parsed = new URL(rawUrl);
@@ -40,15 +99,27 @@ export function recordProviderDiagnostic(entry) {
     if (recentProviderDiagnostics.length > MAX_PROVIDER_DIAGNOSTICS) {
         recentProviderDiagnostics.splice(0, recentProviderDiagnostics.length - MAX_PROVIDER_DIAGNOSTICS);
     }
+    persistProviderDiagnostic(snapshot);
     return snapshot;
 }
 export function getRecentProviderDiagnostics() {
-    return [...recentProviderDiagnostics];
+    if (recentProviderDiagnostics.length > 0)
+        return [...recentProviderDiagnostics];
+    return readPersistedProviderDiagnostics();
 }
 export function clearProviderDiagnostics() {
     recentProviderDiagnostics.length = 0;
+    try {
+        const file = diagnosticsLogPath();
+        if (fs.existsSync(file))
+            fs.unlinkSync(file);
+    }
+    catch {
+        // ignore
+    }
 }
 export function formatRedactedProviderErrorReport(options = {}) {
+    const items = getRecentProviderDiagnostics();
     const lines = [
         'Causyne Redacted Provider HTTP Error Report (0 secrets included)',
         `  Timestamp : ${new Date().toISOString()}`,
@@ -59,12 +130,12 @@ export function formatRedactedProviderErrorReport(options = {}) {
             : []),
         ''
     ];
-    if (recentProviderDiagnostics.length === 0) {
-        lines.push('No provider HTTP errors have been recorded in this session.');
+    if (items.length === 0) {
+        lines.push('No provider HTTP errors have been recorded.');
         return lines.join('\n');
     }
-    lines.push(`Recent Provider HTTP Errors (${recentProviderDiagnostics.length}):`);
-    for (const item of recentProviderDiagnostics) {
+    lines.push(`Recent Provider HTTP Errors (${items.length}):`);
+    for (const item of items) {
         lines.push(`  • [${item.timestamp}] ${item.providerLabel} — HTTP ${item.status}`
             + (item.code ? ` (${item.code})` : '')
             + (item.retryAfterMs ? ` · Retry-After ${Math.ceil(item.retryAfterMs / 1000)}s` : ''));
@@ -351,7 +422,7 @@ function isAbortLikeError(err) {
  * - Secret redaction on thrown network errors
  */
 export async function safeProviderFetch(options) {
-    const hasKey = options.hasApiKey ?? Object.entries(options.headers ?? {}).some(([k, v]) => /^(?:authorization|x-api-key|x-goog-api-key)$/i.test(k) && Boolean(v));
+    const hasKey = options.hasApiKey ?? Object.entries(options.headers ?? {}).some(([k, v]) => /^(?:authorization|x-api-key|x-goog-api-key|api-key|x-amz-security-token)$/i.test(k) && Boolean(v));
     const safeUrl = validateProviderEndpointUrl(options.url, {
         hasApiKey: hasKey,
         allowInsecureHttp: options.allowInsecureHttp,
@@ -416,7 +487,7 @@ export async function safeProviderFetch(options) {
     if (options.body !== undefined)
         fetchInit.body = options.body;
     try {
-        const response = await fetch(safeUrl, fetchInit);
+        const response = await corporateFetch(safeUrl, fetchInit);
         return { response, cleanup, resetTimeout };
     }
     catch (err) {

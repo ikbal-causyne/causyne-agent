@@ -142,6 +142,22 @@ export const MODEL_CATALOGUE: Record<string, string[]> = {
     'codestral-latest',
     'mistral-small-latest',
     'mistral-large-latest'
+  ],
+  'AWS Bedrock (Enterprise)': [
+    'us.anthropic.claude-sonnet-4-5-20250929-v1:0',
+    'us.anthropic.claude-opus-4-1-20250805-v1:0',
+    'us.amazon.nova-pro-v1:0',
+    'us.meta.llama3-3-70b-instruct-v1:0'
+  ],
+  'Google Vertex AI (Enterprise)': [
+    'gemini-2.5-pro',
+    'gemini-2.5-flash',
+    'claude-sonnet-4-5@20250929'
+  ],
+  'Azure OpenAI / Foundry (Enterprise)': [
+    'gpt-5.4',
+    'gpt-4o',
+    'o3-mini'
   ]
 };
 
@@ -178,6 +194,13 @@ export const DEFAULT_MODEL_BY_PROVIDER: Record<string, string> = {
   cerebras: 'qwen-3-32b',
   mistral: 'devstral-small-latest',
   pi: 'default',
+  bedrock: 'us.anthropic.claude-sonnet-4-5-20250929-v1:0',
+  'aws-bedrock': 'us.anthropic.claude-sonnet-4-5-20250929-v1:0',
+  vertex: 'gemini-2.5-pro',
+  'vertex-ai': 'gemini-2.5-pro',
+  azure: 'gpt-4o',
+  'azure-openai': 'gpt-4o',
+  'azure-foundry': 'gpt-4o',
   'openai-compatible': ''
 };
 
