@@ -11,7 +11,17 @@ const terminalReset = '\x1b[?1006l\x1b[?1000l\x1b[?1003l\x1b[?2004l\x1b[?25h';
 const restoreTerminal = () => {
   const stream = process.stdout.isTTY ? process.stdout : (process.stderr.isTTY ? process.stderr : null);
   if (!stream) return;
-  try { writeSync(stream.fd, terminalReset); } catch { /* disconnected terminal */ }
+  const recordCrashSafe = async (err, source) => {
+  try {
+    const { writeCrashDump } = await import('../src/diagnostics/supportBundle.js');
+    writeCrashDump(err, source);
+  } catch { /* never fail inside crash handler */ }
+};
+process.on('unhandledRejection', (reason) => {
+  void recordCrashSafe(reason, 'unhandledRejection');
+});
+
+try { writeSync(stream.fd, terminalReset); } catch { /* disconnected terminal */ }
 };
 restoreTerminal();
 process.once('exit', restoreTerminal);
@@ -20,7 +30,7 @@ function shouldSkipAutoUpdateCheck(argv) {
   const tokens = Array.isArray(argv) ? argv.slice(2) : [];
   const skipTokens = new Set([
     'acp', 'web', 'gui', 'studio', 'game', 'browser-mcp', 'remote',
-    'status', 'doctor', 'diff', 'license',
+    'status', 'doctor', 'diff', 'license', 'login', 'activate',
     'context', 'usage', 'checkpoints', 'undo', 'mcp', 'peers',
     'policy', 'audit', 'lsp', 'worktree', 'pr', 'rules', 'map',
     'eval', 'continuum', 'resume', 'exec', 'run', 'config', 'setup', 'update',
@@ -36,6 +46,16 @@ function shouldSkipAutoUpdateCheck(argv) {
   }
   return false;
 }
+
+const recordCrashSafe = async (err, source) => {
+  try {
+    const { writeCrashDump } = await import('../src/diagnostics/supportBundle.js');
+    writeCrashDump(err, source);
+  } catch { /* never fail inside crash handler */ }
+};
+process.on('unhandledRejection', (reason) => {
+  void recordCrashSafe(reason, 'unhandledRejection');
+});
 
 try {
   const skipOnce = process.env.CAUSYNE_SKIP_AUTOUPDATE_ONCE === '1';
@@ -79,6 +99,7 @@ try {
   await import('../src/entrypoint.js');
 } catch (error) {
   restoreTerminal();
+  await recordCrashSafe(error, 'entrypoint');
   console.error('Causyne Agent failed:', error);
   process.exitCode = 1;
 }

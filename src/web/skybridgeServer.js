@@ -5,6 +5,7 @@ import path from 'node:path';
 import { createApprovalScope } from '../approvalGrants.js';
 import { physicalPath } from '../agent/workspaceBoundary.js';
 import { auditLog } from '../auditLog.js';
+import { getEnterpriseGovernanceControls } from '../enterprisePolicy.js';
 import { getPackageVersion } from '../version.js';
 import { redactProviderSecrets } from '../providers/byokHttp.js';
 import { closeAll as closeAllMcpServers } from '../mcp/mcpRegistry.js';
@@ -141,6 +142,7 @@ export async function startSkybridgeServer(options = {}) {
         getStudioPort: () => boundPort,
         extraFrameAncestors: extraOrigins
     });
+    auditLog.setContext({ workspace: workspaceRoot });
     const ctx = {
         workspaceRoot,
         workspaceRegistry,
@@ -243,7 +245,10 @@ export async function startSkybridgeServer(options = {}) {
             return;
         }
         const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
-        const originAllowed = isAllowedSkybridgeOrigin(originHeader, boundPort, extraOrigins);
+        const governance = getEnterpriseGovernanceControls(workspaceRoot);
+        const originAllowed = isAllowedSkybridgeOrigin(originHeader, boundPort, extraOrigins, {
+            allowRemoteOrigins: !governance.disableRemoteWebOrigins
+        });
         applySecurityHeaders(res, originHeader, originAllowed);
         if (originHeader && !originAllowed) {
             sendJson(res, 403, { error: 'Origin not permitted by Causyne Skybridge.' });

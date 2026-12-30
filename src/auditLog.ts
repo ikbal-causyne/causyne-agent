@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { causyneHome } from './utils/paths.js';
 import { redactTextSecrets } from './providers/byokHttp.js';
+import { corporateFetch } from './providers/corporateNetwork.js';
 
 export type AuditLogEvent = Record<string, unknown>;
 
@@ -12,19 +13,24 @@ export interface AuditLogContext {
   sessionId?: string | undefined;
   workspace?: string | undefined;
   provider?: string | undefined;
+  costCenter?: string | undefined;
+  orgId?: string | undefined;
 }
 
 export interface AuditLogEntry extends AuditLogEvent {
   ts: string;
   prevHash?: string | undefined;
   entryHash?: string | undefined;
+  hmacSig?: string | undefined;
   actor?: string | undefined;
   sessionId?: string | undefined;
   workspace?: string | undefined;
   provider?: string | undefined;
+  costCenter?: string | undefined;
+  orgId?: string | undefined;
 }
 
-export type AuditExportFormat = 'jsonl' | 'csv' | 'ocsf';
+export type AuditExportFormat = 'jsonl' | 'csv' | 'ocsf' | 'cef';
 
 export interface AuditExportOptions {
   days?: number | undefined;
@@ -86,12 +92,38 @@ function canonicalizeValue(value: unknown, seen = new WeakSet<object>()): unknow
 export function computeAuditEntryHash(prevHash: string, entry: Record<string, unknown>): string {
   const payload = Object.create(null) as Record<string, unknown>;
   for (const [k, v] of Object.entries(entry)) {
-    if (k === 'entryHash' || k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+    if (k === 'entryHash' || k === 'hmacSig' || k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
     if (v !== undefined) payload[k] = v;
   }
   payload.prevHash = prevHash;
   const canonical = JSON.stringify(canonicalizeValue(payload));
   return crypto.createHash('sha256').update(prevHash).update('\n').update(canonical).digest('hex');
+}
+
+export function computeAuditEntryHmac(entryHash: string, hmacKey: string): string {
+  return crypto.createHmac('sha256', hmacKey).update(entryHash, 'utf8').digest('hex');
+}
+
+function escapeCefHeader(raw: string): string {
+  return redactTextSecrets(raw).replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/[\r\n]/g, ' ');
+}
+
+function escapeCefExtValue(raw: string): string {
+  return redactTextSecrets(raw).replace(/\\/g, '\\\\').replace(/=/g, '\\=').replace(/[\r\n]/g, ' ');
+}
+
+function toCefEvent(entry: AuditLogEntry): string {
+  const eventName = typeof entry.event === 'string' && entry.event.trim() ? entry.event.trim() : 'audit_event';
+  const severity = Math.min(10, ocsfSeverityId(entry) * 2);
+  const ext: string[] = [];
+  if (typeof entry.ts === 'string') ext.push(`rt=${escapeCefExtValue(entry.ts)}`);
+  if (typeof entry.actor === 'string') ext.push(`suser=${escapeCefExtValue(entry.actor)}`);
+  if (typeof entry.tool === 'string') ext.push(`cs1=${escapeCefExtValue(entry.tool)} cs1Label=Tool`);
+  if (typeof entry.provider === 'string') ext.push(`cs2=${escapeCefExtValue(entry.provider)} cs2Label=Provider`);
+  if (typeof entry.costCenter === 'string') ext.push(`cs3=${escapeCefExtValue(entry.costCenter)} cs3Label=CostCenter`);
+  if (typeof entry.reason === 'string') ext.push(`msg=${escapeCefExtValue(entry.reason)}`);
+  if (typeof entry.entryHash === 'string') ext.push(`externalId=${escapeCefExtValue(entry.entryHash.slice(0, 32))}`);
+  return `CEF:0|Causyne|Causyne Agent|1.0|${escapeCefHeader(eventName)}|${escapeCefHeader(eventName)}|${severity}|${ext.join(' ')}`;
 }
 
 function readTailSafeUtf8(filePath: string, size: number, maxBytes: number): string {
@@ -238,6 +270,10 @@ export function formatAuditExport(
     if (entries.length === 0) return '';
     return entries.map((entry) => redactTextSecrets(JSON.stringify(toOcsfEvent(entry)))).join('\n') + '\n';
   }
+  if (format === 'cef') {
+    if (entries.length === 0) return '';
+    return entries.map((entry) => toCefEvent(entry)).join('\n') + '\n';
+  }
   if (entries.length === 0) return '';
   return entries.map((entry) => redactTextSecrets(JSON.stringify(entry))).join('\n') + '\n';
 }
@@ -296,13 +332,73 @@ export class AuditLog {
       ...(typeof ctx.actor === 'string' && ctx.actor.trim() ? { actor: ctx.actor.trim() } : {}),
       ...(typeof ctx.sessionId === 'string' && ctx.sessionId.trim() ? { sessionId: ctx.sessionId.trim() } : {}),
       ...(typeof ctx.workspace === 'string' && ctx.workspace.trim() ? { workspace: ctx.workspace.trim() } : {}),
-      ...(typeof ctx.provider === 'string' && ctx.provider.trim() ? { provider: ctx.provider.trim() } : {})
+      ...(typeof ctx.provider === 'string' && ctx.provider.trim() ? { provider: ctx.provider.trim() } : {}),
+      ...(typeof ctx.costCenter === 'string' && ctx.costCenter.trim() ? { costCenter: ctx.costCenter.trim() } : {}),
+      ...(typeof ctx.orgId === 'string' && ctx.orgId.trim() ? { orgId: ctx.orgId.trim() } : {})
     };
   }
 
-  private resolvePreviousHash(target: string): string {
-    const cached = this.lastHashes.get(target);
-    if (cached) return cached;
+  private acquireAuditLock(lockPath: string): number | null {
+    const deadline = Date.now() + 250;
+    while (Date.now() < deadline) {
+      try {
+        return fs.openSync(lockPath, 'wx', 0o600);
+      } catch (err: unknown) {
+        const code = typeof err === 'object' && err !== null && 'code' in err ? String(err.code) : '';
+        if (code !== 'EEXIST') return null;
+        try {
+          const stat = fs.lstatSync(lockPath);
+          if (Date.now() - stat.mtimeMs > 5000) {
+            fs.unlinkSync(lockPath);
+            continue;
+          }
+        } catch {
+          continue;
+        }
+        // Brief synchronous yield without busy-looping CPU
+        const waitUntil = Date.now() + 3;
+        while (Date.now() < waitUntil) { /* short backoff */ }
+      }
+    }
+    return null;
+  }
+
+  private pushToSiemWebhook(entry: AuditLogEntry): void {
+    const rawUrl = typeof process.env.CAUSYNE_SIEM_WEBHOOK_URL === 'string' ? process.env.CAUSYNE_SIEM_WEBHOOK_URL.trim() : '';
+    if (!rawUrl) return;
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+      if (parsed.protocol !== 'https:') {
+        const host = parsed.hostname.toLowerCase();
+        const isLocal = host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
+        if (!(parsed.protocol === 'http:' && isLocal)) return;
+      }
+    } catch {
+      return;
+    }
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    const token = typeof process.env.CAUSYNE_SIEM_WEBHOOK_TOKEN === 'string' ? process.env.CAUSYNE_SIEM_WEBHOOK_TOKEN.trim() : '';
+    if (token && !/[\r\n\0]/.test(token)) {
+      headers['Authorization'] = token.startsWith('Splunk ') || token.startsWith('Bearer ') ? token : `Bearer ${token}`;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4000);
+    timer.unref?.();
+    void corporateFetch(parsed.toString(), {
+      method: 'POST',
+      headers,
+      body: redactTextSecrets(JSON.stringify(toOcsfEvent(entry))),
+      redirect: 'error',
+      signal: controller.signal
+    }).catch(() => {}).finally(() => clearTimeout(timer));
+  }
+
+  private resolvePreviousHash(target: string, bypassCache = false): string {
+    if (!bypassCache) {
+      const cached = this.lastHashes.get(target);
+      if (cached) return cached;
+    }
     try {
       const stat = fs.lstatSync(target);
       if (stat.isSymbolicLink() || !stat.isFile() || stat.size === 0) {
@@ -356,6 +452,10 @@ export class AuditLog {
     if (this.defaultContext.sessionId && !('sessionId' in sanitized)) contextEnvelope.sessionId = this.defaultContext.sessionId;
     if (this.defaultContext.workspace && !('workspace' in sanitized)) contextEnvelope.workspace = this.defaultContext.workspace;
     if (this.defaultContext.provider && !('provider' in sanitized)) contextEnvelope.provider = this.defaultContext.provider;
+    const effCostCenter = this.defaultContext.costCenter || process.env.CAUSYNE_COST_CENTER?.trim() || '';
+    const effOrgId = this.defaultContext.orgId || process.env.CAUSYNE_ORG_ID?.trim() || '';
+    if (effCostCenter && !('costCenter' in sanitized)) contextEnvelope.costCenter = effCostCenter;
+    if (effOrgId && !('orgId' in sanitized)) contextEnvelope.orgId = effOrgId;
 
     const entry: AuditLogEntry = {
       ts: new Date().toISOString(),
@@ -364,6 +464,7 @@ export class AuditLog {
     };
     delete entry.prevHash;
     delete entry.entryHash;
+    delete entry.hmacSig;
 
     try {
       this.ensureLogDir();
@@ -375,32 +476,48 @@ export class AuditLog {
         const code = typeof statErr === 'object' && statErr !== null && 'code' in statErr ? String(statErr.code) : '';
         if (code !== 'ENOENT') return;
       }
-      const prevHash = this.resolvePreviousHash(target);
-      let chainedEntry: AuditLogEntry = {
-        ...entry,
-        prevHash,
-        entryHash: computeAuditEntryHash(prevHash, entry)
-      };
-      let serialized = JSON.stringify(chainedEntry);
-      if (serialized.length > MAX_AUDIT_ENTRY_CHARS) {
-        const truncatedBase: AuditLogEntry = {
-          ts: entry.ts,
-          truncated: true,
-          preview: serialized.slice(0, MAX_AUDIT_ENTRY_CHARS - 384)
-        };
-        chainedEntry = {
-          ...truncatedBase,
+      const lockPath = `${target}.lock`;
+      const lockFd = this.acquireAuditLock(lockPath);
+      try {
+        // Re-read on-disk tail hash inside cross-process lock to prevent concurrent chain forks
+        const prevHash = this.resolvePreviousHash(target, true);
+        const hmacKey = typeof process.env.CAUSYNE_AUDIT_HMAC_KEY === 'string' ? process.env.CAUSYNE_AUDIT_HMAC_KEY.trim() : '';
+        const entryHash = computeAuditEntryHash(prevHash, entry);
+        let chainedEntry: AuditLogEntry = {
+          ...entry,
           prevHash,
-          entryHash: computeAuditEntryHash(prevHash, truncatedBase)
+          entryHash,
+          ...(hmacKey ? { hmacSig: computeAuditEntryHmac(entryHash, hmacKey) } : {})
         };
-        serialized = JSON.stringify(chainedEntry);
-      }
-      fs.appendFileSync(target, serialized + '\n', { encoding: 'utf8', mode: 0o600 });
-      if (typeof chainedEntry.entryHash === 'string') {
-        this.lastHashes.set(target, chainedEntry.entryHash);
-      }
-      if (process.platform !== 'win32') {
-        try { fs.chmodSync(target, 0o600); } catch { /* ignore */ }
+        let serialized = JSON.stringify(chainedEntry);
+        if (serialized.length > MAX_AUDIT_ENTRY_CHARS) {
+          const truncatedBase: AuditLogEntry = {
+            ts: entry.ts,
+            truncated: true,
+            preview: serialized.slice(0, MAX_AUDIT_ENTRY_CHARS - 384)
+          };
+          const truncHash = computeAuditEntryHash(prevHash, truncatedBase);
+          chainedEntry = {
+            ...truncatedBase,
+            prevHash,
+            entryHash: truncHash,
+            ...(hmacKey ? { hmacSig: computeAuditEntryHmac(truncHash, hmacKey) } : {})
+          };
+          serialized = JSON.stringify(chainedEntry);
+        }
+        fs.appendFileSync(target, serialized + '\n', { encoding: 'utf8', mode: 0o600 });
+        if (typeof chainedEntry.entryHash === 'string') {
+          this.lastHashes.set(target, chainedEntry.entryHash);
+        }
+        if (process.platform !== 'win32') {
+          try { fs.chmodSync(target, 0o600); } catch { /* ignore */ }
+        }
+        this.pushToSiemWebhook(chainedEntry);
+      } finally {
+        if (lockFd !== null) {
+          try { fs.closeSync(lockFd); } catch { /* ignore */ }
+          try { fs.unlinkSync(lockPath); } catch { /* ignore */ }
+        }
       }
     } catch (e: unknown) {
       console.error('Failed to write audit log:', e);

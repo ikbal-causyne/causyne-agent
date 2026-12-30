@@ -3629,7 +3629,8 @@ export const COMMANDS: SlashCommandDefinition[] = [
       { value: 'prune --days 30', label: 'prune --days 30', description: 'delete daily audit logs older than N days' },
       { value: 'export --format jsonl', label: 'export --format jsonl', description: 'export audit entries as JSONL' },
       { value: 'export --format csv', label: 'export --format csv', description: 'export audit entries as CSV (formula-safe)' },
-      { value: 'export --format ocsf', label: 'export --format ocsf', description: 'export audit entries as OCSF v1.1.0 SIEM JSONL' }
+      { value: 'export --format ocsf', label: 'export --format ocsf', description: 'export audit entries as OCSF v1.1.0 SIEM JSONL' },
+      { value: 'export --format cef', label: 'export --format cef', description: 'export audit entries as ArcSight/SIEM CEF' }
     ],
     run: async (argv, ctx = {}) => {
       let action = '';
@@ -3680,8 +3681,8 @@ export const COMMANDS: SlashCommandDefinition[] = [
       }
 
       const fmtLower = formatRaw.trim().toLowerCase();
-      if (fmtLower !== 'jsonl' && fmtLower !== 'csv' && fmtLower !== 'ocsf') {
-        return fail(`Unsupported audit export format "${safeDisplay(formatRaw)}". Use jsonl, csv, or ocsf.`);
+      if (fmtLower !== 'jsonl' && fmtLower !== 'csv' && fmtLower !== 'ocsf' && fmtLower !== 'cef') {
+        return fail(`Unsupported audit export format "${safeDisplay(formatRaw)}". Use jsonl, csv, ocsf, or cef.`);
       }
       const format: AuditExportFormat = fmtLower;
 

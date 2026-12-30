@@ -16,8 +16,11 @@ import { reconcileWindowsPathEnv, resolveWindowsSpawnTarget } from './utils/winS
 import { getPackageVersion } from './version.js';
 import { probeOsSandbox, resolveOsSandboxMode } from './tools/osSandbox.js';
 import { probeOsKeychain, resolveKeychainMode } from './osKeychain.js';
-import { loadEnterprisePolicy } from './enterprisePolicy.js';
+import { loadEnterprisePolicy, getEnterpriseGovernanceControls } from './enterprisePolicy.js';
 import { listLocalOllamaDiskModels } from './zeroCostRouting.js';
+import { diagnoseCorporateNetwork } from './providers/corporateNetwork.js';
+import { resolveOtlpConfig } from './infra/telemetry.js';
+import { loadActiveEnterpriseLicense } from './licensing/enterpriseLicense.js';
 const PACKAGE_NAME = '@causyne/agent';
 const REGISTRY_ORIGIN = 'https://registry.npmjs.org';
 const REGISTRY_LATEST = `${REGISTRY_ORIGIN}/@causyne%2fagent/latest`;
@@ -475,8 +478,15 @@ function installLatest(info, options = {}) {
     if (!targetVersion) {
         throw new Error('Target version must be specified for installation.');
     }
+    const envObj = options.env || process.env;
+    const updatePolicy = getEnterpriseGovernanceControls(undefined, envObj).updatePolicy;
+    const effectiveRegistry = (options.registryUrl
+        || updatePolicy?.registryUrl
+        || envObj.CAUSYNE_NPM_REGISTRY
+        || '').trim();
     const args = [
         'install', '--global', '--prefix', info.prefix,
+        ...(effectiveRegistry ? ['--registry', effectiveRegistry] : []),
         `${PACKAGE_NAME}@${targetVersion}`,
         '--ignore-scripts', '--no-audit', '--no-fund',
         '--prefer-online', '--fetch-retries=2', '--fetch-retry-mintimeout=1000', '--fetch-retry-maxtimeout=5000'
@@ -519,13 +529,63 @@ export async function runSelfUpdate(verbose = false, options = {}) {
             UI.printInfo('This is a source checkout or project-local install. Update it with Git or your project package manager; Causyne will not rewrite developer source.');
         return { updated: false, reason: 'source-checkout', ...info };
     }
+    const envObj = options.env || process.env;
+    const updatePolicy = getEnterpriseGovernanceControls(undefined, envObj).updatePolicy;
+    if (updatePolicy?.disabled && !options.rollback) {
+        if (verbose)
+            UI.printInfo('Updates are disabled by enterprise policy (updatePolicy.disabled = true).');
+        return { updated: false, reason: 'disabled', ...info };
+    }
     const effectiveTimeoutMs = options.timeoutMs ?? (verbose ? EXPLICIT_REGISTRY_TIMEOUT_MS : DEFAULT_REGISTRY_TIMEOUT_MS);
     const current = options.currentVersion || getPackageVersion();
+    const requireProvenance = Boolean(options.requireProvenance || updatePolicy?.requireProvenance);
+    // Explicit version pin or rollback path
+    let explicitTarget = typeof options.version === 'string' ? options.version.trim() : '';
+    if (options.rollback) {
+        const prevState = readState(options);
+        if (!prevState.previousVersion || !versionParts(prevState.previousVersion)) {
+            const msg = 'No previous Causyne Agent version recorded for rollback.';
+            if (verbose)
+                UI.printError(msg);
+            return { updated: false, reason: 'failed', error: msg, ...info };
+        }
+        explicitTarget = prevState.previousVersion;
+    }
+    else if (!explicitTarget && updatePolicy?.pinnedVersion) {
+        explicitTarget = updatePolicy.pinnedVersion;
+    }
     try {
+        if (explicitTarget) {
+            if (!versionParts(explicitTarget)) {
+                throw new Error(`Invalid target version "${explicitTarget}". Expected semver (e.g. 1.20.142).`);
+            }
+            if (explicitTarget === current) {
+                if (verbose)
+                    UI.printSuccess(`Causyne ${current} already matches target version ${explicitTarget}.`);
+                return { updated: false, reason: 'current', current, latest: explicitTarget, available: false, ...info };
+            }
+            options.onProgress?.({ stage: 'installing', current, latest: explicitTarget });
+            if (verbose)
+                UI.printInfo(`${options.rollback ? 'Rolling back' : 'Installing'} Causyne ${current} → ${explicitTarget}...`);
+            installLatest(info, { ...options, version: explicitTarget, verbose });
+            let installedPackageRoot = info.packageRoot;
+            if (!options.spawnSyncImpl) {
+                const verifiedRoot = locateInstalledPackageRoot(info, explicitTarget);
+                if (!verifiedRoot) {
+                    throw new Error(`npm completed, but ${PACKAGE_NAME}@${explicitTarget} was not verified on disk.`);
+                }
+                installedPackageRoot = verifiedRoot;
+            }
+            writeState({ checkedAt: Date.now(), latest: explicitTarget, previousVersion: current, installedAt: Date.now() }, options);
+            if (verbose)
+                UI.printSuccess(`${options.rollback ? 'Rolled back' : 'Updated'} to Causyne ${explicitTarget}.`);
+            return { updated: true, installedPackageRoot, current, latest: explicitTarget, available: true, ...info };
+        }
         options.onProgress?.({ stage: 'checking', current });
-        const status = await checkForUpdate({ ...options, timeoutMs: effectiveTimeoutMs });
+        const status = await checkForUpdate({ ...options, requireProvenance, timeoutMs: effectiveTimeoutMs });
         if (!status.available) {
-            writeState({ checkedAt: Date.now(), latest: status.latest }, options);
+            const prev = readState(options);
+            writeState({ checkedAt: Date.now(), latest: status.latest, ...(prev.previousVersion ? { previousVersion: prev.previousVersion } : {}) }, options);
             if (verbose)
                 UI.printSuccess(`Causyne ${status.current} is up to date.`);
             return { updated: false, reason: 'current', ...status, ...info };
@@ -542,7 +602,7 @@ export async function runSelfUpdate(verbose = false, options = {}) {
             }
             installedPackageRoot = verifiedRoot;
         }
-        writeState({ checkedAt: Date.now(), latest: status.latest, installedAt: Date.now() }, options);
+        writeState({ checkedAt: Date.now(), latest: status.latest, previousVersion: current, installedAt: Date.now() }, options);
         if (verbose)
             UI.printSuccess(`Updated to Causyne ${status.latest}.`);
         return { updated: true, installedPackageRoot, ...status, ...info };
@@ -553,6 +613,7 @@ export async function runSelfUpdate(verbose = false, options = {}) {
         writeState({
             checkedAt: Date.now(),
             ...(prevState.latest ? { latest: prevState.latest } : {}),
+            ...(prevState.previousVersion ? { previousVersion: prevState.previousVersion } : {}),
             error: message
         }, options);
         if (verbose)
@@ -694,6 +755,14 @@ export function formatDoctorReport(status, runtime = process) {
     const zeroCostSummary = zeroCostHints.length > 0
         ? zeroCostHints.join(', ')
         : 'install Ollama or run /openrouter connect for $0 usage';
+    const netDiag = diagnoseCorporateNetwork(runtime.env);
+    const otlpCfg = resolveOtlpConfig(runtime.env);
+    const entLicense = loadActiveEnterpriseLicense({ env: runtime.env });
+    const netSummary = [
+        netDiag.proxyConfigured ? `proxy(${netDiag.httpsProxyRedacted || netDiag.httpProxyRedacted})` : 'direct',
+        netDiag.customCaPath ? `ca(${netDiag.customCaLoaded ? 'loaded' : 'unreadable'})` : '',
+        netDiag.mtlsConfigured ? 'mTLS' : ''
+    ].filter(Boolean).join(', ');
     const rows = [
         `Version       : ${status.current || 'unknown'}`,
         `Latest        : ${status.latest || `unavailable (${status.error || 'unknown error'})`}`,
@@ -703,9 +772,12 @@ export function formatDoctorReport(status, runtime = process) {
         `NPM command   : ${status.npmCommand}`,
         `Node.js       : ${runtime.version}`,
         `Platform      : ${runtime.platform} ${runtime.arch}`,
+        `Network       : ${netSummary}`,
         `OS Sandbox    : ${sandboxMode.mode} (backend: ${sandboxCap.backend}${sandboxCap.available ? ', available' : ', unavailable'})`,
         `OS Keychain   : ${keychainMode} (backend: ${keychainCap.backend}${keychainCap.available ? ', available' : ', unavailable'})`,
         `Policy        : ${policySummary}`,
+        `Telemetry     : ${otlpCfg.enabled ? `OTLP enabled (${otlpCfg.serviceName})` : 'local only'}`,
+        ...(entLicense.found ? [`Enterprise Lic: ${entLicense.valid && entLicense.license ? `active (${entLicense.license.orgName}, ${entLicense.license.seats} seats)` : `INVALID (${entLicense.error || 'error'})`}`] : []),
         `Zero-Cost $0  : ${zeroCostSummary}`,
         `Auto updates  : ${status.autoUpdates ? 'enabled' : 'disabled'}`,
         `Workspace     : ${runtime.cwd()}`
