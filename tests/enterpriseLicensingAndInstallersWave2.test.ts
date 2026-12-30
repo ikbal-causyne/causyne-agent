@@ -268,8 +268,10 @@ test('EntitlementClient implements Phase 2 device login, devices/revoke, invites
 
 test('install.sh passes bash -n, fixes nvm PATH shadowing, and supports --version and --uninstall', () => {
   const shPath = path.resolve('install/install.sh');
-  execFileSync('bash', ['-n', shPath], { stdio: 'pipe' });
-  const sh = fs.readFileSync(shPath, 'utf8');
+  if (process.platform !== 'win32') {
+    execFileSync('bash', ['-n', shPath], { stdio: 'pipe' });
+  }
+  const sh = fs.readFileSync(shPath, 'utf8').replace(/\r\n/g, '\n');
   assert.ok(sh.includes('--uninstall'), 'install.sh must support --uninstall');
   assert.ok(sh.includes('--version'), 'install.sh must support --version pinning');
   assert.ok(sh.includes('--registry'), 'install.sh must support enterprise --registry mirror');
@@ -279,9 +281,10 @@ test('install.sh passes bash -n, fixes nvm PATH shadowing, and supports --versio
   // Fish PATH guard must check for /.local/bin without failing when another fish_add_path exists
   assert.equal(sh.includes("! grep -Fq 'fish_add_path'"), false);
 
-  const ps1 = fs.readFileSync(path.resolve('install/install.ps1'), 'utf8');
+  const ps1 = fs.readFileSync(path.resolve('install/install.ps1'), 'utf8').replace(/\r\n/g, '\n');
   assert.ok(ps1.includes('[switch]$Uninstall'), 'install.ps1 must support -Uninstall');
   assert.ok(ps1.includes('TimeoutSec 300'), 'install.ps1 Node zip download timeout must be >= 300s');
   assert.ok(ps1.includes('ProxyUseDefaultCredentials'), 'install.ps1 must support corporate proxies');
-  assert.ok(ps1.includes('$ActiveNodePosix/node.exe'), 'install.ps1 Git Bash wrapper must include ActiveNodeDir fallback');
+  assert.ok(ps1.includes('${ActiveNodePosix}/node.exe'), 'install.ps1 Git Bash wrapper must include ActiveNodeDir fallback');
+  assert.ok(ps1.includes('${ActiveNodePosix}:`$PATH'), 'install.ps1 must brace ActiveNodePosix before colon');
 });

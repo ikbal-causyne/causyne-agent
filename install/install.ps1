@@ -269,14 +269,14 @@ foreach ($wrapperName in @('causyne.cmd', 'causyne-agent.cmd', 'causyne', 'causy
 Set-Content -Path (Join-Path $BinDir 'causyne.cmd') -Value $CmdWrapper -Encoding Ascii
 Set-Content -Path (Join-Path $BinDir 'causyne-agent.cmd') -Value $CmdWrapper -Encoding Ascii
 
-$ActiveNodePosix = ($ActiveNodeDir -replace '\\', '/')
+$ActiveNodePosix = [regex]::Replace(($ActiveNodeDir -replace '\\', '/'), '^([A-Za-z]):', { param($m) '/' + $m.Groups[1].Value.ToLowerInvariant() })
 $ShWrapper = @"
 #!/bin/sh
 INSTALL_ROOT="`$HOME/.causyne/installation"
 if [ -f "`$HOME/.causyne/runtime/node/node.exe" ]; then
   export PATH="`$HOME/.causyne/runtime/node:`$PATH"
-elif [ -f "$ActiveNodePosix/node.exe" ]; then
-  export PATH="$ActiveNodePosix:`$PATH"
+elif [ -f "${ActiveNodePosix}/node.exe" ]; then
+  export PATH="${ActiveNodePosix}:`$PATH"
 fi
 export CAUSYNE_INSTALL_ROOT="`$INSTALL_ROOT"
 export CAUSYNE_NPM_COMMAND="npm.cmd"
