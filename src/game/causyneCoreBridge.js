@@ -489,6 +489,7 @@ export async function startCausyneCoreBridge() {
                 let reasoningSegment = 0;
                 let failed = false;
                 let lastErrorMessage = '';
+                const toolApprovals = new Map();
                 const sink = {
                     readyState: 1,
                     send: (rawPayload) => {
@@ -551,6 +552,19 @@ export async function startCausyneCoreBridge() {
                                 if (label || (event.type === 'status' && event.message === '')) {
                                     sendSse(res, 'status', { phase: 'thinking', label });
                                 }
+                                return;
+                            }
+                            case 'approval_request': {
+                                const id = typeof event.toolCallId === 'string' ? event.toolCallId : '';
+                                if (!id.trim())
+                                    return;
+                                const tool = typeof event.tool === 'string' ? event.tool : 'tool';
+                                const risk = typeof event.risk === 'string' ? event.risk : 'unknown';
+                                const args = JSON.stringify(event.args ?? {});
+                                toolApprovals.set(id, {
+                                    title: `Allow ${tool}?`,
+                                    detail: `Risk: ${risk}. Arguments: ${args.length > 1050 ? args.slice(0, 1050) + ' (truncated)' : args}`
+                                });
                                 return;
                             }
                             case 'step_start': {
@@ -655,6 +669,37 @@ export async function startCausyneCoreBridge() {
                             turn.pendingDecisions.set(requestId, { resolve, timer });
                             sendSse(res, 'approval_request', { turnId, requestId, kind, title, detail });
                         });
+                    };
+                    // Native tool approvals use AgentLoop's own pending-approval lifecycle.
+                    // Surface the request in Game and relay only a real user decision.
+                    const nativeWaitForApproval = loop.waitForApproval.bind(loop);
+                    loop.waitForApproval = async (toolCallId) => {
+                        const details = toolApprovals.get(toolCallId);
+                        toolApprovals.delete(toolCallId);
+                        if (turn.aborted || res.writableEnded || !details)
+                            return false;
+                        const requestId = `tool-approval-${toolCallId.trim()}`;
+                        if (turn.pendingDecisions.has(requestId))
+                            return false;
+                        const native = nativeWaitForApproval(toolCallId);
+                        const decision = loop.waitForDecision({
+                            id: requestId, kind: 'tool', question: details.title, detail: details.detail
+                        });
+                        const first = await Promise.race([
+                            native.then(approved => ({ source: 'native', approved })),
+                            decision.then((answer) => ({ source: 'bridge', approved: answer?.optionId === 'allow_once' }))
+                        ]);
+                        if (first.source === 'bridge') {
+                            loop.handleApprovalResponse(toolCallId, first.approved);
+                            return native;
+                        }
+                        const pending = turn.pendingDecisions.get(requestId);
+                        if (pending) {
+                            turn.pendingDecisions.delete(requestId);
+                            clearTimeout(pending.timer);
+                            pending.resolve(null);
+                        }
+                        return first.approved;
                     };
                     turn.loop = loop;
                     await loop.run();
