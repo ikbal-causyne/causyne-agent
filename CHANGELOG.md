@@ -2,7 +2,7 @@
 
 All notable releases of `@causyne/agent` are documented in this file.
 
-## 1.20.144 (2026-12-30)
+## 1.20.145 (2026-12-30)
 
 ### Security & Governance
 - Hardened OS-managed MDM policy resolution so `CAUSYNE_MANAGED_POLICY_FILE` layers additively after OS system policy files rather than overriding them.
