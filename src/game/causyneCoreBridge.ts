@@ -655,7 +655,7 @@ export async function startCausyneCoreBridge(): Promise<CausyneCoreBridgeHandle>
           loop.waitForDecision = (request: unknown) => {
             if (turn.aborted || res.writableEnded) return Promise.resolve(null);
             const rec = (request && typeof request === 'object' ? request : {}) as Record<string, unknown>;
-            const requestId = typeof rec.id === 'string' && rec.id ? rec.id : crypto.randomUUID();
+            const requestId = typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim() : crypto.randomUUID();
             // Do not overwrite a pending approval or leave its promise orphaned.
             if (turn.pendingDecisions.has(requestId)) return Promise.resolve(null);
             const title = typeof rec.question === 'string' ? rec.question.slice(0, 300) : 'Approval required';
