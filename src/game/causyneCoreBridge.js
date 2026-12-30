@@ -360,7 +360,11 @@ export async function startCausyneCoreBridge() {
                 const body = await readJsonBody(req);
                 const turnId = typeof body.turnId === 'string' ? body.turnId.trim() : '';
                 const requestId = typeof body.requestId === 'string' ? body.requestId.trim() : '';
-                const approved = body.approved === true;
+                if (typeof body.approved !== 'boolean') {
+                    sendJson(res, 400, { ok: false, error: 'approved must be a boolean' });
+                    return;
+                }
+                const approved = body.approved;
                 const active = turnId ? activeTurns.get(turnId) : undefined;
                 const pending = active?.pendingDecisions.get(requestId);
                 if (!active || !pending) {
