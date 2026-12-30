@@ -29,7 +29,14 @@ const PROVIDER_KEY_ALIASES = {
     moonshot: ['moonshot', 'kimi'],
     kimi: ['moonshot', 'kimi'],
     muse: ['muse', 'meta'],
-    meta: ['muse', 'meta']
+    meta: ['muse', 'meta'],
+    bedrock: ['bedrock', 'aws-bedrock'],
+    'aws-bedrock': ['bedrock', 'aws-bedrock'],
+    vertex: ['vertex', 'vertex-ai', 'google-vertex'],
+    'vertex-ai': ['vertex', 'vertex-ai', 'google-vertex'],
+    azure: ['azure', 'azure-openai', 'azure-foundry'],
+    'azure-openai': ['azure', 'azure-openai', 'azure-foundry'],
+    'azure-foundry': ['azure', 'azure-openai', 'azure-foundry']
 };
 export function resolveProviderApiKey(config, targetProvider) {
     if (!config || typeof config !== 'object')
@@ -105,6 +112,76 @@ function encryptString(text) {
 function decryptString(encryptedText) {
     return decryptVaultSecret(encryptedText, keyFile());
 }
+function decryptMcpServerSecrets(mcpServers) {
+    let needsResave = false;
+    let hadDecryptFailure = false;
+    if (!mcpServers || typeof mcpServers !== 'object') {
+        return { needsResave, hadDecryptFailure };
+    }
+    const entries = Array.isArray(mcpServers)
+        ? mcpServers
+        : Object.entries(mcpServers)
+            .filter(([k]) => !FORBIDDEN_CONFIG_KEYS.has(k))
+            .map(([, v]) => v);
+    for (const entry of entries) {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry))
+            continue;
+        const server = entry;
+        for (const field of ['headers', 'env']) {
+            const map = server[field];
+            if (!map || typeof map !== 'object' || Array.isArray(map))
+                continue;
+            const record = map;
+            for (const [k, v] of Object.entries(record)) {
+                if (FORBIDDEN_CONFIG_KEYS.has(k)) {
+                    delete record[k];
+                    continue;
+                }
+                if (typeof v === 'string' && v) {
+                    if (!isEncryptedVaultSecret(v)) {
+                        needsResave = true;
+                    }
+                    else {
+                        const decrypted = decryptString(v);
+                        if (!decrypted)
+                            hadDecryptFailure = true;
+                        record[k] = decrypted;
+                    }
+                }
+            }
+        }
+    }
+    return { needsResave, hadDecryptFailure };
+}
+function encryptMcpServerSecrets(mcpServers) {
+    if (!mcpServers || typeof mcpServers !== 'object')
+        return;
+    const entries = Array.isArray(mcpServers)
+        ? mcpServers
+        : Object.entries(mcpServers)
+            .filter(([k]) => !FORBIDDEN_CONFIG_KEYS.has(k))
+            .map(([, v]) => v);
+    for (const entry of entries) {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry))
+            continue;
+        const server = entry;
+        for (const field of ['headers', 'env']) {
+            const map = server[field];
+            if (!map || typeof map !== 'object' || Array.isArray(map))
+                continue;
+            const record = map;
+            for (const [k, v] of Object.entries(record)) {
+                if (FORBIDDEN_CONFIG_KEYS.has(k)) {
+                    delete record[k];
+                    continue;
+                }
+                if (typeof v === 'string' && v) {
+                    record[k] = encryptString(v);
+                }
+            }
+        }
+    }
+}
 export function loadConfig() {
     ensureConfigDir();
     const file = configFile();
@@ -156,6 +233,11 @@ export function loadConfig() {
                     }
                 }
             }
+            const mcpSecretScan = decryptMcpServerSecrets(parsed.mcpServers);
+            if (mcpSecretScan.needsResave)
+                needsEncryptedResave = true;
+            if (mcpSecretScan.hadDecryptFailure)
+                hadDecryptFailure = true;
             if (needsEncryptedResave && !hadDecryptFailure) {
                 saveConfig(parsed);
             }
@@ -432,6 +514,7 @@ export function saveConfig(config) {
             }
         }
     }
+    encryptMcpServerSecrets(configToSave.mcpServers);
     const file = configFile();
     atomicWriteSecretFileSync(file, JSON.stringify(configToSave, null, 2));
 }

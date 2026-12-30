@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { loadConfig } from './config.js';
 import { causyneHome } from './utils/paths.js';
+import { getEnterpriseGovernanceControls } from './enterprisePolicy.js';
 const USAGE_DIR = path.join(causyneHome(), 'usage');
 let usageQueue = Promise.resolve();
 function withUsageLock(fn) {
@@ -543,32 +544,49 @@ export class TokenTracker {
             await this.saveCumulativeUsage(cumulative);
             return { daily, cumulative };
         });
-        if (!this.budget.enabled) {
+        const governanceBudget = getEnterpriseGovernanceControls().budget;
+        const effectiveEnabled = Boolean(this.budget.enabled || governanceBudget);
+        if (!effectiveEnabled) {
             return this.settle({ allowed: true }, daily, cumulative);
         }
-        if (this.budget.maxCostUsd && daily.totalCostUsd > this.budget.maxCostUsd) {
-            if (this.budget.hardStop) {
+        const minLimit = (a, b) => {
+            const aOk = typeof a === 'number' && Number.isFinite(a) && a > 0;
+            const bOk = typeof b === 'number' && Number.isFinite(b) && b > 0;
+            if (aOk && bOk)
+                return Math.min(a, b);
+            if (aOk)
+                return a;
+            if (bOk)
+                return b;
+            return undefined;
+        };
+        const effMaxCostUsd = minLimit(this.budget.maxCostUsd, governanceBudget?.maxCostUsd);
+        const effMaxTokensPerTask = minLimit(this.budget.maxTokensPerTask, governanceBudget?.maxTokensPerTask);
+        const effMaxTokensPerDay = minLimit(this.budget.maxTokensPerDay, governanceBudget?.maxTokensPerDay);
+        const effHardStop = Boolean(this.budget.hardStop || governanceBudget?.hardStop);
+        if (effMaxCostUsd && daily.totalCostUsd > effMaxCostUsd) {
+            if (effHardStop) {
                 return this.settle({
                     allowed: false,
-                    reason: `BYOK Monetary Kill-Switch Activated: You have spent $${daily.totalCostUsd.toFixed(2)}, which exceeds your $${this.budget.maxCostUsd.toFixed(2)} limit.`
+                    reason: `Monetary budget limit reached: $${daily.totalCostUsd.toFixed(2)} spent exceeds the $${effMaxCostUsd.toFixed(2)} cap.`
                 }, daily, cumulative);
             }
         }
-        if (this.budget.maxTokensPerTask && this.taskTokens > this.budget.maxTokensPerTask) {
-            if (this.budget.hardStop) {
+        if (effMaxTokensPerTask && this.taskTokens > effMaxTokensPerTask) {
+            if (effHardStop) {
                 return this.settle({
                     allowed: false,
-                    reason: `Task token budget reached: ${this.taskTokens.toLocaleString()} of ${Number(this.budget.maxTokensPerTask).toLocaleString()} tokens for this task.`,
-                    limit: this.budget.maxTokensPerTask
+                    reason: `Task token budget reached: ${this.taskTokens.toLocaleString()} of ${Number(effMaxTokensPerTask).toLocaleString()} tokens for this task.`,
+                    limit: effMaxTokensPerTask
                 }, daily, cumulative);
             }
         }
-        if (this.budget.maxTokensPerDay && daily.totalTokens > this.budget.maxTokensPerDay) {
-            if (this.budget.hardStop) {
+        if (effMaxTokensPerDay && daily.totalTokens > effMaxTokensPerDay) {
+            if (effHardStop) {
                 return this.settle({
                     allowed: false,
-                    reason: `Daily token budget reached: ${daily.totalTokens.toLocaleString()} of ${Number(this.budget.maxTokensPerDay).toLocaleString()} tokens used today.`,
-                    limit: this.budget.maxTokensPerDay
+                    reason: `Daily token budget reached: ${daily.totalTokens.toLocaleString()} of ${Number(effMaxTokensPerDay).toLocaleString()} tokens used today.`,
+                    limit: effMaxTokensPerDay
                 }, daily, cumulative);
             }
         }

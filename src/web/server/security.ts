@@ -19,7 +19,8 @@ export function isAllowedSkybridgeHost(hostHeader: string | undefined, port: num
 export function isAllowedSkybridgeOrigin(
   originHeader: string | undefined,
   port: number,
-  extraOrigins: readonly string[] = []
+  extraOrigins: readonly string[] = [],
+  options?: { allowRemoteOrigins?: boolean | undefined }
 ): boolean {
   if (!originHeader || typeof originHeader !== 'string') return true;
   const trimmed = originHeader.trim();
@@ -33,6 +34,9 @@ export function isAllowedSkybridgeOrigin(
   const canonical = parsed.origin.toLowerCase();
   if (canonical === `http://127.0.0.1:${port}` || canonical === `http://localhost:${port}`) {
     return true;
+  }
+  if (options?.allowRemoteOrigins === false) {
+    return false;
   }
   if (ALLOWED_REMOTE_ORIGINS.has(canonical)) return true;
   for (const extra of extraOrigins) {

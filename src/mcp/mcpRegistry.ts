@@ -13,6 +13,7 @@ import {
 import { globMatchesSafe } from './mcpSecurity.js';
 import { loadConfig, saveConfig } from '../config.js';
 import { auditLog } from '../auditLog.js';
+import { evaluateMcpServerPolicy } from '../enterprisePolicy.js';
 
 const NAMESPACE = 'mcp__';
 const RESOURCE_LIST_TOOL = '_causyne_resources_list';
@@ -463,6 +464,17 @@ export async function connectServer(name: string): Promise<McpClient> {
     throw new Error(`MCP server "${name}" is disabled`);
   }
   if (!isServerGranted(name)) throw new Error(`MCP server "${name}" has not been granted for its current configuration`);
+  const mcpPolicy = evaluateMcpServerPolicy(name, getActiveWorkspace());
+  if (mcpPolicy.effect === 'deny') {
+    statuses.set(name, { state: 'failed', error: mcpPolicy.reason });
+    auditLog.log({
+      event: 'mcp_server_policy_denied',
+      server: name,
+      matchedRule: mcpPolicy.matchedRule,
+      reason: mcpPolicy.reason
+    });
+    throw new Error(mcpPolicy.reason);
+  }
 
   const live = connected.get(name);
   if (live && live.status.state === 'connected' && definitionDigest(live.definition) === definitionDigest(definition)) {

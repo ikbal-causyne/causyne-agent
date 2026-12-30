@@ -122,8 +122,8 @@ export class SmartToolsGovernor {
 // Personalization / desktop actions (setting wallpaper, changing desktop background)
 const DESKTOP_PERSONALIZATION_PATTERN = /\b(desktop (picture|wallpaper|background|image)|set wallpaper|change wallpaper)\b/i;
 // Pure web search / live browser & marketplace lookup without UI/frontend construction
-const PURE_WEB_SEARCH_PATTERN = /\b(search(ing)? (the )?web|web search|look up online|find on google|brows(e|ing) (the )?web|in (the )?browser|di browser)\b/i;
-const LIVE_MARKETPLACE_OR_BROWSE_PATTERN = /\b(shopee|shoppe|tokopedia|lazada|bukalapak|blibli|amazon|ebay|aliexpress|traveloka|tiket\.com|skyscanner|agoda|airbnb|booking\.com|expedia)\b/i;
+const PURE_WEB_SEARCH_PATTERN = /\b(search(ing)? (the )?web|web search|look up online|find on google|brows(e|ing) (the )?web|in (the )?browser)\b/i;
+const LIVE_MARKETPLACE_OR_BROWSE_PATTERN = /\b(shopee|tokopedia|lazada|amazon|ebay|aliexpress|traveloka|skyscanner|agoda|airbnb|booking\.com|expedia)\b/i;
 function isLiveWebResearchOrBrowseIntent(text, taskShape) {
     if (PURE_WEB_SEARCH_PATTERN.test(text))
         return true;
@@ -134,8 +134,8 @@ function isLiveWebResearchOrBrowseIntent(text, taskShape) {
         return true;
     if (LIVE_MARKETPLACE_OR_BROWSE_PATTERN.test(text))
         return true;
-    if (/\b(?:carikan|cariin|tolong\s+cari|find\s+me|look\s+for|compare\s+prices?)\b/i.test(text)
-        && /\b(?:harga|ongkir|produk|handphone|hp\b|laptop|tiket|pesawat|hotel|flight|price|deal|cheapest|link(?:nya)?)\b/i.test(text)) {
+    if (/\b(?:find\s+me|look\s+for|compare\s+prices?|shop\s+for|check\s+prices?)\b/i.test(text)
+        && /\b(?:price|shipping|product|phone|laptop|ticket|hotel|flight|deal|cheapest|listing)\b/i.test(text)) {
         return true;
     }
     return false;
@@ -152,7 +152,7 @@ function matchesOrdered(text, first, second) {
     return m !== null && second.test(text.slice(m.index + m[0].length));
 }
 // Explicit web engineering intent (linear-time two-phase match to avoid polynomial ReDoS)
-const WEB_VERB_RE = /\b(?:build|create|make|design|develop|implement|redesign|buat\w*)\b/i;
+const WEB_VERB_RE = /\b(?:build|create|make|design|develop|implement|redesign)\b/i;
 const WEB_TARGET_RE = /(?:\b(?:web|website|webpage|webapp|landing page|dashboard|ui|frontend|webgl|canvas|cad view|cad viewer|cad style view|3d view|3d viewer|3d configurator|3d visualizer)\b|(?:threejs|three\.js|thre\.?js|3js|babylon\.?js|pixi\.js|d3\.js|p5\.js|chart\.js)\b)/i;
 const EXPLICIT_WEB_ENGINEERING_PATTERN = {
     test(text) {

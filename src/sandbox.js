@@ -3,6 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { isIP } from 'node:net';
 import { loadConfig } from './config.js';
+import { getEnterpriseGovernanceControls } from './enterprisePolicy.js';
 import { isDevEmulator } from './devMode.js';
 import { validateBrowserActSandbox } from './browser/causyneBrowser.js';
 import { extractPatchTargetPaths } from './tools/applyPatch.js';
@@ -127,18 +128,24 @@ export class Sandbox {
             : process.cwd();
         this.config = loadConfig();
         this.workspacePaths = isBlockedWorkspaceRoot(candidateRoot) ? [] : [path.resolve(candidateRoot)];
+        const governance = getEnterpriseGovernanceControls(candidateRoot);
         const devMode = isDevEmulator(this.config);
-        this.grantAllAccess = devMode ? true : (this.config.grantAllAccess || false);
+        this.grantAllAccess = governance.disableBypassPermissions
+            ? false
+            : (devMode ? true : (this.config.grantAllAccess || false));
         const rawAllowed = devMode ? ['*'] : (Array.isArray(this.config.allowedTools) ? this.config.allowedTools : ['*']);
         this.allowedTools = rawAllowed.map((name) => String(name).replace(/\./g, '_'));
         this.deniedTools = new Set((devMode ? [] : (this.config.deniedTools || []))
             .map((name) => String(name).replace(/\./g, '_')));
-        this.permissionPreset = normalizePermissionPreset(safeOptions.permissionPreset)
+        const requestedPreset = normalizePermissionPreset(safeOptions.permissionPreset)
             ?? (typeof safeOptions.autonomyMode === 'string' && safeOptions.autonomyMode.trim()
                 ? autonomyModeToPreset(safeOptions.autonomyMode)
                 : null)
             ?? normalizePermissionPreset(this.config.permissionPreset)
             ?? autonomyModeToPreset(this.config.autonomyMode);
+        this.permissionPreset = governance.disableBypassPermissions && requestedPreset === 'danger-full-access'
+            ? 'workspace-write'
+            : requestedPreset;
     }
     permissionPreset;
     updateWorkspacePaths(newPaths) {

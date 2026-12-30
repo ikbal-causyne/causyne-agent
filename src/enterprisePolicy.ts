@@ -27,11 +27,26 @@ import { physicalPath } from './agent/workspaceBoundary.js';
 
 export type EnterprisePolicyEffect = 'allow' | 'ask' | 'deny';
 export type EnterprisePolicyDecisionEffect = EnterprisePolicyEffect | 'none';
+export type OsSandboxPolicyMode = 'off' | 'workspace-write' | 'strict' | 'read-only' | 'read-only-strict';
 
 export interface PolicyRuleBucket {
   allow: string[];
   ask: string[];
   deny: string[];
+}
+
+export interface EnterpriseBudgetPolicy {
+  maxCostUsd?: number | undefined;
+  maxTokensPerTask?: number | undefined;
+  maxTokensPerDay?: number | undefined;
+  hardStop?: boolean | undefined;
+}
+
+export interface EnterpriseUpdatePolicy {
+  disabled?: boolean | undefined;
+  pinnedVersion?: string | undefined;
+  registryUrl?: string | undefined;
+  requireProvenance?: boolean | undefined;
 }
 
 export interface EnterprisePolicyConfig {
@@ -42,12 +57,26 @@ export interface EnterprisePolicyConfig {
   paths: PolicyRuleBucket;
   domains: PolicyRuleBucket;
   mcpServers: PolicyRuleBucket;
+  providers: PolicyRuleBucket;
+  models: PolicyRuleBucket;
+  disableBypassPermissions?: boolean | undefined;
+  minOsSandboxMode?: OsSandboxPolicyMode | undefined;
+  disallowSandboxNetwork?: boolean | undefined;
+  disableRemoteWebOrigins?: boolean | undefined;
+  budget?: EnterpriseBudgetPolicy | undefined;
+  updatePolicy?: EnterpriseUpdatePolicy | undefined;
+}
+
+export interface EnterprisePolicyLayer {
+  sourcePath: string;
+  policy: EnterprisePolicyConfig;
 }
 
 export interface LoadedEnterprisePolicy {
   found: boolean;
   sourcePath: string | null;
   sourcePaths?: string[] | undefined;
+  layers?: EnterprisePolicyLayer[] | undefined;
   policy: EnterprisePolicyConfig | null;
   error: string | null;
 }
@@ -55,9 +84,31 @@ export interface LoadedEnterprisePolicy {
 export interface EnterprisePolicyEvaluation {
   effect: EnterprisePolicyDecisionEffect;
   matchedRule: string | null;
-  matchedDimension: 'tools' | 'commands' | 'paths' | 'domains' | 'mcpServers' | 'default' | 'policy_error' | null;
+  matchedDimension:
+    | 'tools'
+    | 'commands'
+    | 'paths'
+    | 'domains'
+    | 'mcpServers'
+    | 'providers'
+    | 'models'
+    | 'default'
+    | 'policy_error'
+    | null;
   reason: string;
   sourcePath: string | null;
+}
+
+export interface EnterpriseGovernanceControls {
+  found: boolean;
+  error: string | null;
+  sourcePath: string | null;
+  disableBypassPermissions: boolean;
+  minOsSandboxMode: OsSandboxPolicyMode | null;
+  disallowSandboxNetwork: boolean;
+  disableRemoteWebOrigins: boolean;
+  budget: EnterpriseBudgetPolicy | null;
+  updatePolicy: EnterpriseUpdatePolicy | null;
 }
 
 export interface EvaluatePolicyInput {
@@ -177,9 +228,7 @@ export function matchWildcard(pattern: string, text: string, caseInsensitive = f
   return pi === p.length;
 }
 
-export function systemManagedPolicyPath(env: NodeJS.ProcessEnv = process.env): string {
-  const override = typeof env.CAUSYNE_MANAGED_POLICY_FILE === 'string' ? env.CAUSYNE_MANAGED_POLICY_FILE.trim() : '';
-  if (override && !override.includes('\0')) return path.resolve(override);
+export function defaultSystemManagedPolicyPath(env: NodeJS.ProcessEnv = process.env): string {
   if (process.platform === 'darwin') {
     return '/Library/Application Support/Causyne/policy.json';
   }
@@ -192,6 +241,12 @@ export function systemManagedPolicyPath(env: NodeJS.ProcessEnv = process.env): s
   return '/etc/causyne/policy.json';
 }
 
+export function systemManagedPolicyPath(env: NodeJS.ProcessEnv = process.env): string {
+  const override = typeof env.CAUSYNE_MANAGED_POLICY_FILE === 'string' ? env.CAUSYNE_MANAGED_POLICY_FILE.trim() : '';
+  if (override && !override.includes('\0')) return path.resolve(override);
+  return defaultSystemManagedPolicyPath(env);
+}
+
 export function discoverPolicyPaths(
   workspaceRoot?: string,
   env: NodeJS.ProcessEnv = process.env
@@ -201,8 +256,15 @@ export function discoverPolicyPaths(
     const resolved = path.resolve(candidate);
     if (!candidates.includes(resolved)) candidates.push(resolved);
   };
-  // Highest-precedence tier first: IT/System Managed -> User Global -> Workspace / Explicit override
-  pushUnique(systemManagedPolicyPath(env));
+  // Highest-precedence tier first: OS-level MDM policy can NEVER be skipped by an env var.
+  // An explicit CAUSYNE_MANAGED_POLICY_FILE layers additively after the OS managed path.
+  pushUnique(defaultSystemManagedPolicyPath(env));
+  const managedOverride = typeof env.CAUSYNE_MANAGED_POLICY_FILE === 'string'
+    ? env.CAUSYNE_MANAGED_POLICY_FILE.trim()
+    : '';
+  if (managedOverride && !managedOverride.includes('\0')) {
+    pushUnique(managedOverride);
+  }
   const home = env.CAUSYNE_HOME && String(env.CAUSYNE_HOME).trim()
     ? path.resolve(String(env.CAUSYNE_HOME).trim())
     : causyneHome();
@@ -217,6 +279,145 @@ export function discoverPolicyPaths(
     pushUnique(envFile);
   }
   return candidates;
+}
+
+const VALID_MIN_OS_SANDBOX_MODES = new Set<OsSandboxPolicyMode>([
+  'off',
+  'workspace-write',
+  'strict',
+  'read-only',
+  'read-only-strict'
+]);
+
+function osSandboxRank(mode: OsSandboxPolicyMode | undefined): number {
+  switch (mode) {
+    case 'read-only-strict': return 4;
+    case 'read-only': return 3;
+    case 'strict': return 2;
+    case 'workspace-write': return 1;
+    case 'off':
+    default: return 0;
+  }
+}
+
+function stricterOsSandboxMode(
+  upper: OsSandboxPolicyMode | undefined,
+  lower: OsSandboxPolicyMode | undefined
+): OsSandboxPolicyMode | undefined {
+  if (!upper) return lower;
+  if (!lower) return upper;
+  return osSandboxRank(lower) > osSandboxRank(upper) ? lower : upper;
+}
+
+function parseOptionalPositiveNumber(raw: unknown, fieldName: string): { value?: number | undefined; error?: string | undefined } {
+  if (raw === undefined || raw === null) return {};
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num <= 0) {
+    return { error: `Invalid ${fieldName} "${String(raw)}". Expected a positive number.` };
+  }
+  return { value: num };
+}
+
+function parseBudgetPolicy(raw: unknown): { value?: EnterpriseBudgetPolicy | undefined; error?: string | undefined } {
+  if (raw === undefined || raw === null) return {};
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    return { error: 'Invalid budget policy. Expected an object.' };
+  }
+  const obj = raw as Record<string, unknown>;
+  const maxCostUsd = parseOptionalPositiveNumber(obj.maxCostUsd, 'budget.maxCostUsd');
+  if (maxCostUsd.error) return { error: maxCostUsd.error };
+  const maxTokensPerTask = parseOptionalPositiveNumber(obj.maxTokensPerTask, 'budget.maxTokensPerTask');
+  if (maxTokensPerTask.error) return { error: maxTokensPerTask.error };
+  const maxTokensPerDay = parseOptionalPositiveNumber(obj.maxTokensPerDay, 'budget.maxTokensPerDay');
+  if (maxTokensPerDay.error) return { error: maxTokensPerDay.error };
+  if (obj.hardStop !== undefined && typeof obj.hardStop !== 'boolean') {
+    return { error: 'Invalid budget.hardStop. Expected a boolean.' };
+  }
+  const budget: EnterpriseBudgetPolicy = {
+    ...(maxCostUsd.value !== undefined ? { maxCostUsd: maxCostUsd.value } : {}),
+    ...(maxTokensPerTask.value !== undefined ? { maxTokensPerTask: maxTokensPerTask.value } : {}),
+    ...(maxTokensPerDay.value !== undefined ? { maxTokensPerDay: maxTokensPerDay.value } : {}),
+    ...(obj.hardStop !== undefined ? { hardStop: obj.hardStop } : {})
+  };
+  return Object.keys(budget).length > 0 ? { value: budget } : {};
+}
+
+function parseUpdatePolicy(raw: unknown): { value?: EnterpriseUpdatePolicy | undefined; error?: string | undefined } {
+  if (raw === undefined || raw === null) return {};
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    return { error: 'Invalid updatePolicy. Expected an object.' };
+  }
+  const obj = raw as Record<string, unknown>;
+  if (obj.disabled !== undefined && typeof obj.disabled !== 'boolean') {
+    return { error: 'Invalid updatePolicy.disabled. Expected a boolean.' };
+  }
+  if (obj.requireProvenance !== undefined && typeof obj.requireProvenance !== 'boolean') {
+    return { error: 'Invalid updatePolicy.requireProvenance. Expected a boolean.' };
+  }
+  let pinnedVersion: string | undefined;
+  if (obj.pinnedVersion !== undefined && obj.pinnedVersion !== null) {
+    if (typeof obj.pinnedVersion !== 'string' || !/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/.test(obj.pinnedVersion.trim())) {
+      return { error: `Invalid updatePolicy.pinnedVersion "${String(obj.pinnedVersion)}". Expected a semver version.` };
+    }
+    pinnedVersion = obj.pinnedVersion.trim();
+  }
+  let registryUrl: string | undefined;
+  if (obj.registryUrl !== undefined && obj.registryUrl !== null) {
+    if (typeof obj.registryUrl !== 'string') {
+      return { error: 'Invalid updatePolicy.registryUrl. Expected a URL string.' };
+    }
+    try {
+      const parsed = new URL(obj.registryUrl.trim());
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+        return { error: 'Invalid updatePolicy.registryUrl protocol. Expected https: or http:.' };
+      }
+      registryUrl = parsed.origin + parsed.pathname.replace(/\/+$/, '');
+    } catch {
+      return { error: `Invalid updatePolicy.registryUrl "${String(obj.registryUrl)}".` };
+    }
+  }
+  const updatePolicy: EnterpriseUpdatePolicy = {
+    ...(obj.disabled !== undefined ? { disabled: obj.disabled } : {}),
+    ...(pinnedVersion !== undefined ? { pinnedVersion } : {}),
+    ...(registryUrl !== undefined ? { registryUrl } : {}),
+    ...(obj.requireProvenance !== undefined ? { requireProvenance: obj.requireProvenance } : {})
+  };
+  return Object.keys(updatePolicy).length > 0 ? { value: updatePolicy } : {};
+}
+
+function mergeBudgetPolicy(
+  upper: EnterpriseBudgetPolicy | undefined,
+  lower: EnterpriseBudgetPolicy | undefined
+): EnterpriseBudgetPolicy | undefined {
+  if (!upper) return lower ? { ...lower } : undefined;
+  if (!lower) return { ...upper };
+  const minOpt = (a?: number, b?: number): number | undefined => {
+    if (a === undefined) return b;
+    if (b === undefined) return a;
+    return Math.min(a, b);
+  };
+  return {
+    ...(minOpt(upper.maxCostUsd, lower.maxCostUsd) !== undefined ? { maxCostUsd: minOpt(upper.maxCostUsd, lower.maxCostUsd) } : {}),
+    ...(minOpt(upper.maxTokensPerTask, lower.maxTokensPerTask) !== undefined ? { maxTokensPerTask: minOpt(upper.maxTokensPerTask, lower.maxTokensPerTask) } : {}),
+    ...(minOpt(upper.maxTokensPerDay, lower.maxTokensPerDay) !== undefined ? { maxTokensPerDay: minOpt(upper.maxTokensPerDay, lower.maxTokensPerDay) } : {}),
+    ...(upper.hardStop || lower.hardStop ? { hardStop: true } : upper.hardStop !== undefined ? { hardStop: upper.hardStop } : lower.hardStop !== undefined ? { hardStop: lower.hardStop } : {})
+  };
+}
+
+function mergeUpdatePolicy(
+  upper: EnterpriseUpdatePolicy | undefined,
+  lower: EnterpriseUpdatePolicy | undefined
+): EnterpriseUpdatePolicy | undefined {
+  if (!upper) return lower ? { ...lower } : undefined;
+  if (!lower) return { ...upper };
+  const pinnedVersion = upper.pinnedVersion ?? lower.pinnedVersion;
+  const registryUrl = upper.registryUrl ?? lower.registryUrl;
+  return {
+    ...(upper.disabled || lower.disabled ? { disabled: true } : {}),
+    ...(pinnedVersion ? { pinnedVersion } : {}),
+    ...(registryUrl ? { registryUrl } : {}),
+    ...(upper.requireProvenance || lower.requireProvenance ? { requireProvenance: true } : {})
+  };
 }
 
 function readSinglePolicyFile(selectedPath: string): { policy: EnterprisePolicyConfig | null; error: string | null } {
@@ -263,6 +464,59 @@ function readSinglePolicyFile(selectedPath: string): { policy: EnterprisePolicyC
       }
     }
 
+    let disableBypassPermissions: boolean | undefined;
+    if (clean.disableBypassPermissions !== undefined) {
+      if (typeof clean.disableBypassPermissions !== 'boolean') {
+        const error = 'Invalid disableBypassPermissions. Expected a boolean.';
+        policyFileCache.set(selectedPath, { mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, size: stat.size, policy: null, error });
+        return { policy: null, error };
+      }
+      disableBypassPermissions = clean.disableBypassPermissions;
+    }
+
+    let minOsSandboxMode: OsSandboxPolicyMode | undefined;
+    if (clean.minOsSandboxMode !== undefined) {
+      const candidateMode = typeof clean.minOsSandboxMode === 'string' ? clean.minOsSandboxMode.trim().toLowerCase() : '';
+      if (!VALID_MIN_OS_SANDBOX_MODES.has(candidateMode as OsSandboxPolicyMode)) {
+        const error = `Invalid minOsSandboxMode "${String(clean.minOsSandboxMode)}".`;
+        policyFileCache.set(selectedPath, { mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, size: stat.size, policy: null, error });
+        return { policy: null, error };
+      }
+      minOsSandboxMode = candidateMode as OsSandboxPolicyMode;
+    }
+
+    let disallowSandboxNetwork: boolean | undefined;
+    if (clean.disallowSandboxNetwork !== undefined) {
+      if (typeof clean.disallowSandboxNetwork !== 'boolean') {
+        const error = 'Invalid disallowSandboxNetwork. Expected a boolean.';
+        policyFileCache.set(selectedPath, { mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, size: stat.size, policy: null, error });
+        return { policy: null, error };
+      }
+      disallowSandboxNetwork = clean.disallowSandboxNetwork;
+    }
+
+    let disableRemoteWebOrigins: boolean | undefined;
+    if (clean.disableRemoteWebOrigins !== undefined) {
+      if (typeof clean.disableRemoteWebOrigins !== 'boolean') {
+        const error = 'Invalid disableRemoteWebOrigins. Expected a boolean.';
+        policyFileCache.set(selectedPath, { mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, size: stat.size, policy: null, error });
+        return { policy: null, error };
+      }
+      disableRemoteWebOrigins = clean.disableRemoteWebOrigins;
+    }
+
+    const parsedBudget = parseBudgetPolicy(clean.budget);
+    if (parsedBudget.error) {
+      policyFileCache.set(selectedPath, { mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, size: stat.size, policy: null, error: parsedBudget.error });
+      return { policy: null, error: parsedBudget.error };
+    }
+
+    const parsedUpdate = parseUpdatePolicy(clean.updatePolicy);
+    if (parsedUpdate.error) {
+      policyFileCache.set(selectedPath, { mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, size: stat.size, policy: null, error: parsedUpdate.error });
+      return { policy: null, error: parsedUpdate.error };
+    }
+
     const policy: EnterprisePolicyConfig = {
       version: 1,
       defaultEffect,
@@ -270,7 +524,15 @@ function readSinglePolicyFile(selectedPath: string): { policy: EnterprisePolicyC
       commands: parseRuleBucket(clean.commands),
       paths: parseRuleBucket(clean.paths),
       domains: parseRuleBucket(clean.domains),
-      mcpServers: parseRuleBucket(clean.mcpServers)
+      mcpServers: parseRuleBucket(clean.mcpServers),
+      providers: parseRuleBucket(clean.providers),
+      models: parseRuleBucket(clean.models),
+      ...(disableBypassPermissions !== undefined ? { disableBypassPermissions } : {}),
+      ...(minOsSandboxMode !== undefined ? { minOsSandboxMode } : {}),
+      ...(disallowSandboxNetwork !== undefined ? { disallowSandboxNetwork } : {}),
+      ...(disableRemoteWebOrigins !== undefined ? { disableRemoteWebOrigins } : {}),
+      ...(parsedBudget.value !== undefined ? { budget: parsedBudget.value } : {}),
+      ...(parsedUpdate.value !== undefined ? { updatePolicy: parsedUpdate.value } : {})
     };
     policyFileCache.set(selectedPath, { mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, size: stat.size, policy, error: null });
     return { policy, error: null };
@@ -357,7 +619,7 @@ export function loadEnterprisePolicy(
         continue;
       }
       // Permission-denied on default system managed path is only fatal if explicitly configured
-      if ((code === 'EACCES' || code === 'EPERM') && !resolvedManagedOverride && candidate === systemManagedPolicyPath(env)) {
+      if ((code === 'EACCES' || code === 'EPERM') && candidate === defaultSystemManagedPolicyPath(env)) {
         continue;
       }
       return {
@@ -371,12 +633,13 @@ export function loadEnterprisePolicy(
   }
 
   if (existingPaths.length === 0) {
-    return { found: false, sourcePath: null, sourcePaths: [], policy: null, error: null };
+    return { found: false, sourcePath: null, sourcePaths: [], layers: [], policy: null, error: null };
   }
 
-  // Layer additively from highest-precedence tier (system managed -> user -> workspace -> env override).
-  // Lower tiers can only tighten deny/ask/defaultEffect; they can never erase higher-tier restrictions.
+  // Layer additively from highest-precedence tier (OS system managed -> managed override -> user -> workspace -> env override).
+  // Retain individual layers so lower-tier allow rules can NEVER weaken an upper-tier defaultEffect, ask, or deny.
   let merged: EnterprisePolicyConfig | null = null;
+  const layers: EnterprisePolicyLayer[] = [];
   for (const layerPath of existingPaths) {
     const parsed = readSinglePolicyFile(layerPath);
     if (parsed.error || !parsed.policy) {
@@ -384,10 +647,12 @@ export function loadEnterprisePolicy(
         found: true,
         sourcePath: layerPath,
         sourcePaths: existingPaths,
+        layers,
         policy: null,
         error: parsed.error || `Enterprise policy file failed to load: ${safeDisplay(layerPath)}`
       };
     }
+    layers.push({ sourcePath: layerPath, policy: parsed.policy });
     if (!merged) {
       merged = {
         version: 1,
@@ -396,9 +661,20 @@ export function loadEnterprisePolicy(
         commands: { ...parsed.policy.commands },
         paths: { ...parsed.policy.paths },
         domains: { ...parsed.policy.domains },
-        mcpServers: { ...parsed.policy.mcpServers }
+        mcpServers: { ...parsed.policy.mcpServers },
+        providers: { ...parsed.policy.providers },
+        models: { ...parsed.policy.models },
+        ...(parsed.policy.disableBypassPermissions !== undefined ? { disableBypassPermissions: parsed.policy.disableBypassPermissions } : {}),
+        ...(parsed.policy.minOsSandboxMode !== undefined ? { minOsSandboxMode: parsed.policy.minOsSandboxMode } : {}),
+        ...(parsed.policy.disallowSandboxNetwork !== undefined ? { disallowSandboxNetwork: parsed.policy.disallowSandboxNetwork } : {}),
+        ...(parsed.policy.disableRemoteWebOrigins !== undefined ? { disableRemoteWebOrigins: parsed.policy.disableRemoteWebOrigins } : {}),
+        ...(parsed.policy.budget !== undefined ? { budget: { ...parsed.policy.budget } } : {}),
+        ...(parsed.policy.updatePolicy !== undefined ? { updatePolicy: { ...parsed.policy.updatePolicy } } : {})
       };
     } else {
+      const mergedBudget = mergeBudgetPolicy(merged.budget, parsed.policy.budget);
+      const mergedUpdate = mergeUpdatePolicy(merged.updatePolicy, parsed.policy.updatePolicy);
+      const stricterSandbox = stricterOsSandboxMode(merged.minOsSandboxMode, parsed.policy.minOsSandboxMode);
       merged = {
         version: 1,
         defaultEffect: stricterDefaultEffect(merged.defaultEffect, parsed.policy.defaultEffect),
@@ -406,7 +682,15 @@ export function loadEnterprisePolicy(
         commands: mergeRuleBuckets(merged.commands, parsed.policy.commands),
         paths: mergeRuleBuckets(merged.paths, parsed.policy.paths),
         domains: mergeRuleBuckets(merged.domains, parsed.policy.domains),
-        mcpServers: mergeRuleBuckets(merged.mcpServers, parsed.policy.mcpServers)
+        mcpServers: mergeRuleBuckets(merged.mcpServers, parsed.policy.mcpServers),
+        providers: mergeRuleBuckets(merged.providers, parsed.policy.providers),
+        models: mergeRuleBuckets(merged.models, parsed.policy.models),
+        ...(merged.disableBypassPermissions || parsed.policy.disableBypassPermissions ? { disableBypassPermissions: true } : {}),
+        ...(stricterSandbox ? { minOsSandboxMode: stricterSandbox } : {}),
+        ...(merged.disallowSandboxNetwork || parsed.policy.disallowSandboxNetwork ? { disallowSandboxNetwork: true } : {}),
+        ...(merged.disableRemoteWebOrigins || parsed.policy.disableRemoteWebOrigins ? { disableRemoteWebOrigins: true } : {}),
+        ...(mergedBudget ? { budget: mergedBudget } : {}),
+        ...(mergedUpdate ? { updatePolicy: mergedUpdate } : {})
       };
     }
   }
@@ -415,6 +699,7 @@ export function loadEnterprisePolicy(
     found: true,
     sourcePath: existingPaths[existingPaths.length - 1] ?? null,
     sourcePaths: existingPaths,
+    layers,
     policy: merged,
     error: null
   };
@@ -570,39 +855,15 @@ function firstMatch(patterns: readonly string[], candidates: readonly string[], 
   return null;
 }
 
-/**
- * Evaluates a tool invocation against a loaded enterprise policy.
- * Always prioritizes `deny` > `ask` > `allow` > `defaultEffect`.
- */
-export function evaluateEnterprisePolicy(
-  input: EvaluatePolicyInput,
-  loaded?: LoadedEnterprisePolicy
+function evaluateSinglePolicyLayer(
+  policy: EnterprisePolicyConfig,
+  sourcePath: string | null,
+  toolCandidates: string[],
+  mcpCandidates: string[],
+  commandCandidates: string[],
+  pathCandidates: string[],
+  domainCandidates: string[]
 ): EnterprisePolicyEvaluation {
-  const state = loaded ?? loadEnterprisePolicy(input.workspaceRoot, input.env);
-  if (!state.found) {
-    return { effect: 'none', matchedRule: null, matchedDimension: null, reason: 'No enterprise policy configured.', sourcePath: null };
-  }
-  if (state.error || !state.policy) {
-    return {
-      effect: 'deny',
-      matchedRule: null,
-      matchedDimension: 'policy_error',
-      reason: state.error || 'Enterprise policy file failed to load (fail-closed).',
-      sourcePath: state.sourcePath
-    };
-  }
-
-  const policy = state.policy;
-  const toolRaw = String(input.tool || '').trim();
-  const toolNorm = canonicalTool(toolRaw);
-  const toolCandidates = toolRaw && toolRaw !== toolNorm ? [toolRaw, toolNorm] : [toolNorm];
-  const args = input.args && typeof input.args === 'object' ? input.args : {};
-  const mcpServer = extractMcpServer(toolRaw);
-  const mcpCandidates = mcpServer ? [mcpServer] : [];
-  const commandCandidates = extractCommandStrings(toolNorm, args);
-  const pathCandidates = extractPathCandidates(args, input.workspaceRoot);
-  const domainCandidates = extractDomains(args);
-
   const checks: Array<{
     dim: 'tools' | 'commands' | 'paths' | 'domains' | 'mcpServers';
     bucket: PolicyRuleBucket;
@@ -626,7 +887,7 @@ export function evaluateEnterprisePolicy(
         matchedRule: hit,
         matchedDimension: check.dim,
         reason: `Blocked by enterprise policy (${check.dim}.deny matched "${safeDisplay(hit)}").`,
-        sourcePath: state.sourcePath
+        sourcePath
       };
     }
   }
@@ -641,12 +902,12 @@ export function evaluateEnterprisePolicy(
         matchedRule: hit,
         matchedDimension: check.dim,
         reason: `Approval required by enterprise policy (${check.dim}.ask matched "${safeDisplay(hit)}").`,
-        sourcePath: state.sourcePath
+        sourcePath
       };
     }
   }
 
-  // Pass 3: explicit ALLOW
+  // Pass 3: explicit ALLOW within this layer
   for (const check of checks) {
     if (check.candidates.length === 0) continue;
     const hit = firstMatch(check.bucket.allow, check.candidates, check.caseInsensitive);
@@ -656,7 +917,7 @@ export function evaluateEnterprisePolicy(
         matchedRule: hit,
         matchedDimension: check.dim,
         reason: `Allowed by enterprise policy (${check.dim}.allow matched "${safeDisplay(hit)}").`,
-        sourcePath: state.sourcePath
+        sourcePath
       };
     }
   }
@@ -667,7 +928,7 @@ export function evaluateEnterprisePolicy(
       matchedRule: '*',
       matchedDimension: 'default',
       reason: `Enterprise policy defaultEffect="${policy.defaultEffect}" applied.`,
-      sourcePath: state.sourcePath
+      sourcePath
     };
   }
 
@@ -676,7 +937,362 @@ export function evaluateEnterprisePolicy(
     matchedRule: null,
     matchedDimension: null,
     reason: 'No matching enterprise policy rule.',
+    sourcePath
+  };
+}
+
+/**
+ * Evaluates a tool invocation against a loaded enterprise policy.
+ * Evaluates each policy tier independently so lower-tier `allow` rules can NEVER
+ * override an upper-tier `deny`, `ask`, or stricter `defaultEffect`.
+ */
+export function evaluateEnterprisePolicy(
+  input: EvaluatePolicyInput,
+  loaded?: LoadedEnterprisePolicy
+): EnterprisePolicyEvaluation {
+  const state = loaded ?? loadEnterprisePolicy(input.workspaceRoot, input.env);
+  if (!state.found) {
+    return { effect: 'none', matchedRule: null, matchedDimension: null, reason: 'No enterprise policy configured.', sourcePath: null };
+  }
+  if (state.error || !state.policy) {
+    return {
+      effect: 'deny',
+      matchedRule: null,
+      matchedDimension: 'policy_error',
+      reason: state.error || 'Enterprise policy file failed to load (fail-closed).',
+      sourcePath: state.sourcePath
+    };
+  }
+
+  const toolRaw = String(input.tool || '').trim();
+  const toolNorm = canonicalTool(toolRaw);
+  const toolCandidates = toolRaw && toolRaw !== toolNorm ? [toolRaw, toolNorm] : [toolNorm];
+  const args = input.args && typeof input.args === 'object' ? input.args : {};
+  const mcpServer = extractMcpServer(toolRaw);
+  const mcpCandidates = mcpServer ? [mcpServer] : [];
+  const commandCandidates = extractCommandStrings(toolNorm, args);
+  const pathCandidates = extractPathCandidates(args, input.workspaceRoot);
+  const domainCandidates = extractDomains(args);
+
+  const layers: EnterprisePolicyLayer[] = Array.isArray(state.layers) && state.layers.length > 0
+    ? state.layers
+    : [{ sourcePath: state.sourcePath || '', policy: state.policy }];
+
+  let firstAsk: EnterprisePolicyEvaluation | null = null;
+  let firstAllow: EnterprisePolicyEvaluation | null = null;
+
+  for (const layer of layers) {
+    const verdict = evaluateSinglePolicyLayer(
+      layer.policy,
+      layer.sourcePath || state.sourcePath,
+      toolCandidates,
+      mcpCandidates,
+      commandCandidates,
+      pathCandidates,
+      domainCandidates
+    );
+    if (verdict.effect === 'deny') return verdict;
+    if (verdict.effect === 'ask' && !firstAsk) firstAsk = verdict;
+    if (verdict.effect === 'allow' && !firstAllow) firstAllow = verdict;
+  }
+
+  if (firstAsk) return firstAsk;
+  if (firstAllow) return firstAllow;
+
+  return {
+    effect: 'none',
+    matchedRule: null,
+    matchedDimension: null,
+    reason: 'No matching enterprise policy rule.',
     sourcePath: state.sourcePath
+  };
+}
+
+/**
+ * Evaluates whether a provider and/or model is permitted under enterprise policy.
+ * Non-empty `providers.allow` or `models.allow` acts as a strict enterprise allowlist.
+ */
+export function evaluateProviderModelPolicy(
+  input: {
+    provider?: string | undefined;
+    model?: string | undefined;
+    workspaceRoot?: string | undefined;
+    env?: NodeJS.ProcessEnv | undefined;
+  },
+  loaded?: LoadedEnterprisePolicy
+): EnterprisePolicyEvaluation {
+  const state = loaded ?? loadEnterprisePolicy(input.workspaceRoot, input.env);
+  if (!state.found) {
+    return { effect: 'none', matchedRule: null, matchedDimension: null, reason: 'No enterprise policy configured.', sourcePath: null };
+  }
+  if (state.error || !state.policy) {
+    return {
+      effect: 'deny',
+      matchedRule: null,
+      matchedDimension: 'policy_error',
+      reason: state.error || 'Enterprise policy file failed to load (fail-closed).',
+      sourcePath: state.sourcePath
+    };
+  }
+
+  const provider = typeof input.provider === 'string' ? input.provider.trim().toLowerCase() : '';
+  const model = typeof input.model === 'string' ? input.model.trim() : '';
+  const layers: EnterprisePolicyLayer[] = Array.isArray(state.layers) && state.layers.length > 0
+    ? state.layers
+    : [{ sourcePath: state.sourcePath || '', policy: state.policy }];
+
+  let firstAsk: EnterprisePolicyEvaluation | null = null;
+  let firstAllow: EnterprisePolicyEvaluation | null = null;
+
+  for (const layer of layers) {
+    const src = layer.sourcePath || state.sourcePath;
+    const provBucket = layer.policy.providers ?? emptyBucket();
+    const modelBucket = layer.policy.models ?? emptyBucket();
+
+    if (provider) {
+      const denyProv = firstMatch(provBucket.deny, [provider], true);
+      if (denyProv) {
+        return {
+          effect: 'deny',
+          matchedRule: denyProv,
+          matchedDimension: 'providers',
+          reason: `Provider "${safeDisplay(provider)}" is blocked by enterprise policy (providers.deny matched "${safeDisplay(denyProv)}").`,
+          sourcePath: src
+        };
+      }
+      if (provBucket.allow.length > 0 && !firstMatch(provBucket.allow, [provider], true)) {
+        return {
+          effect: 'deny',
+          matchedRule: provBucket.allow.join(', '),
+          matchedDimension: 'providers',
+          reason: `Provider "${safeDisplay(provider)}" is not in enterprise policy providers.allow.`,
+          sourcePath: src
+        };
+      }
+      const askProv = firstMatch(provBucket.ask, [provider], true);
+      if (askProv && !firstAsk) {
+        firstAsk = {
+          effect: 'ask',
+          matchedRule: askProv,
+          matchedDimension: 'providers',
+          reason: `Provider "${safeDisplay(provider)}" requires approval by enterprise policy.`,
+          sourcePath: src
+        };
+      }
+      const allowProv = firstMatch(provBucket.allow, [provider], true);
+      if (allowProv && !firstAllow) {
+        firstAllow = {
+          effect: 'allow',
+          matchedRule: allowProv,
+          matchedDimension: 'providers',
+          reason: `Provider "${safeDisplay(provider)}" allowed by enterprise policy.`,
+          sourcePath: src
+        };
+      }
+    }
+
+    if (model) {
+      const denyModel = firstMatch(modelBucket.deny, [model], true);
+      if (denyModel) {
+        return {
+          effect: 'deny',
+          matchedRule: denyModel,
+          matchedDimension: 'models',
+          reason: `Model "${safeDisplay(model)}" is blocked by enterprise policy (models.deny matched "${safeDisplay(denyModel)}").`,
+          sourcePath: src
+        };
+      }
+      if (modelBucket.allow.length > 0 && !firstMatch(modelBucket.allow, [model], true)) {
+        return {
+          effect: 'deny',
+          matchedRule: modelBucket.allow.join(', '),
+          matchedDimension: 'models',
+          reason: `Model "${safeDisplay(model)}" is not in enterprise policy models.allow.`,
+          sourcePath: src
+        };
+      }
+      const askModel = firstMatch(modelBucket.ask, [model], true);
+      if (askModel && !firstAsk) {
+        firstAsk = {
+          effect: 'ask',
+          matchedRule: askModel,
+          matchedDimension: 'models',
+          reason: `Model "${safeDisplay(model)}" requires approval by enterprise policy.`,
+          sourcePath: src
+        };
+      }
+      const allowModel = firstMatch(modelBucket.allow, [model], true);
+      if (allowModel && !firstAllow) {
+        firstAllow = {
+          effect: 'allow',
+          matchedRule: allowModel,
+          matchedDimension: 'models',
+          reason: `Model "${safeDisplay(model)}" allowed by enterprise policy.`,
+          sourcePath: src
+        };
+      }
+    }
+  }
+
+  if (firstAsk) return firstAsk;
+  if (firstAllow) return firstAllow;
+  return {
+    effect: 'none',
+    matchedRule: null,
+    matchedDimension: null,
+    reason: 'Provider and model permitted by enterprise policy.',
+    sourcePath: state.sourcePath
+  };
+}
+
+/**
+ * Evaluates whether an MCP server may be connected/spawned under enterprise policy.
+ * Enforced BEFORE spawning stdio processes or opening HTTP MCP connections.
+ */
+export function evaluateMcpServerPolicy(
+  serverName: string,
+  workspaceRoot?: string,
+  env: NodeJS.ProcessEnv = process.env,
+  loaded?: LoadedEnterprisePolicy
+): EnterprisePolicyEvaluation {
+  const state = loaded ?? loadEnterprisePolicy(workspaceRoot, env);
+  if (!state.found) {
+    return { effect: 'none', matchedRule: null, matchedDimension: null, reason: 'No enterprise policy configured.', sourcePath: null };
+  }
+  if (state.error || !state.policy) {
+    return {
+      effect: 'deny',
+      matchedRule: null,
+      matchedDimension: 'policy_error',
+      reason: state.error || 'Enterprise policy file failed to load (fail-closed).',
+      sourcePath: state.sourcePath
+    };
+  }
+
+  const normalized = String(serverName || '').trim();
+  const layers: EnterprisePolicyLayer[] = Array.isArray(state.layers) && state.layers.length > 0
+    ? state.layers
+    : [{ sourcePath: state.sourcePath || '', policy: state.policy }];
+
+  let firstAsk: EnterprisePolicyEvaluation | null = null;
+  let firstAllow: EnterprisePolicyEvaluation | null = null;
+
+  for (const layer of layers) {
+    const src = layer.sourcePath || state.sourcePath;
+    const bucket = layer.policy.mcpServers ?? emptyBucket();
+    const denyHit = firstMatch(bucket.deny, [normalized], true);
+    if (denyHit) {
+      return {
+        effect: 'deny',
+        matchedRule: denyHit,
+        matchedDimension: 'mcpServers',
+        reason: `MCP server "${safeDisplay(normalized)}" is blocked by enterprise policy (mcpServers.deny matched "${safeDisplay(denyHit)}").`,
+        sourcePath: src
+      };
+    }
+    const askHit = firstMatch(bucket.ask, [normalized], true);
+    if (askHit) {
+      if (!firstAsk) {
+        firstAsk = {
+          effect: 'ask',
+          matchedRule: askHit,
+          matchedDimension: 'mcpServers',
+          reason: `MCP server "${safeDisplay(normalized)}" requires approval by enterprise policy.`,
+          sourcePath: src
+        };
+      }
+      continue;
+    }
+    const allowHit = firstMatch(bucket.allow, [normalized], true);
+    if (allowHit) {
+      if (!firstAllow) {
+        firstAllow = {
+          effect: 'allow',
+          matchedRule: allowHit,
+          matchedDimension: 'mcpServers',
+          reason: `MCP server "${safeDisplay(normalized)}" allowed by enterprise policy.`,
+          sourcePath: src
+        };
+      }
+      continue;
+    }
+    if (layer.policy.defaultEffect === 'deny') {
+      return {
+        effect: 'deny',
+        matchedRule: '*',
+        matchedDimension: 'default',
+        reason: `MCP server "${safeDisplay(normalized)}" is blocked by enterprise policy defaultEffect="deny".`,
+        sourcePath: src
+      };
+    }
+    if (layer.policy.defaultEffect === 'ask' && !firstAsk) {
+      firstAsk = {
+        effect: 'ask',
+        matchedRule: '*',
+        matchedDimension: 'default',
+        reason: `MCP server "${safeDisplay(normalized)}" requires approval by enterprise policy defaultEffect="ask".`,
+        sourcePath: src
+      };
+    }
+  }
+
+  if (firstAsk) return firstAsk;
+  if (firstAllow) return firstAllow;
+  return {
+    effect: 'none',
+    matchedRule: null,
+    matchedDimension: null,
+    reason: 'MCP server permitted by enterprise policy.',
+    sourcePath: state.sourcePath
+  };
+}
+
+/**
+ * Returns monotonically merged enterprise governance lockdown controls across all policy tiers.
+ */
+export function getEnterpriseGovernanceControls(
+  workspaceRoot?: string,
+  env: NodeJS.ProcessEnv = process.env,
+  loaded?: LoadedEnterprisePolicy
+): EnterpriseGovernanceControls {
+  const state = loaded ?? loadEnterprisePolicy(workspaceRoot, env);
+  if (!state.found) {
+    return {
+      found: false,
+      error: null,
+      sourcePath: null,
+      disableBypassPermissions: false,
+      minOsSandboxMode: null,
+      disallowSandboxNetwork: false,
+      disableRemoteWebOrigins: false,
+      budget: null,
+      updatePolicy: null
+    };
+  }
+  if (state.error || !state.policy) {
+    // Fail-closed lockdown when a configured policy file is corrupt/unreadable
+    return {
+      found: true,
+      error: state.error || 'Enterprise policy file failed to load (fail-closed).',
+      sourcePath: state.sourcePath,
+      disableBypassPermissions: true,
+      minOsSandboxMode: 'read-only-strict',
+      disallowSandboxNetwork: true,
+      disableRemoteWebOrigins: true,
+      budget: null,
+      updatePolicy: null
+    };
+  }
+  return {
+    found: true,
+    error: null,
+    sourcePath: state.sourcePath,
+    disableBypassPermissions: state.policy.disableBypassPermissions === true,
+    minOsSandboxMode: state.policy.minOsSandboxMode ?? null,
+    disallowSandboxNetwork: state.policy.disallowSandboxNetwork === true,
+    disableRemoteWebOrigins: state.policy.disableRemoteWebOrigins === true,
+    budget: state.policy.budget ? { ...state.policy.budget } : null,
+    updatePolicy: state.policy.updatePolicy ? { ...state.policy.updatePolicy } : null
   };
 }
 
@@ -711,18 +1327,41 @@ export function formatEnterprisePolicyReport(
   }
   const p = loaded.policy;
   const count = (b: PolicyRuleBucket): string => `allow:${b.allow.length} ask:${b.ask.length} deny:${b.deny.length}`;
+  const lines = [
+    'Enterprise policy',
+    '  Status        : active',
+    `  Source        : ${safeDisplay(loaded.sourcePath || '')}`,
+    `  Default effect: ${p.defaultEffect ?? '(none — falls through to autonomy mode)'}`,
+    `  tools         : ${count(p.tools)}`,
+    `  commands      : ${count(p.commands)}`,
+    `  paths         : ${count(p.paths)}`,
+    `  domains       : ${count(p.domains)}`,
+    `  mcpServers    : ${count(p.mcpServers)}`,
+    `  providers     : ${count(p.providers)}`,
+    `  models        : ${count(p.models)}`
+  ];
+  if (p.disableBypassPermissions) lines.push('  bypass lock   : enabled (full-access blocked)');
+  if (p.minOsSandboxMode) lines.push(`  min OS sandbox: ${p.minOsSandboxMode}`);
+  if (p.disallowSandboxNetwork) lines.push('  sandbox net   : disabled');
+  if (p.disableRemoteWebOrigins) lines.push('  remote web UI : disabled (loopback only)');
+  if (p.budget) {
+    const parts: string[] = [];
+    if (p.budget.maxCostUsd !== undefined) parts.push(`maxCostUsd=$${p.budget.maxCostUsd}`);
+    if (p.budget.maxTokensPerTask !== undefined) parts.push(`maxTokensPerTask=${p.budget.maxTokensPerTask}`);
+    if (p.budget.maxTokensPerDay !== undefined) parts.push(`maxTokensPerDay=${p.budget.maxTokensPerDay}`);
+    if (p.budget.hardStop) parts.push('hardStop=true');
+    if (parts.length > 0) lines.push(`  budget        : ${parts.join(', ')}`);
+  }
+  if (p.updatePolicy) {
+    const parts: string[] = [];
+    if (p.updatePolicy.disabled) parts.push('disabled');
+    if (p.updatePolicy.pinnedVersion) parts.push(`pin=${p.updatePolicy.pinnedVersion}`);
+    if (p.updatePolicy.registryUrl) parts.push(`registry=${safeDisplay(p.updatePolicy.registryUrl)}`);
+    if (p.updatePolicy.requireProvenance) parts.push('requireProvenance=true');
+    if (parts.length > 0) lines.push(`  updates       : ${parts.join(', ')}`);
+  }
   return {
     ok: true,
-    text: [
-      'Enterprise policy',
-      '  Status        : active',
-      `  Source        : ${safeDisplay(loaded.sourcePath || '')}`,
-      `  Default effect: ${p.defaultEffect ?? '(none — falls through to autonomy mode)'}`,
-      `  tools         : ${count(p.tools)}`,
-      `  commands      : ${count(p.commands)}`,
-      `  paths         : ${count(p.paths)}`,
-      `  domains       : ${count(p.domains)}`,
-      `  mcpServers    : ${count(p.mcpServers)}`
-    ].join('\n')
+    text: lines.join('\n')
   };
 }

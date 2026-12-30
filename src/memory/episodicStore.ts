@@ -79,12 +79,11 @@ export interface TimelineQueryOptions {
 }
 
 /**
- * Strip `<private>...</private>` tags and redact API keys, bearer tokens, and secrets.
+ * Strip `<private>...</private>` tags (including nested or unclosed blocks) and redact API keys, bearer tokens, and secrets.
  */
 export function redactPrivateAndSecrets(input: string): string {
   if (!input) return '';
-  return String(input)
-    .replace(/<private>[\s\S]*?<\/private>/gi, '[REDACTED_PRIVATE]')
+  return stripPrivateBlocks(String(input))
     .replace(/\b(sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{25,})\b/g, '[REDACTED_KEY]')
     .replace(/(Bearer\s+)[A-Za-z0-9._~+/-]+=*/gi, '$1[REDACTED_TOKEN]')
     .replace(/((?:api[_-]?key|token|secret|password)\s*[:=]\s*["']?)[^\s"',;]{8,}/gi, '$1[REDACTED]')
@@ -868,4 +867,41 @@ export class EpisodicMemoryStore {
 }
 
 export const episodicStore = EpisodicMemoryStore.getInstance();
+
+function stripPrivateBlocks(raw: string): string {
+  const openTag = '<private>';
+  const closeTag = '</private>';
+  const lower = raw.toLowerCase();
+  let cursor = 0;
+  let out = '';
+  while (cursor < raw.length) {
+    const start = lower.indexOf(openTag, cursor);
+    if (start === -1) {
+      out += raw.slice(cursor);
+      break;
+    }
+    out += raw.slice(cursor, start);
+    let depth = 1;
+    let scan = start + openTag.length;
+    while (scan < raw.length && depth > 0) {
+      const nextOpen = lower.indexOf(openTag, scan);
+      const nextClose = lower.indexOf(closeTag, scan);
+      if (nextClose === -1) {
+        scan = raw.length;
+        depth = 0;
+        break;
+      }
+      if (nextOpen !== -1 && nextOpen < nextClose) {
+        depth += 1;
+        scan = nextOpen + openTag.length;
+      } else {
+        depth -= 1;
+        scan = nextClose + closeTag.length;
+      }
+    }
+    out += '[REDACTED_PRIVATE]';
+    cursor = scan;
+  }
+  return out;
+}
 

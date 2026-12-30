@@ -18,6 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { isWithinPhysicalPath, realpathNative } from '../agent/workspaceBoundary.js';
 import { sanitizeSubprocessEnv } from './subprocessEnv.js';
+import { getEnterpriseGovernanceControls } from '../enterprisePolicy.js';
 
 export type OsSandboxMode = 'off' | 'workspace-write' | 'read-only';
 export type OsSandboxBackend = 'seatbelt' | 'bubblewrap' | 'none';
@@ -217,9 +218,44 @@ function workspaceOverlapsPath(workspacePaths: readonly string[], targetPath: st
  * when unset so fresh installs are protected by default; explicit `'off'`/`'0'`/`'false'`/`'disabled'`
  * disables wrapping.
  */
+function applyEnterpriseSandboxFloor(
+  resolved: OsSandboxResolution,
+  env: NodeJS.ProcessEnv,
+  workspaceRoot?: string
+): OsSandboxResolution {
+  const controls = getEnterpriseGovernanceControls(workspaceRoot, env);
+  let { mode, strict, allowNetwork } = resolved;
+  if (controls.disallowSandboxNetwork) {
+    allowNetwork = false;
+  }
+  const minMode = controls.minOsSandboxMode;
+  if (minMode && minMode !== 'off') {
+    const rank = (m: OsSandboxMode, s: boolean): number => {
+      if (m === 'read-only' && s) return 4;
+      if (m === 'read-only') return 3;
+      if (m === 'workspace-write' && s) return 2;
+      if (m === 'workspace-write') return 1;
+      return 0;
+    };
+    const required: OsSandboxResolution = minMode === 'read-only-strict'
+      ? { mode: 'read-only', strict: true, allowNetwork }
+      : minMode === 'read-only'
+        ? { mode: 'read-only', strict: false, allowNetwork }
+        : minMode === 'strict'
+          ? { mode: 'workspace-write', strict: true, allowNetwork }
+          : { mode: 'workspace-write', strict: false, allowNetwork };
+    if (rank(required.mode, required.strict) > rank(mode, strict)) {
+      mode = required.mode;
+      strict = required.strict;
+    }
+  }
+  return { mode, strict, allowNetwork };
+}
+
 export function resolveOsSandboxMode(
   env: NodeJS.ProcessEnv = process.env,
-  configMode?: unknown
+  configMode?: unknown,
+  workspaceRoot?: string
 ): OsSandboxResolution {
   const safeEnv = env && typeof env === 'object' ? env : {};
   const envSandbox = Object.hasOwn(safeEnv, 'CAUSYNE_OS_SANDBOX') ? safeEnv.CAUSYNE_OS_SANDBOX : undefined;
@@ -234,25 +270,23 @@ export function resolveOsSandboxMode(
     : '';
   const allowNetwork = !(networkEnv === '0' || networkEnv === 'false' || networkEnv === 'off' || networkEnv === 'deny');
 
+  let base: OsSandboxResolution;
   if (!lower) {
-    return { mode: 'workspace-write', strict: false, allowNetwork };
+    base = { mode: 'workspace-write', strict: false, allowNetwork };
+  } else if (lower === 'off' || lower === '0' || lower === 'false' || lower === 'disabled') {
+    base = { mode: 'off', strict: false, allowNetwork };
+  } else if (lower === 'read-only' || lower === 'readonly' || lower === 'ro') {
+    base = { mode: 'read-only', strict: false, allowNetwork };
+  } else if (lower === 'read-only-strict') {
+    base = { mode: 'read-only', strict: true, allowNetwork };
+  } else if (lower === 'strict') {
+    base = { mode: 'workspace-write', strict: true, allowNetwork };
+  } else if (lower === 'workspace-write' || lower === 'on' || lower === '1' || lower === 'true' || lower === 'auto') {
+    base = { mode: 'workspace-write', strict: false, allowNetwork };
+  } else {
+    base = { mode: 'off', strict: false, allowNetwork };
   }
-  if (lower === 'off' || lower === '0' || lower === 'false' || lower === 'disabled') {
-    return { mode: 'off', strict: false, allowNetwork };
-  }
-  if (lower === 'read-only' || lower === 'readonly' || lower === 'ro') {
-    return { mode: 'read-only', strict: false, allowNetwork };
-  }
-  if (lower === 'read-only-strict') {
-    return { mode: 'read-only', strict: true, allowNetwork };
-  }
-  if (lower === 'strict') {
-    return { mode: 'workspace-write', strict: true, allowNetwork };
-  }
-  if (lower === 'workspace-write' || lower === 'on' || lower === '1' || lower === 'true' || lower === 'auto') {
-    return { mode: 'workspace-write', strict: false, allowNetwork };
-  }
-  return { mode: 'off', strict: false, allowNetwork };
+  return applyEnterpriseSandboxFloor(base, safeEnv, workspaceRoot);
 }
 
 function findExecutableInPath(binaryName: string, env: NodeJS.ProcessEnv = process.env): string | null {
