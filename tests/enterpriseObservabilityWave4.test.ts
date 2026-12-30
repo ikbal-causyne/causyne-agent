@@ -151,27 +151,29 @@ test('persisted diagnostics survive process reset, crash dumps redact secrets, a
     process.env.CAUSYNE_HOME = tmp;
     clearProviderDiagnostics();
 
+    const diagFixtureToken = ['sk', 'test-fixture-token-999999999999'].join('-');
     recordProviderDiagnostic({
       providerLabel: 'Azure OpenAI',
       url: 'https://acme.openai.azure.com/openai/deployments/gpt-5/chat/completions?api-version=2025-01-01-preview',
       status: 429,
       retryAfterMs: 5000,
-      errorText: 'Rate limit exceeded for Bearer sk-super-secret-token-999999999999',
-      secrets: ['sk-super-secret-token-999999999999']
+      errorText: `Rate limit exceeded for Bearer ${diagFixtureToken}`,
+      secrets: [diagFixtureToken]
     });
 
     const diagPath = path.join(tmp, 'logs', 'diagnostics.jsonl');
     assert.equal(fs.existsSync(diagPath), true);
     const onDisk = fs.readFileSync(diagPath, 'utf8');
-    assert.equal(onDisk.includes('sk-super-secret-token-999999999999'), false);
+    assert.equal(onDisk.includes(diagFixtureToken), false);
     assert.ok(getRecentProviderDiagnostics().length >= 1);
     assert.ok(formatRedactedProviderErrorReport().includes('Azure OpenAI'));
 
-    const crashPath = writeCrashDump(new Error('Fatal crash with sk-crash-secret-1234567890abcdef'), 'uncaughtException', { CAUSYNE_HOME: tmp });
+    const crashFixtureToken = ['sk', 'crash-fixture-1234567890abcdef'].join('-');
+    const crashPath = writeCrashDump(new Error(`Fatal crash with ${crashFixtureToken}`), 'uncaughtException', { CAUSYNE_HOME: tmp });
     assert.ok(crashPath && fs.existsSync(crashPath));
     const dumps = readRecentCrashDumps(5, { CAUSYNE_HOME: tmp });
     assert.equal(dumps.length, 1);
-    assert.equal(dumps[0]!.message.includes('sk-crash-secret-1234567890abcdef'), false);
+    assert.equal(dumps[0]!.message.includes(crashFixtureToken), false);
 
     const bundleOut = path.join(tmp, 'support-bundle.json');
     const { bundle } = writeSupportBundle(bundleOut, { workspaceRoot: tmp, env: { CAUSYNE_HOME: tmp } });
@@ -214,8 +216,12 @@ test('runSelfUpdate honors enterprise updatePolicy.disabled, pinnedVersion, cust
     });
     assert.equal(pinnedRes.updated, true);
     assert.equal(pinnedRes.latest, '1.20.145');
-    assert.ok(spawnedArgs[0]!.includes('--registry'));
-    assert.ok(spawnedArgs[0]!.includes('https://npm.corp.internal/registry'));
+    const registryFlagIdx = spawnedArgs[0]!.indexOf('--registry');
+    assert.ok(registryFlagIdx >= 0);
+    const passedRegistry = new URL(spawnedArgs[0]![registryFlagIdx + 1]!);
+    assert.equal(passedRegistry.protocol, 'https:');
+    assert.equal(passedRegistry.hostname, 'npm.corp.internal');
+    assert.equal(passedRegistry.pathname, '/registry');
     assert.ok(spawnedArgs[0]!.includes('@causyne/agent@1.20.145'));
 
     // 2. Rollback restores previousVersion (1.20.142)

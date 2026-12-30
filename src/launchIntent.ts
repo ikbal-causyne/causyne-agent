@@ -3,7 +3,7 @@ const INQUIRY_WORDS = /\b(?:explain|why|what|how|who|where|when|analyze|describe
 const CHANGE_VERBS = /\b(?:create|build|make|write|edit|fix|modify|change|update|implement|generate|refactor|delete|remove|install|deploy|add|append|expand|continue|improve|refine|compose|draft|author|design|buat(?:kan)?|bikin|tulis(?:kan)?|ubah|ganti|perbaiki|tambah(?:kan)?|kembangkan|lanjut(?:kan)?|sambung(?:kan)?|membaut|maembuat|merancang|susun|crear|escribir|construir|modificar|actualizar|créer|écrire|modifier|erstellen|schreiben|bauen)\b/i;
 const NON_LAUNCH_PHRASES = /\b(?:(?:run|runs|running)\s+(?:by|on|in|with|out|through)|(?:play|plays|playing)\s+(?:a\s+role|with)|(?:open|opens|opening)\s+(?:to|world|source|mind|ended|door)|(?:start|starts|starting)\s+(?:with|from)|(?:serve|serves|serving)\s+(?:as|to)|in\s+the\s+long\s+run|home\s+run)\b/i;
 
-const IMPERATIVE_LAUNCH = /^\s*(?:please\s+|can\s+you\s+)?(?:open|launch|start|run|play|serve|preview)(?:\s+(?:it|this|that|app|application|project|game|server|service|dev|preview|up|now|here|locally))?\s*[.!?]?\s*$/i;
+const IMPERATIVE_LAUNCH = /^(?:please\s+|can\s+you\s+)?(?:open|launch|start|run|play|serve|preview)(?:\s+(?:it|this|that|app|application|project|game|server|service|dev|preview|up|now|here|locally))?(?:\s*[.!?])?$/i;
 const TARGETED_LAUNCH = /\b(?:open|launch|start|run|play|serve|preview)\s+(?:up\s+)?(?:the\s+|this\s+|an?\s+)?(?:app|application|project|game|server|dev\s+server|website|site|page|ui|preview|demo|localhost|frontend|backend)\b/i;
 const URL_OR_FILE_LAUNCH = /^\s*(?:open|preview)\s+(?:https?:\/\/|\/|~\/|\.\/|[a-zA-Z0-9_\-\.\/]+\.(?:html|htm|php|py|js|ts))\b/i;
 const BROWSER_LAUNCH = /\b(?:open|view)\s+(?:in\s+)?(?:browser|chrome|safari)\b/i;
@@ -196,10 +196,10 @@ export function isLaunchOnlyPrompt(prompt: string): boolean {
   if (CHANGE_VERBS.test(prompt)) return false;
   if (NON_LAUNCH_PHRASES.test(prompt)) return false;
 
-  return IMPERATIVE_LAUNCH.test(prompt)
-    || TARGETED_LAUNCH.test(prompt)
-    || URL_OR_FILE_LAUNCH.test(prompt)
-    || BROWSER_LAUNCH.test(prompt);
+  return IMPERATIVE_LAUNCH.test(trimmed)
+    || TARGETED_LAUNCH.test(trimmed)
+    || URL_OR_FILE_LAUNCH.test(trimmed)
+    || BROWSER_LAUNCH.test(trimmed);
 }
 
 export function isServerLaunchCommand(command: string): boolean {

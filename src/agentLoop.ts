@@ -165,6 +165,65 @@ import {
   type PermissionPresetId
 } from './permissionPresets.js';
 import { isPlanReviewHandoff, isPlanningOnlyRequest } from './taskContinuation.js';
+
+const BINARY_ARTIFACT_EXTS = ['.apk', '.aab', '.dex', '.dylib', '.so', '.dll', '.exe', '.asar'] as const;
+
+function isBinaryPathCharCode(code: number): boolean {
+  return (code >= 48 && code <= 57)
+    || (code >= 65 && code <= 90)
+    || (code >= 97 && code <= 122)
+    || code === 95 || code === 45 || code === 46 || code === 47;
+}
+
+function isAsciiWordCharCode(code: number): boolean {
+  return (code >= 48 && code <= 57)
+    || (code >= 65 && code <= 90)
+    || (code >= 97 && code <= 122)
+    || code === 95;
+}
+
+function extractBinaryArtifactPath(input: string): string | null {
+  if (!input) return null;
+  const lower = input.toLowerCase();
+  let runStart = -1;
+  for (let i = 0; i < input.length; i++) {
+    const code = input.charCodeAt(i);
+    if (!isBinaryPathCharCode(code)) {
+      runStart = -1;
+      continue;
+    }
+    if (runStart < 0) runStart = i;
+    if (code === 46 && i > runStart) {
+      for (const ext of BINARY_ARTIFACT_EXTS) {
+        if (lower.startsWith(ext, i)) {
+          const end = i + ext.length;
+          if (end === input.length || !isAsciiWordCharCode(input.charCodeAt(end))) {
+            return input.slice(runStart, end);
+          }
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function stripQueryQuotesAndPunctuation(raw: string): string {
+  const trimmed = raw.trim();
+  let start = 0;
+  let end = trimmed.length;
+  while (start < end) {
+    const ch = trimmed[start];
+    if (ch === '"' || ch === "'" || ch === '`') start++;
+    else break;
+  }
+  while (end > start) {
+    const ch = trimmed[end - 1];
+    if (ch === '"' || ch === "'" || ch === '`' || ch === '.' || ch === ',' || ch === ';') end--;
+    else break;
+  }
+  return trimmed.slice(start, end);
+}
+
 export function noncachedTokens(usage: any): number {
   if (!usage) return 0;
   const finite = (value: number | undefined): number => Number.isFinite(value) ? Math.max(0, value ?? 0) : 0;
@@ -3488,18 +3547,18 @@ Verify Web/UI/3D work programmatically via browser_act (DOM snapshot + runtimeEr
             delete toolParams.__invalidTool;
 
             if (canonical === 'reverse_engineering' && !toolParams.filePath && !toolParams.target && !toolParams.file && !toolParams.path) {
-              const promptMatch = (this.currentTaskPrompt || this.userPrompt || '').match(/([a-zA-Z0-9_\-./]+\.(apk|aab|dex|dylib|so|dll|exe|asar))\b/i);
-              if (promptMatch && promptMatch[1]) {
-                toolParams.filePath = promptMatch[1];
+              const binaryPath = extractBinaryArtifactPath(this.currentTaskPrompt || this.userPrompt || '');
+              if (binaryPath) {
+                toolParams.filePath = binaryPath;
                 if (!toolParams.action) toolParams.action = 'inspect';
               }
             }
 
             if (canonical === 'tool_search' && !toolParams.query && !toolParams.pack && (!Array.isArray(toolParams.names) || toolParams.names.length === 0)) {
               const prompt = (this.currentTaskPrompt || this.userPrompt || '').trim();
-              const match = prompt.match(/(?:capabilities\s+matching|matching|query[:\s]+|search(?:ing)?\s+for(?:\s+capabilities\s+matching)?|for)\s+([^\n\r]+)/i);
+              const match = prompt.match(/(?:capabilities\s+matching\s+|matching\s+|query\s*:\s*|query\s+|search(?:ing)?\s+for\s+(?:capabilities\s+matching\s+)?|for\s+)(\S[^\n\r]*)/i);
               if (match && match[1]) {
-                const inferred = match[1].trim().replace(/^["'`]+|["'`.,;]+$/g, '');
+                const inferred = stripQueryQuotesAndPunctuation(match[1]);
                 if (inferred) {
                   toolParams.query = inferred;
                 }

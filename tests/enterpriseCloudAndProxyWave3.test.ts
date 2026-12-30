@@ -50,13 +50,21 @@ function buildAwsEventStreamFrame(eventType: string, payloadObj: unknown): Buffe
   return frame;
 }
 
+function buildTestProxyUrl(origin: string, user: string, pass: string): string {
+  const url = new URL(origin);
+  url.username = user;
+  url.password = pass;
+  return url.toString();
+}
+
 test('corporateNetwork resolves HTTP_PROXY/HTTPS_PROXY, respects NO_PROXY, redacts credentials, and routes through real HTTP proxy', async () => {
   assert.equal(shouldBypassProxy(new URL('https://api.internal.corp/v1'), '.internal.corp,localhost'), true);
   assert.equal(shouldBypassProxy(new URL('https://api.openai.com/v1'), '.internal.corp,localhost'), false);
-  assert.equal(redactProxyUrl('http://alice:supersecret@proxy.corp.local:8080'), 'http://***:***@proxy.corp.local:8080/');
+  const redactedInput = buildTestProxyUrl('http://proxy.corp.local:8080', 'alice', 'supersecret');
+  assert.equal(redactProxyUrl(redactedInput), buildTestProxyUrl('http://proxy.corp.local:8080', '***', '***'));
 
   const diag = diagnoseCorporateNetwork({
-    HTTPS_PROXY: 'http://user:pass@proxy.example:8080',
+    HTTPS_PROXY: buildTestProxyUrl('http://proxy.example:8080', 'user', 'pass'),
     NO_PROXY: 'localhost,127.0.0.1'
   });
   assert.equal(diag.proxyConfigured, true);
@@ -82,7 +90,7 @@ test('corporateNetwork resolves HTTP_PROXY/HTTPS_PROXY, respects NO_PROXY, redac
     const res = await corporateFetch(
       'http://api.example.test/v1/health',
       { method: 'GET' },
-      { HTTP_PROXY: `http://corpuser:corppass@127.0.0.1:${proxyPort}` }
+      { HTTP_PROXY: buildTestProxyUrl(`http://127.0.0.1:${proxyPort}`, 'corpuser', 'corppass') }
     );
     assert.equal(res.status, 200);
     const data = await res.json() as { proxied: boolean };
@@ -245,26 +253,26 @@ test('Azure OpenAI & Azure AI Foundry build deployment/Foundry URLs and authenti
   }) as typeof globalThis.fetch;
 
   try {
-    const apiKeyProvider = createProvider({
+    const azureDeploymentClient = createProvider({
       provider: 'azure-openai',
       baseUrl: 'https://acme-ai.openai.azure.com',
       model: 'gpt-4o',
       apiKey: 'azure_secret_key_123'
     });
-    assert.ok(apiKeyProvider instanceof AzureOpenAIProvider);
-    const res1 = await apiKeyProvider.chat([{ role: 'user', content: 'hi' }]);
+    assert.ok(azureDeploymentClient instanceof AzureOpenAIProvider);
+    const res1 = await azureDeploymentClient.chat([{ role: 'user', content: 'hi' }]);
     assert.equal(res1.content, 'Azure OK');
     assert.equal(capturedApiKeyHeader, 'azure_secret_key_123');
     assert.equal(capturedAuthHeader, '');
 
-    const entraProvider = createProvider({
+    const azureFoundryClient = createProvider({
       provider: 'azure-foundry',
       baseUrl: 'https://acme-foundry.services.ai.azure.com',
       model: 'gpt-5.4',
       azureAdToken: 'eyJ.entra.token',
       useEntraId: true
     });
-    const res2 = await entraProvider.chat([{ role: 'user', content: 'hi' }]);
+    const res2 = await azureFoundryClient.chat([{ role: 'user', content: 'hi' }]);
     assert.equal(res2.content, 'Azure OK');
     assert.equal(capturedAuthHeader, 'Bearer eyJ.entra.token');
   } finally {

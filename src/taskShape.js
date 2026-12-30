@@ -153,7 +153,16 @@ function scoreSignals(text, signals) {
     return { score, hits };
 }
 function isPureGreeting(prompt) {
-    const cleaned = String(prompt || '').trim().toLowerCase().replace(/[!?.]+$/g, '');
+    const trimmed = String(prompt || '').trim().toLowerCase();
+    let end = trimmed.length;
+    while (end > 0) {
+        const code = trimmed.charCodeAt(end - 1);
+        if (code === 33 || code === 63 || code === 46)
+            end--;
+        else
+            break;
+    }
+    const cleaned = trimmed.slice(0, end);
     if (!cleaned)
         return false;
     return /^(?:hi+|hello+|hey+|yo+|sup|greetings|good\s+(?:morning|afternoon|evening)|thanks|thank\s+you|ok(?:ay)?)$/.test(cleaned);
