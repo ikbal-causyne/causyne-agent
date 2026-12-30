@@ -2,7 +2,7 @@
 
 All notable releases of `@causyne/agent` are documented in this file.
 
-## 1.20.143 (2026-12-30)
+## 1.20.144 (2026-12-30)
 
 ### Security & Governance
 - Hardened OS-managed MDM policy resolution so `CAUSYNE_MANAGED_POLICY_FILE` layers additively after OS system policy files rather than overriding them.
@@ -20,7 +20,7 @@ All notable releases of `@causyne/agent` are documented in this file.
 - Added zero-dependency OpenTelemetry OTLP/HTTP JSON trace and metric export (`OTEL_EXPORTER_OTLP_*`).
 - Hardened `auditLog` with cross-process file locking, optional HMAC-SHA256 signing, CEF SIEM export, cost-center envelopes, and optional HTTPS SIEM webhook delivery.
 - Added cross-process persisted diagnostics (`diagnostics.jsonl`), redacted support bundles (`causyne doctor --bundle`), crash-dump persistence, and `causyne update --version` / `--rollback` / `--registry`.
-- Shipped typed programmatic SDK (`@causyne/agent/sdk`, `src/sdk-types/sdk.d.ts`), governed stdio MCP server (`causyne mcp serve [--read-only]`), enhanced `--json-schema` (`$ref`, `oneOf`, `anyOf`, `allOf`, bounds, formats), `SessionStart`/`Stop` hooks, project-scoped `.causyne/skills/`, `causyne pr comment`, ACP `embeddedContext`, `causyne eval --live`, and CycloneDX 1.5 SBOM generation.
+- Shipped typed programmatic SDK (`@causyne/agent/sdk`, `src/sdk.d.ts`), governed stdio MCP server (`causyne mcp serve [--read-only]`), enhanced `--json-schema` (`$ref`, `oneOf`, `anyOf`, `allOf`, bounds, formats), `SessionStart`/`Stop` hooks, project-scoped `.causyne/skills/`, `causyne pr comment`, ACP `embeddedContext`, `causyne eval --live`, and CycloneDX 1.5 SBOM generation.
 
 ## 1.20.142 (2026-12-28)
 - Published via GitHub Actions OIDC Trusted Publishing with SLSA v1 provenance.
