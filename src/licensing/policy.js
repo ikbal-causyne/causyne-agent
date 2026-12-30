@@ -4,8 +4,16 @@
 // enforced by the private service when the client connects.
 export const LICENSE_ENFORCEMENT_ENABLED = false;
 export const LICENSE_API_BASE = 'https://license.causyne.com';
+export const OFFLINE_GRACE_MAX_MS = 72 * 60 * 60 * 1000;
 export const LICENSE_PLAN_KEYS = Object.freeze([
-    'monthly', 'annual', 'two_month_pass', 'two_year_pass'
+    'starter_monthly',
+    'starter_annual',
+    'monthly',
+    'annual',
+    'advanced_monthly',
+    'advanced_annual',
+    'two_month_pass',
+    'two_year_pass'
 ]);
 export const LICENSE_CHECKOUT_ALLOWED_HOST_SUFFIX = 'paddle.com';
 export const LICENSE_CHECKOUT_ALLOWED_HOST_SUFFIXES = Object.freeze([

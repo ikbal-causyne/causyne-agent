@@ -4,13 +4,20 @@
 set -euo pipefail
 
 PACKAGE='@causyne/agent@latest'
+if [ -n "${CAUSYNE_VERSION:-}" ]; then
+  PACKAGE="@causyne/agent@${CAUSYNE_VERSION}"
+fi
+NPM_REGISTRY="${CAUSYNE_NPM_REGISTRY:-}"
 INSTALL_ROOT="$HOME/.causyne/installation"
 RUNTIME_ROOT="$HOME/.causyne/runtime"
 BIN_DIR="$HOME/.local/bin"
 MIN_NODE_MAJOR=24
+UNINSTALL_MODE=0
+PURGE_DATA=0
 
 START_TIME=$(date +%s)
 ACTIVE_SPINNER_PID=""
+ACTIVE_TEMP_DIR=""
 
 # Determine color & interactive capabilities
 IS_TTY=0
@@ -40,6 +47,9 @@ cleanup() {
   if [ -n "$ACTIVE_SPINNER_PID" ] && kill -0 "$ACTIVE_SPINNER_PID" 2>/dev/null; then
     kill "$ACTIVE_SPINNER_PID" 2>/dev/null || true
     wait "$ACTIVE_SPINNER_PID" 2>/dev/null || true
+  fi
+  if [ -n "$ACTIVE_TEMP_DIR" ] && [ -d "$ACTIVE_TEMP_DIR" ]; then
+    rm -rf "$ACTIVE_TEMP_DIR" 2>/dev/null || true
   fi
   if [ "$IS_TTY" -eq 1 ]; then
     printf '\033[?25h\033[0m'
@@ -234,13 +244,23 @@ install_private_node() {
   esac
 
   dl_task() {
-    checksums="$(curl -fsSL --connect-timeout 10 "$dist_base/SHASUMS256.txt")" || return 1
+    local ca_bundle="${CAUSYNE_CA_BUNDLE:-${CURL_CA_BUNDLE:-${NODE_EXTRA_CA_CERTS:-}}}"
+    if [ -n "$ca_bundle" ] && [ -r "$ca_bundle" ]; then
+      checksums="$(curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --cacert "$ca_bundle" "$dist_base/SHASUMS256.txt")" || return 1
+    else
+      checksums="$(curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 "$dist_base/SHASUMS256.txt")" || return 1
+    fi
     archive="$(printf '%s\n' "$checksums" | awk -v suffix="-${platform}-${machine}.tar.gz" '$2 ~ suffix "$" { print $2; exit }')"
     [ -n "$archive" ] || return 1
     expected="$(printf '%s\n' "$checksums" | awk -v file="$archive" '$2 == file { print $1; exit }')"
 
     temp="$(mktemp -d "${TMPDIR:-/tmp}/causyne-install.XXXXXX")"
-    curl -fsSL --connect-timeout 10 "$dist_base/$archive" -o "$temp/$archive"
+    ACTIVE_TEMP_DIR="$temp"
+    if [ -n "$ca_bundle" ] && [ -r "$ca_bundle" ]; then
+      curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 300 --cacert "$ca_bundle" "$dist_base/$archive" -o "$temp/$archive"
+    else
+      curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 300 "$dist_base/$archive" -o "$temp/$archive"
+    fi
     verify_sha256 "$temp/$archive" "$expected"
 
     tar -xzf "$temp/$archive" -C "$temp"
@@ -251,6 +271,7 @@ install_private_node() {
     rm -rf "$RUNTIME_ROOT/node"
     mv "$RUNTIME_ROOT/node.next" "$RUNTIME_ROOT/node"
     rm -rf "$temp"
+    ACTIVE_TEMP_DIR=""
     export PATH="$RUNTIME_ROOT/node/bin:$PATH"
   }
 
@@ -260,7 +281,14 @@ install_private_node() {
 }
 
 execute_npm_install() {
-  npm install --global --prefix "$INSTALL_ROOT" "$PACKAGE" --ignore-scripts --no-audit --no-fund
+  if [ -n "${CAUSYNE_CA_BUNDLE:-}" ] && [ -r "${CAUSYNE_CA_BUNDLE}" ]; then
+    export NODE_EXTRA_CA_CERTS="${CAUSYNE_CA_BUNDLE}"
+  fi
+  if [ -n "$NPM_REGISTRY" ]; then
+    npm install --global --prefix "$INSTALL_ROOT" --registry "$NPM_REGISTRY" "$PACKAGE" --ignore-scripts --no-audit --no-fund
+  else
+    npm install --global --prefix "$INSTALL_ROOT" "$PACKAGE" --ignore-scripts --no-audit --no-fund
+  fi
 }
 
 install_package() {
@@ -278,7 +306,7 @@ install_package() {
 
   mkdir -p "$INSTALL_ROOT" "$BIN_DIR"
 
-  run_with_spinner "Installing Causyne Agent from the public npm registry" execute_npm_install \
+  run_with_spinner "Installing ${PACKAGE}" execute_npm_install \
     || fail "npm package installation failed."
 
   rm -f "$BIN_DIR/causyne" "$BIN_DIR/causyne-agent"
@@ -288,14 +316,15 @@ install_package() {
 INSTALL_ROOT="\$HOME/.causyne/installation"
 if [ -x "\$HOME/.causyne/runtime/node/bin/node" ]; then
   export PATH="\$HOME/.causyne/runtime/node/bin:\$PATH"
-elif [ -d "${active_node_dir}" ]; then
+elif [ -d "${active_node_dir}" ] && [ -x "${active_node_dir}/node" ]; then
   export PATH="${active_node_dir}:\$PATH"
+else
+  for nvm_node in "\$HOME/.nvm/versions/node"/v*/bin; do
+    if [ -x "\$nvm_node/node" ]; then
+      export PATH="\$nvm_node:\$PATH"
+    fi
+  done
 fi
-for nvm_node in "\$HOME/.nvm/versions/node"/v*/bin; do
-  if [ -d "\$nvm_node" ]; then
-    export PATH="\$nvm_node:\$PATH"
-  fi
-done
 export PATH="\$PATH:/opt/homebrew/bin:/usr/local/bin"
 export CAUSYNE_INSTALL_ROOT="\$INSTALL_ROOT"
 export CAUSYNE_NPM_COMMAND="npm"
@@ -357,7 +386,7 @@ register_path() {
     local fish_cfg="$HOME/.config/fish/config.fish"
     mkdir -p "$HOME/.config/fish" 2>/dev/null || true
     touch "$fish_cfg" 2>/dev/null || true
-    if ! grep -Fq 'fish_add_path' "$fish_cfg" 2>/dev/null && ! grep -Fq '/.local/bin' "$fish_cfg" 2>/dev/null; then
+    if ! grep -Fq '/.local/bin' "$fish_cfg" 2>/dev/null; then
       printf '\n# Causyne Agent\nfish_add_path -g "$HOME/.local/bin"\n' >> "$fish_cfg"
       step_info "Added $BIN_DIR to PATH in $fish_cfg"
     fi
@@ -365,11 +394,78 @@ register_path() {
   export PATH="$BIN_DIR:$PATH"
 }
 
+uninstall_causyne() {
+  step_info "Removing Causyne Agent installation and CLI links..."
+  rm -rf "$INSTALL_ROOT" "$RUNTIME_ROOT"
+  rm -f "$BIN_DIR/causyne" "$BIN_DIR/causyne-agent"
+  local sys_bin
+  for sys_bin in /opt/homebrew/bin /usr/local/bin; do
+    if [ -L "$sys_bin/causyne" ] && [ -w "$sys_bin" ]; then
+      rm -f "$sys_bin/causyne" 2>/dev/null || true
+    fi
+    if [ -L "$sys_bin/causyne-agent" ] && [ -w "$sys_bin" ]; then
+      rm -f "$sys_bin/causyne-agent" 2>/dev/null || true
+    fi
+  done
+  if [ "$PURGE_DATA" -eq 1 ]; then
+    rm -rf "$HOME/.causyne"
+    step_pass "Removed ~/.causyne configuration and local state (--purge)"
+  else
+    step_info "Kept ~/.causyne configuration and sessions (pass --purge to remove)"
+  fi
+  step_pass "Causyne Agent uninstalled cleanly."
+}
+
+parse_args() {
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --version)
+        shift
+        [ "$#" -gt 0 ] || fail '--version requires a value (e.g. --version 1.20.142).'
+        PACKAGE_VERSION="$1"
+        PACKAGE="@causyne/agent@${PACKAGE_VERSION}"
+        ;;
+      --version=*)
+        PACKAGE_VERSION="${1#--version=}"
+        PACKAGE="@causyne/agent@${PACKAGE_VERSION}"
+        ;;
+      --registry)
+        shift
+        [ "$#" -gt 0 ] || fail '--registry requires a URL.'
+        NPM_REGISTRY="$1"
+        ;;
+      --registry=*)
+        NPM_REGISTRY="${1#--registry=}"
+        ;;
+      --uninstall)
+        UNINSTALL_MODE=1
+        ;;
+      --purge)
+        PURGE_DATA=1
+        ;;
+      -h|--help)
+        printf 'Usage: install.sh [--version <ver>] [--registry <url>] [--uninstall [--purge]]\n'
+        exit 0
+        ;;
+      *)
+        fail "Unknown argument: $1"
+        ;;
+    esac
+    shift
+  done
+}
+
 main() {
+  parse_args "$@"
   printf '\n'
   printf "  ${C_CYAN}╭────────────────────────────────────────────────────────╮${C_RESET}\n"
   printf "  ${C_CYAN}│${C_RESET}   ${C_BOLD}Causyne Agent${C_RESET} — Universal CLI Installer            ${C_CYAN}│${C_RESET}\n"
   printf "  ${C_CYAN}╰────────────────────────────────────────────────────────╯${C_RESET}\n\n"
+
+  if [ "$UNINSTALL_MODE" -eq 1 ]; then
+    uninstall_causyne
+    return 0
+  fi
 
   local os_name
   os_name="$(uname -s)"

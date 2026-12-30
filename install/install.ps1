@@ -1,5 +1,11 @@
-# Causyne Agent installer for Windows PowerShell.
+﻿# Causyne Agent installer for Windows PowerShell.
 # Usage: irm https://causyne.com/install.ps1 | iex
+param(
+    [string]$Version = $(if ($env:CAUSYNE_VERSION) { $env:CAUSYNE_VERSION } else { 'latest' }),
+    [string]$Registry = $(if ($env:CAUSYNE_NPM_REGISTRY) { $env:CAUSYNE_NPM_REGISTRY } else { '' }),
+    [switch]$Uninstall,
+    [switch]$Purge
+)
 $ErrorActionPreference = 'Stop'
 
 if (($PSVersionTable.PSVersion.Major -ge 6) -and ($IsMacOS -or $IsLinux)) {
@@ -11,10 +17,16 @@ if (($PSVersionTable.PSVersion.Major -ge 6) -and ($IsMacOS -or $IsLinux)) {
 $Stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
 
 try {
-    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-} catch {}
+    # Enable TLS 1.2 + TLS 1.3 (12288) on Windows PowerShell 5.1+
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 -bor 12288
+} catch {
+    try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
+}
 
 $Package = '@causyne/agent@latest'
+if ($Version -and $Version -ne 'latest') {
+    $Package = "@causyne/agent@$Version"
+}
 $InstallRoot = Join-Path $HOME '.causyne\installation'
 $RuntimeRoot = Join-Path $HOME '.causyne\runtime'
 $BinDir = Join-Path $HOME '.local\bin'
@@ -68,10 +80,17 @@ function Find-ExistingNode {
     }
     $candidates = @(
         (Join-Path $env:ProgramFiles 'nodejs\node.exe'),
-        (Join-Path $env:LOCALAPPDATA 'Programs\nodejs\node.exe')
+        (Join-Path $env:LOCALAPPDATA 'Programs\nodejs\node.exe'),
+        (Join-Path $HOME '.volta\bin\node.exe'),
+        (Join-Path $HOME 'scoop\shims\node.exe'),
+        (Join-Path $env:LOCALAPPDATA 'fnm_multishells\current\node.exe'),
+        (Join-Path $env:LOCALAPPDATA 'mise\shims\node.exe')
     )
     if ($env:NVM_SYMLINK) {
         $candidates += (Join-Path $env:NVM_SYMLINK 'node.exe')
+    }
+    if ($env:FNM_MULTISHELL_PATH) {
+        $candidates += (Join-Path $env:FNM_MULTISHELL_PATH 'node.exe')
     }
     foreach ($candidate in $candidates) {
         if ($candidate -and (Test-Path $candidate) -and ((Get-NodeMajor $candidate) -ge $MinimumNodeMajor)) {
@@ -94,7 +113,13 @@ function Install-PrivateNode {
     $prevProgress = $ProgressPreference
     $ProgressPreference = 'SilentlyContinue'
     try {
-        $shasumsText = [string](Invoke-RestMethod -Uri "$distBase/SHASUMS256.txt" -UseBasicParsing -TimeoutSec 15)
+        $proxyParams = @{}
+        $proxyUri = if ($env:HTTPS_PROXY) { $env:HTTPS_PROXY } elseif ($env:https_proxy) { $env:https_proxy } elseif ($env:HTTP_PROXY) { $env:HTTP_PROXY } elseif ($env:http_proxy) { $env:http_proxy } else { '' }
+        if ($proxyUri) {
+            $proxyParams['Proxy'] = $proxyUri
+            $proxyParams['ProxyUseDefaultCredentials'] = $true
+        }
+        $shasumsText = [string](Invoke-RestMethod -Uri "$distBase/SHASUMS256.txt" -UseBasicParsing -TimeoutSec 30 @proxyParams)
         $pattern = "([0-9a-fA-F]{64})\s+(node-v$MinimumNodeMajor\.[0-9]+\.[0-9]+-win-$arch\.zip)"
         $match = [regex]::Match($shasumsText, $pattern)
         if (-not $match.Success) {
@@ -105,7 +130,7 @@ function Install-PrivateNode {
         $zipPath = Join-Path $tempDir $archiveName
 
         Write-StepInfo "Downloading portable Node.js runtime archive..."
-        Invoke-WebRequest -Uri "$distBase/$archiveName" -OutFile $zipPath -UseBasicParsing -TimeoutSec 30
+        Invoke-WebRequest -Uri "$distBase/$archiveName" -OutFile $zipPath -UseBasicParsing -TimeoutSec 300 @proxyParams
         $actualHash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
         if ($actualHash -ne $expectedHash) {
             throw 'Node.js checksum verification failed.'
@@ -169,6 +194,25 @@ Write-Host '  │   Causyne Agent — Universal CLI Installer              │' 
 Write-Host '  ╰────────────────────────────────────────────────────────╯' -ForegroundColor Cyan
 Write-Host ''
 
+if ($Uninstall) {
+    Write-StepInfo 'Removing Causyne Agent installation and CLI wrappers...'
+    if (Test-Path $InstallRoot) { Remove-Item -Path $InstallRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    if (Test-Path $RuntimeRoot) { Remove-Item -Path $RuntimeRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    foreach ($wrapperName in @('causyne.cmd', 'causyne-agent.cmd', 'causyne', 'causyne-agent')) {
+        $wrapperPath = Join-Path $BinDir $wrapperName
+        if (Test-Path $wrapperPath) { Remove-Item -Path $wrapperPath -Force -ErrorAction SilentlyContinue }
+    }
+    if ($Purge) {
+        $causyneDir = Join-Path $HOME '.causyne'
+        if (Test-Path $causyneDir) { Remove-Item -Path $causyneDir -Recurse -Force -ErrorAction SilentlyContinue }
+        Write-StepPass 'Removed ~/.causyne configuration and state (-Purge).'
+    } else {
+        Write-StepInfo 'Kept ~/.causyne configuration and sessions (pass -Purge to remove).'
+    }
+    Write-StepPass 'Causyne Agent uninstalled cleanly.'
+    return
+}
+
 $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64' -or $env:PROCESSOR_ARCHITEW6432 -eq 'ARM64') { 'arm64' } else { 'x64' }
 Write-StepPass "Platform detected: Windows ($arch)"
 
@@ -180,17 +224,24 @@ $ActiveNodeDir = Split-Path -Parent (Get-Command node).Source
 New-Item -ItemType Directory -Path $InstallRoot -Force | Out-Null
 New-Item -ItemType Directory -Path $BinDir -Force | Out-Null
 
-Write-StepInfo "Installing Causyne Agent from the public npm registry..."
+Write-StepInfo "Installing $Package..."
+
+if ($env:CAUSYNE_CA_BUNDLE -and (Test-Path $env:CAUSYNE_CA_BUNDLE)) {
+    $env:NODE_EXTRA_CA_CERTS = $env:CAUSYNE_CA_BUNDLE
+}
+$npmArgs = @('install', '--global', '--prefix', $InstallRoot)
+if ($Registry) { $npmArgs += @('--registry', $Registry) }
+$npmArgs += @($Package, '--ignore-scripts', '--no-audit', '--no-fund')
 
 $prevEap = $ErrorActionPreference
 $ErrorActionPreference = 'Continue'
-& npm.cmd install --global --prefix $InstallRoot $Package --ignore-scripts --no-audit --no-fund
+& npm.cmd @npmArgs
 $npmExit = $LASTEXITCODE
 $ErrorActionPreference = $prevEap
 if ($npmExit -ne 0) {
     throw "npm install failed with exit code $npmExit"
 }
-Write-StepPass "Package installed: @causyne/agent (latest)"
+Write-StepPass "Package installed: $Package"
 
 $CmdWrapper = @"
 @echo off
@@ -218,11 +269,14 @@ foreach ($wrapperName in @('causyne.cmd', 'causyne-agent.cmd', 'causyne', 'causy
 Set-Content -Path (Join-Path $BinDir 'causyne.cmd') -Value $CmdWrapper -Encoding Ascii
 Set-Content -Path (Join-Path $BinDir 'causyne-agent.cmd') -Value $CmdWrapper -Encoding Ascii
 
+$ActiveNodePosix = ($ActiveNodeDir -replace '\\', '/')
 $ShWrapper = @"
 #!/bin/sh
 INSTALL_ROOT="`$HOME/.causyne/installation"
 if [ -f "`$HOME/.causyne/runtime/node/node.exe" ]; then
   export PATH="`$HOME/.causyne/runtime/node:`$PATH"
+elif [ -f "$ActiveNodePosix/node.exe" ]; then
+  export PATH="$ActiveNodePosix:`$PATH"
 fi
 export CAUSYNE_INSTALL_ROOT="`$INSTALL_ROOT"
 export CAUSYNE_NPM_COMMAND="npm.cmd"

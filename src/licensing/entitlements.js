@@ -1,9 +1,12 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { causyneHome } from '../utils/paths.js';
 import { LICENSE_API_BASE, LICENSE_ENFORCEMENT_ENABLED, MAX_ENTITLEMENT_RESPONSE_BYTES, isAllowedCheckoutHost, isValidLicensePlan } from './policy.js';
+import { loadActiveEnterpriseLicense, loadValidOfflineGraceLease, saveOfflineGraceLease } from './enterpriseLicense.js';
 import { redactProviderSecrets } from '../providers/byokHttp.js';
+import { corporateFetch } from '../providers/corporateNetwork.js';
 import { safeDisplay } from '../tui/text.js';
 const TOKEN_FILE = 'installation-identity.json';
 const USER_AGENT = 'Causyne-Agent/entitlements-v1';
@@ -11,6 +14,10 @@ const AUTH_TIMEOUT_MS = 10000;
 const MAX_IDENTITY_BYTES = 64 * 1024;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const RECOVERY_CODE_RE = /^CSYN-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/;
+const INVITE_CODE_RE = /^CSYN-INV-[A-Z0-9]{4}-[A-Z0-9]{4}$/;
+const EMBEDDED_INVITE_CODE_RE = /CSYN-INV-[A-Z0-9]{4}-[A-Z0-9]{4}/i;
+const EMBEDDED_RECOVERY_CODE_RE = /CSYN-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}/i;
+const SAFE_DEVICE_CODE_RE = /^[A-Za-z0-9_-]{16,128}$/;
 export const DAILY_LIMIT_SUPPORT_MESSAGE = "You have used today's 6-hour free Causyne allowance (resets at 00:00 UTC). "
     + 'Upgrade to Causyne Pro for unlimited daily usage — your subscription directly supports '
     + 'an independent developer, ongoing maintenance, and making Causyne Agent better for the '
@@ -193,7 +200,7 @@ export class EntitlementClient {
         const safeOpts = options && typeof options === 'object' ? options : {};
         const apiBase = safeOpts.apiBase ?? LICENSE_API_BASE;
         const stateRoot = safeOpts.stateRoot ?? causyneHome();
-        const fetchFn = safeOpts.fetchFn ?? globalThis.fetch;
+        const fetchFn = safeOpts.fetchFn ?? corporateFetch;
         const url = new URL(apiBase);
         if (url.username || url.password) {
             throw new Error('Entitlement service URL must not embed credentials.');
@@ -395,6 +402,101 @@ export class EntitlementClient {
         }
         return result;
     }
+    assertAllowedHttpsUrl(rawUrl, errorCode, errorMessage) {
+        if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
+            throw new EntitlementAccessError(errorCode, errorMessage);
+        }
+        let parsed;
+        try {
+            parsed = new URL(rawUrl);
+        }
+        catch {
+            throw new EntitlementAccessError(errorCode, errorMessage);
+        }
+        if (parsed.protocol !== 'https:'
+            || parsed.username
+            || parsed.password
+            || parsed.port
+            || !isAllowedCheckoutHost(parsed.hostname.toLowerCase())) {
+            throw new EntitlementAccessError(errorCode, errorMessage);
+        }
+        return parsed.toString();
+    }
+    sanitizeLabel(raw) {
+        if (typeof raw !== 'string')
+            return undefined;
+        const clean = raw.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 64);
+        return clean || undefined;
+    }
+    async startDeviceLogin(deviceLabel) {
+        const label = this.sanitizeLabel(deviceLabel) ?? this.sanitizeLabel(os.hostname()) ?? 'CLI Device';
+        const result = await this.call('/v1/auth/device/start', { deviceLabel: label });
+        if (typeof result?.deviceCode !== 'string' || !SAFE_DEVICE_CODE_RE.test(result.deviceCode)) {
+            throw new EntitlementAccessError('SERVICE_ERROR', 'Licensing service returned an invalid device login code.');
+        }
+        this.assertAllowedHttpsUrl(result?.verificationUrl, 'BAD_VERIFICATION_URL', 'Invalid device verification URL returned by server.');
+        return result;
+    }
+    async pollDeviceLogin(deviceCode) {
+        const normalized = typeof deviceCode === 'string' ? deviceCode.trim() : '';
+        if (!SAFE_DEVICE_CODE_RE.test(normalized)) {
+            throw new EntitlementAccessError('INVALID_DEVICE_CODE', 'Invalid device login code.');
+        }
+        return this.call('/v1/auth/device/poll', { deviceCode: normalized });
+    }
+    async listDevices() {
+        const result = await this.call('/v1/devices');
+        if (!result || typeof result !== 'object' || !Array.isArray(result.devices)) {
+            throw new EntitlementAccessError('SERVICE_ERROR', 'Licensing service returned an invalid device list.');
+        }
+        return result;
+    }
+    async revokeDevice(installationId) {
+        const normalized = typeof installationId === 'string' ? installationId.trim() : '';
+        if (!UUID_RE.test(normalized)) {
+            throw new EntitlementAccessError('INVALID_INSTALLATION_ID', 'Valid installation ID (UUID) is required.');
+        }
+        return this.call('/v1/devices/revoke', { installationId: normalized });
+    }
+    async createInvite() {
+        const result = await this.call('/v1/invites', {});
+        if (typeof result?.inviteCode !== 'string' || !INVITE_CODE_RE.test(result.inviteCode)) {
+            throw new EntitlementAccessError('SERVICE_ERROR', 'Licensing service returned an invalid team invite code.');
+        }
+        if (result.inviteUrl !== undefined) {
+            this.assertAllowedHttpsUrl(result.inviteUrl, 'BAD_INVITE_URL', 'Invalid team invite URL returned by server.');
+        }
+        return result;
+    }
+    async joinInvite(inviteCode, deviceLabel) {
+        const normalized = typeof inviteCode === 'string'
+            ? inviteCode.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '')
+            : '';
+        if (!INVITE_CODE_RE.test(normalized)) {
+            throw new EntitlementAccessError('INVALID_INVITE_CODE', 'Invite code must match CSYN-INV-XXXX-XXXX.');
+        }
+        const label = this.sanitizeLabel(deviceLabel);
+        return this.call('/v1/invites/accept', {
+            inviteCode: normalized,
+            ...(label ? { deviceLabel: label } : {})
+        });
+    }
+    /**
+     * Smart activation helper: accepts either a CSYN-XXXX-XXXX-XXXX-XXXX license key
+     * or a CSYN-INV-XXXX-XXXX team seat invite, even when pasted as part of a full CLI command.
+     */
+    async activate(rawInput, deviceLabel) {
+        const text = typeof rawInput === 'string' ? rawInput.trim() : '';
+        const inviteMatch = EMBEDDED_INVITE_CODE_RE.exec(text);
+        if (inviteMatch) {
+            return this.joinInvite(inviteMatch[0].toUpperCase(), deviceLabel);
+        }
+        const recoveryMatch = EMBEDDED_RECOVERY_CODE_RE.exec(text);
+        if (recoveryMatch) {
+            return this.recover(recoveryMatch[0].toUpperCase());
+        }
+        throw new EntitlementAccessError('INVALID_RECOVERY_CODE', 'Provide a license key (CSYN-XXXX-XXXX-XXXX-XXXX) or team invite (CSYN-INV-XXXX-XXXX).');
+    }
 }
 /** Process-local gate. All AgentLoop instances in this process share one session. */
 export class EntitlementGate {
@@ -433,21 +535,77 @@ export class EntitlementGate {
         if (this.pending)
             return this.pending;
         this.pending = (async () => {
+            const stateRoot = this.client instanceof EntitlementClient ? this.client.stateRoot : causyneHome();
+            const enterprise = loadActiveEnterpriseLicense({ stateRoot });
+            if (enterprise.found) {
+                if (enterprise.valid && enterprise.license) {
+                    const now = Date.now();
+                    const expMs = Date.parse(enterprise.license.expiresAt);
+                    this.leaseUntil = Math.min(expMs, now + 24 * 60 * 60 * 1000);
+                    this.leasePlan = `enterprise:${enterprise.license.tier}`;
+                    this.blockedError = null;
+                    return {
+                        plan: this.leasePlan,
+                        orgId: enterprise.license.orgId,
+                        orgName: enterprise.license.orgName,
+                        seats: enterprise.license.seats,
+                        offline: true,
+                        expiresAt: enterprise.license.expiresAt
+                    };
+                }
+                throw new EntitlementAccessError('INVALID_ENTERPRISE_LICENSE', enterprise.error || 'Installed enterprise license is invalid or expired.');
+            }
             const requestId = crypto.randomUUID();
-            const result = await this.client.lease(requestId, this.sessionId);
-            if (!result || typeof result !== 'object' || Array.isArray(result)) {
-                throw new EntitlementAccessError('INVALID_LEASE', 'Licensing service returned an invalid lease payload.');
+            try {
+                const result = await this.client.lease(requestId, this.sessionId);
+                if (!result || typeof result !== 'object' || Array.isArray(result)) {
+                    throw new EntitlementAccessError('INVALID_LEASE', 'Licensing service returned an invalid lease payload.');
+                }
+                const now = Date.now();
+                const rawExpiration = typeof result.expiresAt === 'string' ? Date.parse(result.expiresAt) : NaN;
+                if (!Number.isFinite(rawExpiration) || rawExpiration <= now) {
+                    throw new EntitlementAccessError('INVALID_LEASE', 'Licensing service returned an expired or invalid lease.');
+                }
+                const maxLeaseHorizon = now + 24 * 60 * 60 * 1000;
+                this.leaseUntil = Math.min(rawExpiration, maxLeaseHorizon);
+                this.leasePlan = typeof result.plan === 'string' ? result.plan : null;
+                this.blockedError = null;
+                if (this.client instanceof EntitlementClient && this.client.identity?.installationId && this.leasePlan) {
+                    saveOfflineGraceLease({
+                        stateRoot: this.client.stateRoot,
+                        installationId: this.client.identity.installationId,
+                        privateKeyPem: this.client.identity.privateKeyPem,
+                        plan: this.leasePlan,
+                        paidUntil: typeof result.paidUntil === 'string' ? result.paidUntil : null
+                    });
+                }
+                return result;
             }
-            const now = Date.now();
-            const rawExpiration = typeof result.expiresAt === 'string' ? Date.parse(result.expiresAt) : NaN;
-            if (!Number.isFinite(rawExpiration) || rawExpiration <= now) {
-                throw new EntitlementAccessError('INVALID_LEASE', 'Licensing service returned an expired or invalid lease.');
+            catch (err) {
+                if (err instanceof EntitlementAccessError
+                    && err.code === 'NETWORK_UNAVAILABLE'
+                    && this.client instanceof EntitlementClient) {
+                    const identity = this.client.identity ||= loadInstallationIdentity(this.client.stateRoot);
+                    const grace = loadValidOfflineGraceLease({
+                        stateRoot: this.client.stateRoot,
+                        installationId: identity.installationId,
+                        publicKeyBase64Url: identity.publicKey
+                    });
+                    if (grace) {
+                        const now = Date.now();
+                        this.leaseUntil = Math.min(Date.parse(grace.graceUntil), now + 15 * 60 * 1000);
+                        this.leasePlan = grace.plan;
+                        this.blockedError = null;
+                        return {
+                            plan: grace.plan,
+                            offlineGrace: true,
+                            expiresAt: grace.graceUntil,
+                            paidUntil: grace.paidUntil
+                        };
+                    }
+                }
+                throw err;
             }
-            const maxLeaseHorizon = now + 24 * 60 * 60 * 1000;
-            this.leaseUntil = Math.min(rawExpiration, maxLeaseHorizon);
-            this.leasePlan = typeof result.plan === 'string' ? result.plan : null;
-            this.blockedError = null;
-            return result;
         })().finally(() => {
             this.pending = null;
         });
@@ -521,6 +679,24 @@ let processGate;
 export function getProcessEntitlementGate() {
     return processGate ||= new EntitlementGate();
 }
+export async function runDeviceLoginCommand(deviceLabel) {
+    const client = new EntitlementClient();
+    const started = await client.startDeviceLogin(deviceLabel);
+    console.log(`Device login code : ${safeDisplay(started.userCode)}`);
+    console.log(`Approve in browser: ${safeDisplay(started.verificationUrl)}`);
+    console.log('Waiting for browser approval (press Ctrl+C to cancel)...');
+    const intervalMs = Math.max(2000, Math.min(15000, Number(started.intervalSeconds || 3) * 1000));
+    const deadlineMs = Date.parse(String(started.expiresAt || '')) || (Date.now() + 10 * 60 * 1000);
+    while (Date.now() < deadlineMs) {
+        await new Promise((resolve) => setTimeout(resolve, intervalMs));
+        const poll = await client.pollDeviceLogin(started.deviceCode);
+        if (poll?.status === 'approved') {
+            console.log(`Device activated: ${safeDisplay(poll.plan ?? 'pro')} (paid through ${safeDisplay(poll.paidUntil ?? 'active')})`);
+            return;
+        }
+    }
+    throw new EntitlementAccessError('DEVICE_CODE_EXPIRED', 'Device login code expired. Run `causyne login` again.');
+}
 export async function runLicenseCommand(action = 'status', plan = '') {
     const normalizedAction = typeof action === 'string' ? action.trim().toLowerCase() : 'status';
     const normalizedPlan = typeof plan === 'string' ? plan.trim() : '';
@@ -529,13 +705,28 @@ export async function runLicenseCommand(action = 'status', plan = '') {
     }
     const client = new EntitlementClient();
     if (normalizedAction === 'plans') {
-        console.log('Causyne Pro plans: monthly ($12/mo), annual ($99/yr), two_month_pass ($22), two_year_pass ($179)');
+        console.log('Causyne plans:');
+        console.log('  Starter  : starter_monthly ($9/mo, 2 machines), starter_annual ($90/yr, 2 machines)');
+        console.log('  Pro      : monthly ($12/mo, 5 machines), annual ($99/yr, 5 machines), two_month_pass ($22), two_year_pass ($179)');
+        console.log('  Advanced : advanced_monthly ($29/mo, 5 machines), advanced_annual ($290/yr, 5 machines)');
+        console.log('  Enterprise: Signed offline/air-gapped license files supported via enterprise.lic');
         console.log('Free tier includes 6 hours/day of active agent execution (resets 00:00 UTC).');
         console.log('Paid access covers Causyne software only and does not include third-party LLM inference.');
-        console.log('Your subscription directly supports independent development and maintenance for the Causyne community.');
         return;
     }
     if (normalizedAction === 'status') {
+        const enterprise = loadActiveEnterpriseLicense();
+        if (enterprise.found) {
+            if (enterprise.valid && enterprise.license) {
+                console.log(`Causyne software entitlement: enterprise (${safeDisplay(enterprise.license.tier)})`);
+                console.log(`Organization : ${safeDisplay(enterprise.license.orgName)} (${safeDisplay(enterprise.license.orgId)})`);
+                console.log(`Licensed seats: ${enterprise.license.seats}`);
+                console.log(`Valid through : ${safeDisplay(enterprise.license.expiresAt)}`);
+                console.log(`License file  : ${safeDisplay(enterprise.sourcePath || '')}`);
+                return;
+            }
+            console.log(`Enterprise license error (${safeDisplay(enterprise.sourcePath || '')}): ${safeDisplay(enterprise.error || 'invalid')}`);
+        }
         const data = await client.status();
         console.log(`Causyne software entitlement: ${safeDisplay(data.entitlement ?? 'unknown')}`);
         if (data.paidUntil) {
@@ -566,9 +757,45 @@ export async function runLicenseCommand(action = 'status', plan = '') {
         console.log('Your entitlement activates only after the provider confirms payment.');
         return;
     }
+    if (normalizedAction === 'login') {
+        await runDeviceLoginCommand(normalizedPlan || undefined);
+        return;
+    }
+    if (normalizedAction === 'activate') {
+        const result = await client.activate(normalizedPlan);
+        console.log(`License activated: ${safeDisplay(result.plan ?? 'pro')} (paid through ${safeDisplay(result.paidUntil ?? 'active')})`);
+        return;
+    }
     if (normalizedAction === 'recover') {
         const result = await client.recover(normalizedPlan);
         console.log(`License linked: ${safeDisplay(result.plan ?? 'pro')} (paid through ${safeDisplay(result.paidUntil ?? 'active')})`);
+        return;
+    }
+    if (normalizedAction === 'devices') {
+        const result = await client.listDevices();
+        console.log(`Linked devices (${result.usedDevices}/${result.maxDevices}) on ${safeDisplay(result.plan ?? 'free')}:`);
+        for (const dev of result.devices) {
+            const marker = dev.isCurrent ? ' (this device)' : '';
+            console.log(`  - ${safeDisplay(dev.installationId)}  ${safeDisplay(dev.deviceLabel || 'CLI Device')}${marker}`);
+        }
+        return;
+    }
+    if (normalizedAction === 'revoke') {
+        const result = await client.revokeDevice(normalizedPlan);
+        console.log(`Device revoked: ${safeDisplay(result.revokedInstallationId)} (${result.usedDevices}/${result.maxDevices} slots in use)`);
+        return;
+    }
+    if (normalizedAction === 'invite') {
+        const result = await client.createInvite();
+        console.log(`Team invite code: ${safeDisplay(result.inviteCode)}`);
+        if (result.inviteUrl)
+            console.log(`Activation URL  : ${safeDisplay(result.inviteUrl)}`);
+        console.log(`Expires at      : ${safeDisplay(result.expiresAt ?? '72h')}`);
+        return;
+    }
+    if (normalizedAction === 'join') {
+        const result = await client.joinInvite(normalizedPlan);
+        console.log(`Joined team license: ${safeDisplay(result.plan ?? 'pro')} (paid through ${safeDisplay(result.paidUntil ?? 'active')})`);
         return;
     }
     if (normalizedAction === 'portal') {
@@ -576,5 +803,5 @@ export async function runLicenseCommand(action = 'status', plan = '') {
         console.log(`Billing portal: ${safeDisplay(result.url)}`);
         return;
     }
-    throw new EntitlementAccessError('UNKNOWN_COMMAND', 'Use: causyne license status | plans | buy <plan> | recover <code> | portal.');
+    throw new EntitlementAccessError('UNKNOWN_COMMAND', 'Use: causyne license status | plans | buy <plan> | login | activate <key> | recover <code> | devices | revoke <id> | invite | join <code> | portal.');
 }
