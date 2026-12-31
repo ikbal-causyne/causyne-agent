@@ -2,6 +2,14 @@
 
 All notable releases of `@causyne/agent` are documented in this file.
 
+## 1.20.149 (2026-12-31)
+
+### Web Studio Streaming Media Player & Cross-OS File Context Menu
+- Added RFC 9110 HTTP `Range` (`206 Partial Content`, `Accept-Ranges: bytes`, `416`) streaming and full audio/video/AVIF MIME support in the origin-isolated preview server and `/api/file/raw`, unlocking `media-src` in Studio CSP without weakening `/api/*` Bearer authentication.
+- Added built-in Web Studio Audio & Video players supporting MP3, WAV, FLAC, OGG/Opus, M4A/AAC, MP4, WebM, MOV, and more with waveform seeking, playback speed (`0.5x`–`2x`), loop, PiP, fullscreen, optional `ffprobe` codec metadata inspection, graceful external-player codec fallback, and clean media teardown on tab switch/close.
+- Added zero-shell cross-OS native file actions (`Reveal in Finder` / `Reveal in File Explorer` / `Open Containing Folder`, `Open in Default App`, server-allowlisted `Open With…`, workspace-scoped `Open in Integrated Terminal`), plus guarded workspace Rename, Copy/Move/Duplicate, and recoverable OS Trash / Recycle Bin deletion.
+- Added an OS-aware, media-type-adaptive nested context menu with OS shortcut glyphs across the Files tree, Navigator drawer, Chat inline `file://` chips (with file-type icons), Artifact Deck, and Studio Document/Media headers.
+
 ## 1.20.148 (2026-12-31)
 
 ### Security & Governance
