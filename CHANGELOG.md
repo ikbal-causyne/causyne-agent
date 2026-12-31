@@ -2,7 +2,7 @@
 
 All notable releases of `@causyne/agent` are documented in this file.
 
-## 1.20.145 (2026-12-30)
+## 1.20.146 (2026-12-31)
 
 ### Security & Governance
 - Hardened OS-managed MDM policy resolution so `CAUSYNE_MANAGED_POLICY_FILE` layers additively after OS system policy files rather than overriding them.
@@ -21,6 +21,13 @@ All notable releases of `@causyne/agent` are documented in this file.
 - Hardened `auditLog` with cross-process file locking, optional HMAC-SHA256 signing, CEF SIEM export, cost-center envelopes, and optional HTTPS SIEM webhook delivery.
 - Added cross-process persisted diagnostics (`diagnostics.jsonl`), redacted support bundles (`causyne doctor --bundle`), crash-dump persistence, and `causyne update --version` / `--rollback` / `--registry`.
 - Shipped typed programmatic SDK (`@causyne/agent/sdk`, `src/sdk.d.ts`), governed stdio MCP server (`causyne mcp serve [--read-only]`), enhanced `--json-schema` (`$ref`, `oneOf`, `anyOf`, `allOf`, bounds, formats), `SessionStart`/`Stop` hooks, project-scoped `.causyne/skills/`, `causyne pr comment`, ACP `embeddedContext`, `causyne eval --live`, and CycloneDX 1.5 SBOM generation.
+
+### Web Studio UX & Execution Resilience
+- Fixed cumulative prose duplication across interleaved native tool steps in live Web Studio streams, Canvas previews, and restored sessions.
+- Replaced naive Markdown link scanning with a balanced-parenthesis CommonMark parser so `file://` links containing spaces and parentheses render cleanly without leaking raw path tails.
+- Filtered internal scratch/brain files from the bottom artifact deck and redesigned multi-file outputs into a compact collapsible single-row list.
+- Fixed the message-bar side-panel toggle button to smoothly open and collapse the right panel with synced active state.
+- Added unfinished-task checkpoint persistence, `POST /api/chat` `resume: true` continuation, `Resume` / `Restart` error controls, active-tool silence accounting (30-minute open-tool ceiling), and progress-aware multi-step continuation.
 
 ## 1.20.142 (2026-12-28)
 - Published via GitHub Actions OIDC Trusted Publishing with SLSA v1 provenance.
