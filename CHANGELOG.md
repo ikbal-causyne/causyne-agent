@@ -2,6 +2,13 @@
 
 All notable releases of `@causyne/agent` are documented in this file.
 
+## 1.20.151 (2026-12-31)
+
+### Web Studio Update Safety & Stale Server Prevention
+- Snapshotted Web Studio static client JS, CSS, and vendor assets into memory at server startup (with `ETag`) so in-place `causyne update` / global npm upgrades can never cause split-brain 404 ES module loads or frozen browser tabs.
+- Persisted `version` and `packageRoot` in `gui-session.json` and hardened `launchGuiServer()` to verify live `/api/health` version matching before reusing a detached server, automatically replacing outdated pre-update GUI servers.
+- Added post-update idle GUI server recycling in `runSelfUpdate()` (preserving any busy GUI session mid-task) and a zero-`innerHTML` CSP-nonce client boot watchdog with a Reload recovery bar if client initialization ever fails.
+
 ## 1.20.150 (2026-12-31)
 
 ### Web Studio Streaming Media Player & Cross-OS File Context Menu
