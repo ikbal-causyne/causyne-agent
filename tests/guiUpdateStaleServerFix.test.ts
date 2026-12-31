@@ -45,8 +45,8 @@ test('serveStaticAsset serves startup-snapshotted client assets with ETag so in-
 });
 
 test('renderSkybridgeHtml embeds CSP-nonce boot watchdog without innerHTML', () => {
-  const html = renderSkybridgeHtml({ cspNonce: 'abcNonce', workspaceName: 'Demo', version: '1.20.151' });
-  assert.match(html, /id="causyne-main-module" type="module" nonce="abcNonce" src="\/assets\/client\/main\.js"/);
+  const html = renderSkybridgeHtml({ cspNonce: 'abcNonce', workspaceName: 'Demo', version: '1.20.152' });
+  assert.match(html, /<script type="module" nonce="abcNonce" src="\/assets\/client\/main\.js"><\/script>/);
   assert.match(html, /__causyneStudioBooted/);
   assert.match(html, /causyne-boot-error-banner/);
   assert.equal(html.includes('innerHTML'), false);

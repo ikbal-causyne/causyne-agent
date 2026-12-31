@@ -35,7 +35,7 @@ export function renderSkybridgeHtml(options) {
         '</div>',
         renderModalsHtml(),
         vendorScripts,
-        `<script id="causyne-main-module" type="module" nonce="${nonce}" src="/assets/client/main.js"></script>`,
+        `<script type="module" nonce="${nonce}" src="/assets/client/main.js"></script>`,
         `<script nonce="${nonce}">(function(){`
             + `var shown=false;`
             + `function showBootErr(reason){`
@@ -53,7 +53,7 @@ export function renderSkybridgeHtml(options) {
             + `bar.appendChild(msg);bar.appendChild(btn);`
             + `(document.body||document.documentElement).appendChild(bar);`
             + `}`
-            + `var mod=document.getElementById('causyne-main-module');`
+            + `var mod=document.querySelector('script[type="module"][src="/assets/client/main.js"]');`
             + `if(mod)mod.addEventListener('error',function(){showBootErr('missing or mismatched client asset');});`
             + `window.setTimeout(function(){if(!window.__causyneStudioBooted)showBootErr('client script did not boot');},6000);`
             + `})();</script>`,
