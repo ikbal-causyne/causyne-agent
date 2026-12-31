@@ -48,6 +48,7 @@ export interface StudioTabHandlers {
   onBrowserDeactivate(): void;
   onBrowserClose(): void;
   onLayoutResized(): void;
+  onPanelStateChange?(isOpen: boolean, activeTab: string): void;
 }
 
 const DEFAULT_TAB_LABELS: Record<string, string> = {
@@ -835,6 +836,7 @@ export function syncPanelChromeState(): void {
     if (!btn) continue;
     btn.classList.toggle('active', isOpen && isStudioTabVisible(tab));
   }
+  tabHandlers.onPanelStateChange?.(isOpen, state.studioTab);
 }
 
 export function restoreStudioLayoutPreference(): void {

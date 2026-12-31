@@ -1,4 +1,6 @@
+import fs from 'node:fs';
 import type http from 'node:http';
+import path from 'node:path';
 import {
   createSession,
   getSession,
@@ -29,8 +31,63 @@ import {
   buildWorkspacePromptWithAttachments,
   workspaceMatchesSession
 } from './workspaceFiles.js';
-import { extractSessionDisplayMessages, MUTATING_FILE_TOOLS, normalizeWorkspaceRelCandidate } from './sessionTranscript.js';
+import {
+  extractSessionDisplayMessages,
+  extractSessionFileEvidence,
+  MUTATING_FILE_TOOLS,
+  normalizeWorkspaceRelCandidate
+} from './sessionTranscript.js';
 import type { SessionActiveRun, SkybridgeContext } from './types.js';
+
+export function buildSessionResumePrompt(
+  messages: readonly SessionMessage[],
+  workspaceRoot: string,
+  fallbackObjective: string
+): string {
+  // Find latest [UNFINISHED_TASK_CHECKPOINT] system note (if any) and latest substantive user objective
+  let latestCheckpoint = '';
+  let latestUserObjective = '';
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const m = messages[i];
+    if (!m || typeof m.content !== 'string') continue;
+    const text = m.content.trim();
+    if (!latestCheckpoint && m.role === 'system' && text.startsWith('[UNFINISHED_TASK_CHECKPOINT]')) {
+      latestCheckpoint = text;
+    }
+    if (!latestUserObjective && m.role === 'user' && text && !/^continue from where you stopped/i.test(text)) {
+      latestUserObjective = text;
+    }
+    if (latestCheckpoint && latestUserObjective) break;
+  }
+
+  const objective = (latestUserObjective || fallbackObjective || '').trim().slice(0, 600);
+  const evidence = extractSessionFileEvidence(messages, workspaceRoot);
+  const existingOnDisk: string[] = [];
+  for (const rel of evidence.keys()) {
+    if (existingOnDisk.length >= 24) break;
+    const abs = path.resolve(workspaceRoot, rel);
+    try {
+      if (fs.existsSync(abs)) existingOnDisk.push(rel);
+    } catch {
+      // ignore stat errors
+    }
+  }
+
+  const lines: string[] = [
+    'Continue from where you stopped on the current task. Do NOT restart from scratch or redo already-completed steps.'
+  ];
+  if (objective) {
+    lines.push(`Original task objective: ${objective}`);
+  }
+  if (existingOnDisk.length > 0) {
+    lines.push(`Workspace files already present on disk from prior steps (${existingOnDisk.length}): ${existingOnDisk.join(', ')}`);
+  }
+  if (latestCheckpoint) {
+    lines.push(`Saved checkpoint context:\n${latestCheckpoint.slice(0, 1400)}`);
+  }
+  lines.push('Instructions: Inspect current disk/process state only where needed to confirm what already finished, skip completed work, and execute only the remaining unfinished steps through verified completion.');
+  return lines.join('\n\n');
+}
 
 export async function handleChatRoutes(
   req: http.IncomingMessage,
@@ -310,7 +367,9 @@ export async function handleChatRoutes(
 
   if (req.method === 'POST' && pathname === '/api/chat') {
     const body = await readJsonBody(req);
-    const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
+    const isResumeRequest = body.resume === true;
+    const rawPrompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
+    const prompt = rawPrompt || (isResumeRequest ? 'Continue from where you stopped.' : '');
     const requestedSessionId = typeof body.sessionId === 'string' && SAFE_SESSION_ID_RE.test(body.sessionId.trim())
       ? body.sessionId.trim()
       : '';
@@ -442,7 +501,9 @@ export async function handleChatRoutes(
 
     const { effectivePrompt: baseEffectivePrompt, attachedPaths } = buildWorkspacePromptWithAttachments(
       workspaceRoot,
-      prompt,
+      isResumeRequest && boundSession && boundSession.messages.length > 0
+        ? buildSessionResumePrompt(boundSession.messages, workspaceRoot, rawPrompt)
+        : prompt,
       mergedRawAttachments
     );
 
@@ -691,6 +752,7 @@ export async function handleChatRoutes(
             taskId,
             sessionId: boundSession?.id || null,
             title: refreshed?.title || boundSession?.title || null,
+            resumable: Boolean(refreshed && refreshed.messages.length > 0),
             ...indexFields,
             userStopped: true
           }));
@@ -720,6 +782,7 @@ export async function handleChatRoutes(
             message: err.message || DAILY_LIMIT_SUPPORT_MESSAGE
           }));
         } else {
+          const refreshedOnErr = boundSession ? getSession(boundSession.id) : null;
           auditLog.log({
             event: 'skybridge_chat_error',
             taskId,
@@ -727,6 +790,7 @@ export async function handleChatRoutes(
           });
           ctx.pushRunFrame(run, JSON.stringify({
             type: 'error',
+            resumable: Boolean(refreshedOnErr && refreshedOnErr.messages.length > 0),
             message: 'Task failed. Inspect local audit log or run `/doctor --report` for sanitized details.'
           }));
         }

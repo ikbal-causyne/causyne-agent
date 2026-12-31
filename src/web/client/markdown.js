@@ -1,7 +1,7 @@
 import { copyText } from './dom.js';
 import { state } from './state.js';
 import { parseWorkspaceFileHref } from './validators.js';
-import { isWordBoundaryChar, parseMarkdownBlocks, toSafeExternalHref } from './markdownParse.js';
+import { isWordBoundaryChar, parseMarkdownBlocks, parseMarkdownLinkAt, toSafeExternalHref } from './markdownParse.js';
 let markdownCallbacks = {
     openFile: () => { },
     openInCanvas: () => { },
@@ -218,41 +218,33 @@ export function appendInlineNodes(parent, text, streaming = false) {
             }
         }
         if (text[i] === '[') {
-            const mid = text.indexOf('](', i + 1);
-            const end = mid > -1 ? text.indexOf(')', mid + 2) : -1;
-            if (mid > i + 1 && end > mid + 2) {
-                const label = text.slice(i + 1, mid);
-                const href = text.slice(mid + 2, end).trim();
-                const extAnchor = createSafeExternalAnchor(href, label.replace(/^`|`$/g, ''));
+            const parsedLink = parseMarkdownLinkAt(text, i, streaming);
+            if (parsedLink && !parsedLink.pending) {
+                const extAnchor = createSafeExternalAnchor(parsedLink.href, parsedLink.label.replace(/^`|`$/g, ''));
                 if (extAnchor) {
                     flush();
                     parent.appendChild(extAnchor);
-                    i = end + 1;
+                    i = parsedLink.endIndex + 1;
                     continue;
                 }
-                const fileInfo = parseWorkspaceFileHref(href, state.workspaceRoot);
+                const fileInfo = parseWorkspaceFileHref(parsedLink.href, state.workspaceRoot);
                 if (fileInfo) {
                     flush();
-                    parent.appendChild(createInlineFileChip(label, fileInfo));
-                    i = end + 1;
+                    parent.appendChild(createInlineFileChip(parsedLink.label, fileInfo));
+                    i = parsedLink.endIndex + 1;
                     continue;
                 }
             }
-            else if (streaming && mid > i + 1 && end < 0) {
+            else if (parsedLink && parsedLink.pending) {
                 // Pending unclosed markdown link `[label](file:///...` or `[label](https://...`:
                 // show only the clean label so the raw URL never wraps 3 lines and snaps back on `)`.
-                const pendingHref = text.slice(mid + 2);
-                if (!pendingHref.includes('\n')
-                    && (pendingHref === ''
-                        || /^(?:https?:|file:|\/|\.{1,2}\/|[a-zA-Z0-9._/-]*$)/.test(pendingHref))) {
-                    flush();
-                    const pendingSpan = document.createElement('span');
-                    pendingSpan.className = 'md-link-pending';
-                    pendingSpan.textContent = text.slice(i + 1, mid).replace(/^`|`$/g, '');
-                    parent.appendChild(pendingSpan);
-                    i = len;
-                    continue;
-                }
+                flush();
+                const pendingSpan = document.createElement('span');
+                pendingSpan.className = 'md-link-pending';
+                pendingSpan.textContent = parsedLink.label.replace(/^`|`$/g, '');
+                parent.appendChild(pendingSpan);
+                i = len;
+                continue;
             }
         }
         if (text[i] === 'h' && (text.startsWith('http://', i) || text.startsWith('https://', i))) {

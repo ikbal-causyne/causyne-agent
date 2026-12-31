@@ -258,6 +258,7 @@ export interface StreamEventPayload {
   totalTokens?: number;
   sessionTokens?: number;
   promptTokens?: number;
+  resumable?: boolean;
   nativeStep?: boolean;
   nativeFailed?: boolean;
   actionName?: string;
@@ -342,8 +343,8 @@ export interface AssistantTurnHandle {
   addDecision(reqObj: DecisionRequestPayload): void;
   resolveDecisionCard?(requestId: string, answer: DecisionResultPayload | null): void;
   addNotice(msg: string): void;
-  addError(msg: string, retryText?: string, code?: string): void;
-  addInterrupted(msg: string, retryText?: string): void;
+  addError(msg: string, retryText?: string, code?: string, resumable?: boolean): void;
+  addInterrupted(msg: string, retryText?: string, resumable?: boolean): void;
   finish(): void;
 }
 
@@ -424,6 +425,7 @@ export interface AppState {
   studioSplitRatio: number;
   studioExpanded: boolean;
   studioWidth: number;
+  activeResponsePanelTurnId: string | null;
   terminalSessions: TerminalSessionPayload[];
   activeTerminalId: string | null;
   availableShells: AvailableShellPayload[];

@@ -778,6 +778,7 @@ export function syncPanelChromeState() {
             continue;
         btn.classList.toggle('active', isOpen && isStudioTabVisible(tab));
     }
+    tabHandlers.onPanelStateChange?.(isOpen, state.studioTab);
 }
 export function restoreStudioLayoutPreference() {
     const saved = loadPersistedStudioLayout();

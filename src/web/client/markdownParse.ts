@@ -68,6 +68,115 @@ export type ParsedMdBlock =
   | MdListBlock
   | MdParagraphBlock;
 
+export interface ParsedMarkdownLink {
+  readonly label: string;
+  readonly href: string;
+  readonly endIndex: number;
+  readonly pending: boolean;
+}
+
+/**
+ * Linear-time CommonMark-compatible link parser at `text[start] === '['`.
+ * Correctly handles balanced parentheses inside file/URL destinations
+ * (e.g. `file:///.../Guitar%20(Melody).wav` or folder names like `Song (Stems)/...`),
+ * `<...>` angle-bracketed destinations, escaped delimiters, and live streaming pending links.
+ */
+export function parseMarkdownLinkAt(text: string, start: number, streaming = false): ParsedMarkdownLink | null {
+  if (text[start] !== '[') return null;
+  const len = text.length;
+
+  let i = start + 1;
+  let bracketDepth = 0;
+  let labelEnd = -1;
+  while (i < len) {
+    const ch = text[i]!;
+    if (ch === '\\' && i + 1 < len) {
+      i += 2;
+      continue;
+    }
+    if (ch === '\n' || ch === '\r') return null;
+    if (ch === '[') {
+      bracketDepth += 1;
+    } else if (ch === ']') {
+      if (bracketDepth === 0) {
+        labelEnd = i;
+        break;
+      }
+      bracketDepth -= 1;
+    }
+    i += 1;
+  }
+  if (labelEnd <= start + 1 || text[labelEnd + 1] !== '(') return null;
+
+  const label = text.slice(start + 1, labelEnd);
+  let hrefStart = labelEnd + 2;
+  while (hrefStart < len && (text[hrefStart] === ' ' || text[hrefStart] === '\t')) hrefStart += 1;
+
+  if (hrefStart < len && text[hrefStart] === '<') {
+    let j = hrefStart + 1;
+    while (j < len) {
+      const ch = text[j]!;
+      if (ch === '\\' && j + 1 < len) {
+        j += 2;
+        continue;
+      }
+      if (ch === '\n' || ch === '\r') return null;
+      if (ch === '>') {
+        const href = text.slice(hrefStart + 1, j).trim();
+        let closeIdx = j + 1;
+        while (closeIdx < len && (text[closeIdx] === ' ' || text[closeIdx] === '\t')) closeIdx += 1;
+        if (closeIdx < len && text[closeIdx] === ')') {
+          return { label, href, endIndex: closeIdx, pending: false };
+        }
+        return null;
+      }
+      j += 1;
+    }
+    if (streaming) {
+      return { label, href: text.slice(hrefStart + 1), endIndex: len - 1, pending: true };
+    }
+    return null;
+  }
+
+  let j = hrefStart;
+  let parenDepth = 0;
+  let closeIdx = -1;
+  while (j < len) {
+    const ch = text[j]!;
+    if (ch === '\\' && j + 1 < len) {
+      j += 2;
+      continue;
+    }
+    if (ch === '\n' || ch === '\r') break;
+    if (ch === '(') {
+      parenDepth += 1;
+    } else if (ch === ')') {
+      if (parenDepth === 0) {
+        closeIdx = j;
+        break;
+      }
+      parenDepth -= 1;
+    }
+    j += 1;
+  }
+
+  if (closeIdx > hrefStart) {
+    const rawHref = text.slice(hrefStart, closeIdx).trim();
+    const href = rawHref.replace(/\\([()\\])/g, '$1');
+    return { label, href, endIndex: closeIdx, pending: false };
+  }
+
+  if (streaming && j === len) {
+    const pendingHref = text.slice(hrefStart);
+    const looksLikeFileOrUrl = pendingHref === ''
+      || /^(?:https?:|file:|\/|\.{1,2}\/|[a-zA-Z0-9._/%()~+\s-]*$)/.test(pendingHref);
+    if (looksLikeFileOrUrl) {
+      return { label, href: pendingHref, endIndex: len - 1, pending: true };
+    }
+  }
+  return null;
+}
+
 export function toSafeExternalHref(raw: string): string | null {
   const trimmed = String(raw || '').trim();
   if (!trimmed) return null;

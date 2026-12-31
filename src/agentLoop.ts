@@ -2463,6 +2463,8 @@ export class AgentLoop {
     let reasoningOnlyRecoveries = 0;
     let planHandoffRecoveries = 0;
     let incompleteTurnContinuations = 0;
+    let stalledIncompleteContinuations = 0;
+    let lastContinuationStepsCompleted = this.stepsCompleted;
     let toolRoutingRecoveries = 0;
     let emptyResponseRecoveries = 0;
     let consecutiveStreamRecoveries = 0;
@@ -3921,39 +3923,52 @@ Verify Web/UI/3D work programmatically via browser_act (DOM snapshot + runtimeEr
             continue;
           }
 
-          if (hasExternalActions && (isIncompleteTurn || isMidTaskProgress) && incompleteTurnContinuations < 3) {
-            incompleteTurnContinuations++;
-            if (response.content) {
-              this.emitEvent({ type: 'agent_message', streamId: invocation, content: response.content });
+          if (hasExternalActions && (isIncompleteTurn || isMidTaskProgress)) {
+            const madeProgressSinceLastContinuation = this.stepsCompleted > lastContinuationStepsCompleted;
+            if (madeProgressSinceLastContinuation) {
+              stalledIncompleteContinuations = 0;
+              lastContinuationStepsCompleted = this.stepsCompleted;
+            } else {
+              stalledIncompleteContinuations++;
             }
-            const blockedNote = failedExternalActions.length > 0
-              ? ` Note: ${failedExternalActions.map((a: any) => `${a.name}${a.detail ? ` (${a.detail})` : ''}`).join(', ')} failed. Use their actual error results to choose the next step; honor user denials and the configured workspace policy without assuming a path-related cause.`
-              : '';
-            this.emitEvent({ type: 'status', message: 'Continuing task execution...' });
-            this.emitEvent({ type: 'agent_activity', activity: 'Continuing mid-task execution…' });
-            this.messages.push({
-              role: 'system',
-              content: isIncompleteTurn
-                ? `[SYSTEM NOTICE: Your previous turn ended while the task was still in progress. Continue immediately from where you left off and execute the remaining steps to complete the task.${blockedNote}]`
-                : `[SYSTEM NOTICE: You announced the next step without executing it. Continue immediately from where you left off and execute the remaining file edits or tool calls to complete the task.${blockedNote}]`
-            });
-            this.memoryManager.saveHistory(this.messages);
-            continue;
-          }
-
-          if (hasExternalActions && (isIncompleteTurn || isMidTaskProgress) && incompleteTurnContinuations === 3) {
-            incompleteTurnContinuations++;
-            if (response.content) {
-              this.emitEvent({ type: 'agent_message', streamId: invocation, content: response.content });
+            const maxProgressContinuations = 8;
+            const maxStalledContinuations = 3;
+            const canContinueMore = incompleteTurnContinuations < maxProgressContinuations
+              && stalledIncompleteContinuations < maxStalledContinuations;
+            if (canContinueMore) {
+              incompleteTurnContinuations++;
+              if (response.content) {
+                this.emitEvent({ type: 'agent_message', streamId: invocation, content: response.content });
+              }
+              const blockedNote = failedExternalActions.length > 0
+                ? ` Note: ${failedExternalActions.map((a: any) => `${a.name}${a.detail ? ` (${a.detail})` : ''}`).join(', ')} failed. Use their actual error results to choose the next step; honor user denials and the configured workspace policy without assuming a path-related cause.`
+                : '';
+              this.emitEvent({ type: 'status', message: 'Continuing task execution...' });
+              this.emitEvent({ type: 'agent_activity', activity: 'Continuing mid-task execution…' });
+              this.messages.push({
+                role: 'system',
+                content: isIncompleteTurn
+                  ? `[SYSTEM NOTICE: Your previous turn ended while the task was still in progress. Continue immediately from where you left off and execute the remaining steps to complete the task.${blockedNote}]`
+                  : `[SYSTEM NOTICE: You announced the next step without executing it. Continue immediately from where you left off and execute the remaining file edits or tool calls to complete the task.${blockedNote}]`
+              });
+              this.memoryManager.saveHistory(this.messages);
+              continue;
             }
-            this.emitEvent({ type: 'status', message: 'Requesting final deliverable and response...' });
-            this.emitEvent({ type: 'agent_activity', activity: 'Synthesizing final deliverable…' });
-            this.messages.push({
-              role: 'system',
-              content: `[TASK COMPLETION MANDATE: You have completed your tool execution steps (${this.stepsCompleted} steps performed). Provide your complete final response, deliverables, and conclusions directly to the user now. Do not run any more background commands.]`
-            });
-            this.memoryManager.saveHistory(this.messages);
-            continue;
+            if (incompleteTurnContinuations === maxProgressContinuations || stalledIncompleteContinuations === maxStalledContinuations) {
+              incompleteTurnContinuations++;
+              stalledIncompleteContinuations++;
+              if (response.content) {
+                this.emitEvent({ type: 'agent_message', streamId: invocation, content: response.content });
+              }
+              this.emitEvent({ type: 'status', message: 'Requesting final deliverable and response...' });
+              this.emitEvent({ type: 'agent_activity', activity: 'Synthesizing final deliverable…' });
+              this.messages.push({
+                role: 'system',
+                content: `[TASK COMPLETION MANDATE: You have completed your tool execution steps (${this.stepsCompleted} steps performed). Provide your complete final response, deliverables, and conclusions directly to the user now. Do not run any more background commands.]`
+              });
+              this.memoryManager.saveHistory(this.messages);
+              continue;
+            }
           }
 
           const isAcpTurnNotice = typeof contentText === 'string'
@@ -3971,15 +3986,22 @@ Verify Web/UI/3D work programmatically via browser_act (DOM snapshot + runtimeEr
               if (partial.length >= 20) {
                 this.emitEvent({ type: 'agent_message', streamId: invocation, content: partial });
               }
-              this.emitEvent({ type: 'error', message:
-                'The peer ended with an incomplete or progress-only turn. ' +
-                'Actions may have changed files, but completion is not established.' });
-              this.memoryManager.saveHistory(this.messages);
+              const resumable = this.persistUnfinishedCheckpoint('Peer ended with an incomplete or progress-only turn.', {
+                partialText: partial
+              });
+              this.emitEvent({
+                type: 'error',
+                resumable,
+                message:
+                  'The peer ended with an incomplete or progress-only turn. ' +
+                  'Actions may have changed files, but completion is not established.'
+              });
               break;
             }
           }
           if (hasExternalActions && !isIncompleteTurn && !isMidTaskProgress) {
             incompleteTurnContinuations = 0;
+            stalledIncompleteContinuations = 0;
           }
 
           if (!hasExternalActions && this.stepsCompleted === 0 && this.consecutiveThinkingSteps < 2) {
@@ -6054,6 +6076,11 @@ Verify Web/UI/3D work programmatically via browser_act (DOM snapshot + runtimeEr
         }
         if (this.stopRequested || this.abortController?.signal?.aborted || e?.name === 'AbortError') {
           this.debugLog(`agent loop interrupted: ${e?.message || 'aborted'}`);
+          this.persistUnfinishedCheckpoint('Task interrupted or stopped by user.', {
+            completedActions: Array.isArray(e?.completedActionSummaries) ? e.completedActionSummaries : undefined,
+            unfinishedActions: Array.isArray(e?.unfinishedActionSummaries) ? e.unfinishedActionSummaries : undefined,
+            partialText: typeof e?.partialText === 'string' ? e.partialText : undefined
+          });
           auditLog.log({ event: 'task_interrupted', taskId: this.taskId });
           break;
         }
@@ -6069,7 +6096,12 @@ Verify Web/UI/3D work programmatically via browser_act (DOM snapshot + runtimeEr
 
         // V5: Only break on fatal errors. Transient errors get fed back to LLM.
         if (errorType === 'fatal' || errorType === 'auth_error' || errorType === 'invalid_request_error') {
-          this.emitEvent({ type: 'error', message: e.message });
+          const resumable = this.persistUnfinishedCheckpoint(e.message, {
+            completedActions: Array.isArray(e?.completedActionSummaries) ? e.completedActionSummaries : undefined,
+            unfinishedActions: Array.isArray(e?.unfinishedActionSummaries) ? e.unfinishedActionSummaries : undefined,
+            partialText: typeof e?.partialText === 'string' ? e.partialText : undefined
+          });
+          this.emitEvent({ type: 'error', message: e.message, resumable });
           auditLog.log({ event: 'task_error', taskId: this.taskId, error: e.message, errorType });
           
           break;
@@ -6117,10 +6149,16 @@ Verify Web/UI/3D work programmatically via browser_act (DOM snapshot + runtimeEr
           if (exceededCeiling) {
             if (await this.tryZeroCostFailover(isNetwork, isRateLimit, errorType)) continue;
 
+            const resumable = this.persistUnfinishedCheckpoint(detail, {
+              completedActions: Array.isArray(e?.completedActionSummaries) ? e.completedActionSummaries : undefined,
+              unfinishedActions: Array.isArray(e?.unfinishedActionSummaries) ? e.unfinishedActionSummaries : undefined,
+              partialText: typeof e?.partialText === 'string' ? e.partialText : undefined
+            });
             // Nothing is changing between attempts. Stop and say why, rather
             // than spinning until the budget is gone.
             this.emitEvent({
               type: 'error',
+              resumable,
               message: `${detail}\n\nStopped after ${this.consecutiveFailures} attempts. `
                 + 'Nothing changed between them, so retrying further would only spend your budget.'
             });
@@ -6135,6 +6173,20 @@ Verify Web/UI/3D work programmatically via browser_act (DOM snapshot + runtimeEr
               + `${maxAttempts})`
           });
 
+          // Preserve partial progress before automatic retry so recovered turns
+          // continue from where execution stopped instead of repeating earlier steps.
+          const hasMidRunProgress = Boolean(
+            (Array.isArray(e?.completedActionSummaries) && e.completedActionSummaries.length > 0)
+            || (typeof e?.partialText === 'string' && e.partialText.trim().length > 0)
+          );
+          if (hasMidRunProgress) {
+            this.persistUnfinishedCheckpoint(detail, {
+              completedActions: Array.isArray(e?.completedActionSummaries) ? e.completedActionSummaries : undefined,
+              unfinishedActions: Array.isArray(e?.unfinishedActionSummaries) ? e.unfinishedActionSummaries : undefined,
+              partialText: typeof e?.partialText === 'string' ? e.partialText : undefined
+            });
+          }
+
           // Back off before trying again. Honor provider Retry-After / X-RateLimit-Reset
           // when present so free-tier 429 limits recover cleanly without hammering.
           const retryAfterMs = typeof e?.retryAfterMs === 'number' && Number.isFinite(e.retryAfterMs)
@@ -6144,12 +6196,12 @@ Verify Web/UI/3D work programmatically via browser_act (DOM snapshot + runtimeEr
 
           // Only tell the MODEL about errors the model can act on. It cannot
           // fix DNS, firewalls, HTTP 429 rate limits, or context overflow (already compacted).
-          if (!isNetwork) {
+          if (!isNetwork && !hasMidRunProgress) {
             if (!isRateLimit && !isContextOverflow) {
               this.messages.push({
                 role: 'system',
                 content: `[SYSTEM ERROR RECOVERED: A ${errorType} error occurred: "${e.message}". `
-                  + 'The loop has recovered. You may continue or try a different approach.]'
+                  + 'The loop has recovered. Do not repeat already-completed work; continue from where execution stopped or try a different approach.]'
               });
             }
           }
@@ -6160,6 +6212,76 @@ Verify Web/UI/3D work programmatically via browser_act (DOM snapshot + runtimeEr
     // Successful completion is emitted only at the verified completion path
     // above. A provider error, rejected check, or exhausted recovery budget
     // must not generate a second (and misleading) success event here.
+  }
+
+  /**
+   * Persist a structured, redacted unfinished-task checkpoint into session history
+   * whenever execution halts mid-task so Resume / Continue picks up directly from
+   * where work stopped instead of replaying completed steps from scratch.
+   */
+  persistUnfinishedCheckpoint(
+    reason: string,
+    extra: {
+      completedActions?: readonly string[] | undefined;
+      unfinishedActions?: readonly string[] | undefined;
+      partialText?: string | undefined;
+    } = {}
+  ): boolean {
+    const completedExtra = (extra.completedActions || []).filter((s) => typeof s === 'string' && s.trim()).slice(-16);
+    const unfinishedExtra = (extra.unfinishedActions || []).filter((s) => typeof s === 'string' && s.trim()).slice(-8);
+    const partialText = typeof extra.partialText === 'string'
+      ? redactProviderSecrets(extra.partialText).trim().slice(0, 1200)
+      : '';
+    const planItems = Array.isArray(this._implementationPlan) ? this._implementationPlan : [];
+    const hasProgress = this.stepsCompleted > 0
+      || planItems.length > 0
+      || completedExtra.length > 0
+      || unfinishedExtra.length > 0
+      || partialText.length > 0;
+    if (!hasProgress) return false;
+
+    const lines: string[] = [
+      `[UNFINISHED_TASK_CHECKPOINT] Execution paused/stopped mid-task (${this.stepsCompleted} completed tool step${this.stepsCompleted === 1 ? '' : 's'}).`,
+      `Stop reason: ${redactProviderSecrets(String(reason || 'Interrupted')).slice(0, 320)}`
+    ];
+    const objective = String(this.currentTaskPrompt || this.userPrompt || '').trim();
+    if (objective) {
+      lines.push(`Original objective: ${objective.slice(0, 400)}`);
+    }
+    if (planItems.length > 0) {
+      const planSummary = planItems
+        .slice(0, 12)
+        .map((item: any, idx: number) => {
+          const st = item?.status === 'completed' || item?.completed
+            ? 'done'
+            : (item?.status === 'in_progress' ? 'in_progress' : 'pending');
+          const txt = String(item?.step || item?.text || item?.content || `Step ${idx + 1}`).slice(0, 140);
+          return `[${st}] ${txt}`;
+        })
+        .join('; ');
+      lines.push(`Plan state: ${planSummary}`);
+    }
+    if (completedExtra.length > 0) {
+      lines.push(`Completed actions before pause: ${completedExtra.join('; ').slice(0, 800)}`);
+    }
+    if (unfinishedExtra.length > 0) {
+      lines.push(`In-flight/interrupted actions: ${unfinishedExtra.join('; ').slice(0, 400)}`);
+    }
+    const observerOutcomes = coldObserver.getToolOutcomes(this.taskId) || [];
+    const recentOkTools = observerOutcomes
+      .filter((o: any) => o && o.success)
+      .slice(-12)
+      .map((o: any) => `${o.tool || 'tool'}${o.target ? ` (${String(o.target).slice(0, 80)})` : ''}`);
+    if (recentOkTools.length > 0 && completedExtra.length === 0) {
+      lines.push(`Recent completed tool steps: ${recentOkTools.join('; ').slice(0, 800)}`);
+    }
+    if (partialText) {
+      this.messages.push({ role: 'assistant', content: partialText });
+    }
+    lines.push('Resume rule: Existing workspace files and completed computations are preserved on disk. Do NOT restart from step 1 or redo completed downloads/builds/edits; verify disk state only if needed and continue directly with the remaining unfinished work.');
+    this.messages.push({ role: 'system', content: lines.join('\n') });
+    this.memoryManager.saveHistory(this.messages);
+    return true;
   }
 
   async waitForApproval(toolCallId: string): Promise<boolean> {
