@@ -6096,11 +6096,7 @@ Verify Web/UI/3D work programmatically via browser_act (DOM snapshot + runtimeEr
 
         // V5: Only break on fatal errors. Transient errors get fed back to LLM.
         if (errorType === 'fatal' || errorType === 'auth_error' || errorType === 'invalid_request_error') {
-          const resumable = this.persistUnfinishedCheckpoint(e.message, {
-            completedActions: Array.isArray(e?.completedActionSummaries) ? e.completedActionSummaries : undefined,
-            unfinishedActions: Array.isArray(e?.unfinishedActionSummaries) ? e.unfinishedActionSummaries : undefined,
-            partialText: typeof e?.partialText === 'string' ? e.partialText : undefined
-          });
+          const resumable = this.persistFailureCheckpoint(e.message, e);
           this.emitEvent({ type: 'error', message: e.message, resumable });
           auditLog.log({ event: 'task_error', taskId: this.taskId, error: e.message, errorType });
           
@@ -6148,21 +6144,13 @@ Verify Web/UI/3D work programmatically via browser_act (DOM snapshot + runtimeEr
             : this.consecutiveFailures >= AgentLoop.MAX_CONSECUTIVE_FAILURES;
           if (exceededCeiling) {
             if (await this.tryZeroCostFailover(isNetwork, isRateLimit, errorType)) continue;
-
-            const resumable = this.persistUnfinishedCheckpoint(detail, {
-              completedActions: Array.isArray(e?.completedActionSummaries) ? e.completedActionSummaries : undefined,
-              unfinishedActions: Array.isArray(e?.unfinishedActionSummaries) ? e.unfinishedActionSummaries : undefined,
-              partialText: typeof e?.partialText === 'string' ? e.partialText : undefined
-            });
-            // Nothing is changing between attempts. Stop and say why, rather
-            // than spinning until the budget is gone.
+            const resumable = this.persistFailureCheckpoint(detail, e);
             this.emitEvent({
               type: 'error',
               resumable,
               message: `${detail}\n\nStopped after ${this.consecutiveFailures} attempts. `
                 + 'Nothing changed between them, so retrying further would only spend your budget.'
             });
-            
             break;
           }
 
@@ -6173,31 +6161,14 @@ Verify Web/UI/3D work programmatically via browser_act (DOM snapshot + runtimeEr
               + `${maxAttempts})`
           });
 
-          // Preserve partial progress before automatic retry so recovered turns
-          // continue from where execution stopped instead of repeating earlier steps.
-          const hasMidRunProgress = Boolean(
-            (Array.isArray(e?.completedActionSummaries) && e.completedActionSummaries.length > 0)
-            || (typeof e?.partialText === 'string' && e.partialText.trim().length > 0)
-          );
-          if (hasMidRunProgress) {
-            this.persistUnfinishedCheckpoint(detail, {
-              completedActions: Array.isArray(e?.completedActionSummaries) ? e.completedActionSummaries : undefined,
-              unfinishedActions: Array.isArray(e?.unfinishedActionSummaries) ? e.unfinishedActionSummaries : undefined,
-              partialText: typeof e?.partialText === 'string' ? e.partialText : undefined
-            });
-          }
-
-          // Back off before trying again. Honor provider Retry-After / X-RateLimit-Reset
-          // when present so free-tier 429 limits recover cleanly without hammering.
+          const hasMidRunProgress = this.persistFailureCheckpoint(detail, e, true);
           const retryAfterMs = typeof e?.retryAfterMs === 'number' && Number.isFinite(e.retryAfterMs)
             ? e.retryAfterMs
             : undefined;
           await this.backoff(this.consecutiveFailures, retryAfterMs);
 
-          // Only tell the MODEL about errors the model can act on. It cannot
-          // fix DNS, firewalls, HTTP 429 rate limits, or context overflow (already compacted).
-          if (!isNetwork && !hasMidRunProgress) {
-            if (!isRateLimit && !isContextOverflow) {
+          if (!isNetwork) {
+            if (!isRateLimit && !isContextOverflow && !hasMidRunProgress) {
               this.messages.push({
                 role: 'system',
                 content: `[SYSTEM ERROR RECOVERED: A ${errorType} error occurred: "${e.message}". `
@@ -6212,6 +6183,16 @@ Verify Web/UI/3D work programmatically via browser_act (DOM snapshot + runtimeEr
     // Successful completion is emitted only at the verified completion path
     // above. A provider error, rejected check, or exhausted recovery budget
     // must not generate a second (and misleading) success event here.
+  }
+
+  private persistFailureCheckpoint(reason: string, err: any, onlyIfPartialProgress = false): boolean {
+    const completedActions = Array.isArray(err?.completedActionSummaries) ? err.completedActionSummaries : undefined;
+    const unfinishedActions = Array.isArray(err?.unfinishedActionSummaries) ? err.unfinishedActionSummaries : undefined;
+    const partialText = typeof err?.partialText === 'string' ? err.partialText : undefined;
+    if (onlyIfPartialProgress && !(completedActions?.length || partialText?.trim())) {
+      return false;
+    }
+    return this.persistUnfinishedCheckpoint(reason, { completedActions, unfinishedActions, partialText });
   }
 
   /**
