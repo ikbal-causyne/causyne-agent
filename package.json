@@ -86,7 +86,7 @@
     "@babel/parser": "^8.0.7",
     "@modelcontextprotocol/node": "^2.1.2",
     "@modelcontextprotocol/server": "^2.4.0",
-    "@types/node": "^22.20.2",
+    "@types/node": "^26.6.12",
     "acorn": "^8.18.0",
     "typescript": "^7.0.2",
     "zod": "4.6.7"
