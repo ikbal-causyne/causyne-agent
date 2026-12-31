@@ -183,7 +183,7 @@ function parseStdioMcpServers(raw: unknown, cwd: string): McpServerDefinition[] 
     // A disabled draft has no runtime effect and need not be executable.
     if (item.enabled === false) continue;
     const rawType = typeof item.type === 'string' ? item.type.trim().toLowerCase() : '';
-    if ((item.type !== undefined && typeof item.type !== 'string') || (rawType && rawType !== 'stdio') || typeof item.url === 'string') {
+    if ((item.type !== undefined && typeof item.type !== 'string') || (rawType && rawType !== 'stdio') || (item.url !== undefined && item.url !== null)) {
       throw new BridgeRequestError('Only stdio MCP servers are accepted by Causyne Core Bridge', 400);
     }
     if (typeof item.name !== 'string' || !item.name.trim()) {
