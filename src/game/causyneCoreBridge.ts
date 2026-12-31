@@ -256,9 +256,13 @@ function buildModelsPayload(version: string): Record<string, unknown> {
   const prefixedPeer = norm.startsWith('acp/') || norm.startsWith('acp:');
   const peerKey = prefixedPeer ? (norm.slice(4).split('/')[0] || 'opencode') : norm;
   const catalogueProvider = prefixedPeer ? `acp/${peerKey}` : provider;
+  const defaultProvider = catalogueProvider.toLowerCase();
+  const defaultModel = Object.hasOwn(DEFAULT_MODEL_BY_PROVIDER, defaultProvider)
+    ? DEFAULT_MODEL_BY_PROVIDER[defaultProvider]
+    : undefined;
   const configuredModel = typeof config.model === 'string' && config.model.trim()
     ? config.model.trim()
-    : (DEFAULT_MODEL_BY_PROVIDER[catalogueProvider.toLowerCase()] || '');
+    : (defaultModel || '');
 
   const overview = getAvailableProvidersOverview(config);
 
