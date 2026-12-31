@@ -95,6 +95,14 @@ function validVersion(value: string): boolean {
     && !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(value);
 }
 
+function matchesReleaseVersion(packageVersion: string | undefined, releaseVersion: string): boolean {
+  // A manifest may use a channel label instead of a package version.
+  // Compare actual versioned releases, allowing the conventional v tag prefix.
+  const semver = /^v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$/;
+  if (!semver.test(releaseVersion)) return true;
+  return Boolean(packageVersion && packageVersion.replace(/^v(?=\d)/, '') === releaseVersion.replace(/^v(?=\d)/, ''));
+}
+
 function packageRootDir(): string {
   const here = path.dirname(fileURLToPath(import.meta.url));
   return path.resolve(here, '..', '..');
@@ -196,7 +204,7 @@ export function locateGameStudio(explicitDir?: string, location = snapshotGameSt
   const managed = readManagedCurrentPointer(location.managedRoot);
   if (managed) {
     const found = inspectCandidateDir(managed.dir, 'managed');
-    if (found) return { ...found, ...(managed.revision ? { installRevision: managed.revision } : {}) };
+    if (found && matchesReleaseVersion(found.version, managed.version)) return { ...found, ...(managed.revision ? { installRevision: managed.revision } : {}) };
   }
 
   const sibling = path.resolve(packageRootDir(), '..', 'causyne-game');
@@ -504,7 +512,7 @@ async function installGameStudioOnce(options: InstallGameStudioOptions, manifest
     const installed = current?.version === manifest.version && current.sha256 === manifest.archive.sha256
       ? inspectCandidateDir(targetDir, 'managed')
       : null;
-    if (installed?.hasNodeModules && installed.hasStudioBuild) {
+    if (installed?.hasNodeModules && installed.hasStudioBuild && matchesReleaseVersion(installed.version, manifest.version)) {
       return {
         ...baseResult,
         success: true,
@@ -559,6 +567,9 @@ async function installGameStudioOnce(options: InstallGameStudioOptions, manifest
       const candidate = inspectCandidateDir(validRoot, 'managed');
       if (!candidate?.hasNodeModules || !candidate.hasStudioBuild) {
         throw new Error('Causyne Game archive is missing runtime dependencies or the studio build');
+      }
+      if (!matchesReleaseVersion(candidate.version, manifest.version)) {
+        throw new Error('Causyne Game runtime package version does not match the release manifest');
       }
       options.signal?.throwIfAborted();
       // Keep the prior runtime until the replacement and its pointer both commit.
