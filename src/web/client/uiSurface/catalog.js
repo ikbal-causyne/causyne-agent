@@ -1,15 +1,45 @@
 export function buildArtifactDeckSurface(surfaceId, items) {
+    const hasWorkingItem = items.some((item) => item.isWorking);
+    const useCollapsibleGroup = !hasWorkingItem && items.length >= 2;
+    const createdOnly = items.length > 0 && items.every((item) => item.metaSummary.startsWith('Created'));
+    const deckSummary = `${items.length} ${items.length === 1 ? 'file' : 'files'} ${createdOnly ? 'created' : 'changed'}`;
     const components = [
-        {
-            id: 'root',
-            component: 'Column',
-            gap: 'sm',
-            children: { componentId: 'artifact-card', path: '/items' }
-        },
+        useCollapsibleGroup
+            ? {
+                id: 'root',
+                component: 'Card',
+                variant: 'subtle',
+                compact: true,
+                children: ['deck-collapsible']
+            }
+            : {
+                id: 'root',
+                component: 'Column',
+                gap: 'xs',
+                children: { componentId: 'artifact-card', path: '/items' }
+            },
+        ...(useCollapsibleGroup
+            ? [
+                {
+                    id: 'deck-collapsible',
+                    component: 'Collapsible',
+                    label: { $path: 'deckSummary' },
+                    openByDefault: items.length <= 2,
+                    children: ['deck-list']
+                },
+                {
+                    id: 'deck-list',
+                    component: 'Column',
+                    gap: 'xs',
+                    children: { componentId: 'artifact-card', path: '/items' }
+                }
+            ]
+            : []),
         {
             id: 'artifact-card',
             component: 'Card',
             variant: 'default',
+            compact: true,
             children: ['card-top', 'card-snippet']
         },
         {
@@ -18,7 +48,7 @@ export function buildArtifactDeckSurface(surfaceId, items) {
             gap: 'sm',
             align: 'center',
             justify: 'between',
-            wrap: true,
+            wrap: false,
             children: ['card-left', 'card-actions']
         },
         {
@@ -37,62 +67,29 @@ export function buildArtifactDeckSurface(surfaceId, items) {
         },
         {
             id: 'file-info',
-            component: 'Column',
-            gap: 'xs',
-            grow: true,
-            children: ['file-title-row', 'file-meta-row']
-        },
-        {
-            id: 'file-title-row',
             component: 'Row',
             gap: 'xs',
             align: 'center',
-            children: ['file-name', 'file-dir']
+            children: ['file-name', 'meta-text']
         },
         {
             id: 'file-name',
             component: 'Text',
             text: { $path: 'filename' },
             tone: 'primary',
-            weight: 'semibold',
+            weight: 'medium',
             size: 'sm',
             truncate: true,
             tooltip: { $path: 'path' }
         },
         {
-            id: 'file-dir',
-            component: 'Text',
-            text: { $path: 'directory' },
-            tone: 'mono',
-            size: 'xs',
-            truncate: true,
-            tooltip: { $path: 'path' },
-            visible: { $path: 'hasDirectory' }
-        },
-        {
-            id: 'file-meta-row',
-            component: 'Row',
-            gap: 'xs',
-            align: 'center',
-            wrap: true,
-            children: ['status-pill', 'meta-text']
-        },
-        {
-            id: 'status-pill',
-            component: 'Badge',
-            label: { $path: 'statusLabel' },
-            tone: 'ok',
-            dot: true,
-            pulse: false,
-            visible: { $path: 'isReady' }
-        },
-        {
             id: 'meta-text',
             component: 'Text',
-            text: { $path: 'metaSummary' },
+            text: { $path: 'compactMeta' },
             tone: 'muted',
             size: 'xs',
-            truncate: true
+            truncate: true,
+            tooltip: { $path: 'path' }
         },
         {
             id: 'card-actions',
@@ -104,8 +101,8 @@ export function buildArtifactDeckSurface(surfaceId, items) {
         {
             id: 'btn-code',
             component: 'Button',
-            label: 'View Code',
-            variant: 'secondary',
+            label: 'Code',
+            variant: 'ghost',
             size: 'sm',
             icon: 'code',
             visible: { $path: 'canOpenCode' },
@@ -118,7 +115,7 @@ export function buildArtifactDeckSurface(surfaceId, items) {
         {
             id: 'btn-preview',
             component: 'Button',
-            label: 'Live Preview',
+            label: 'Preview',
             variant: 'primary',
             size: 'sm',
             icon: 'preview',
@@ -137,18 +134,24 @@ export function buildArtifactDeckSurface(surfaceId, items) {
             visible: { $path: 'showSnippet' }
         }
     ];
-    const dataItems = items.map((item) => ({
-        ...item,
-        hasDirectory: Boolean(item.directory),
-        isReady: !item.isWorking && item.statusTone === 'ok',
-        showSnippet: item.isWorking && Boolean(item.snippetTail.trim())
-    }));
+    const dataItems = items.map((item) => {
+        const compactMeta = item.metaSummary
+            .replace(/\s*·\s*Source File\b/i, '')
+            .trim();
+        return {
+            ...item,
+            compactMeta,
+            hasDirectory: Boolean(item.directory),
+            isReady: !item.isWorking && item.statusTone === 'ok',
+            showSnippet: item.isWorking && Boolean(item.snippetTail.trim())
+        };
+    });
     return {
         surfaceId,
         rootId: 'root',
         catalogId: 'causyne:studio/v1',
         components,
-        dataModel: { items: dataItems }
+        dataModel: { deckSummary, items: dataItems }
     };
 }
 export function buildServerLaunchSurface(surfaceId, servers) {

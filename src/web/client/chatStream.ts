@@ -201,7 +201,7 @@ export async function consumeNdjsonStream(
           ...(ev.sessionId ? { sessionId: ev.sessionId } : {}),
           ...(typeof ev.userSourceMessageIndex === 'number' ? { sourceMessageIndex: ev.userSourceMessageIndex } : {})
         });
-        assistant.addInterrupted('You stopped Causyne\u2019s response.', promptForRetry);
+        assistant.addInterrupted('You stopped Causyne\u2019s response.', promptForRetry, Boolean(ev.resumable));
       } else if (ev.type === 'done') {
         receivedTerminal = true;
         assistant.setMessageMeta({
@@ -216,7 +216,7 @@ export async function consumeNdjsonStream(
         });
       } else if (ev.type === 'error') {
         receivedTerminal = true;
-        assistant.addError(ev.message || 'Task error.', promptForRetry, ev.code || '');
+        assistant.addError(ev.message || 'Task error.', promptForRetry, ev.code || '', Boolean(ev.resumable));
       }
     }
   }
@@ -283,13 +283,29 @@ export async function attachToActiveSessionStream(
   }
 }
 
+export interface SubmitPromptOptions {
+  resume?: boolean;
+  displayPrompt?: string;
+}
+
+export async function resumeTaskPrompt(originalPrompt: string): Promise<void> {
+  await submitPrompt(
+    originalPrompt || 'Continue from where you stopped.',
+    [],
+    [],
+    { resume: true, displayPrompt: 'Continue from where you stopped' }
+  );
+}
+
 export async function submitPrompt(
   promptText: string,
   attachList: string[],
-  inlineComments: InlineCommentRef[] = []
+  inlineComments: InlineCommentRef[] = [],
+  opts: SubmitPromptOptions = {}
 ): Promise<void> {
   const prompt = (promptText || '').trim();
-  if (!prompt || state.activeController) return;
+  const isResume = opts.resume === true && Boolean(state.sessionId);
+  if ((!prompt && !isResume) || state.activeController) return;
   const runSeq = state.sessionSwitchSeq;
   const mergedAttach = [...attachList];
   for (const ref of inlineComments) {
@@ -311,7 +327,8 @@ export async function submitPrompt(
       return `${shortFile} (selection)`;
     })
   ];
-  const userTurn = appendUserTurn(prompt, displayTags, true);
+  const visibleUserText = opts.displayPrompt || prompt || 'Continue from where you stopped';
+  const userTurn = appendUserTurn(visibleUserText, displayTags, true);
   const assistant = createAssistantTurn(prompt);
   const controller = new AbortController();
   state.activeController = controller;
@@ -319,8 +336,8 @@ export async function submitPrompt(
   state.activePrompt = prompt;
   syncPermissionPresetLock(true);
   updateComposerMetrics();
-  setLiveness(true, 'Thinking...');
-  announceStatus('Causyne is working...');
+  setLiveness(true, isResume ? 'Resuming from checkpoint...' : 'Thinking...');
+  announceStatus(isResume ? 'Resuming task from checkpoint...' : 'Causyne is working...');
 
   try {
     const res = await fetch(apiUrl('/api/chat'), {
@@ -328,6 +345,7 @@ export async function submitPrompt(
       headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         prompt,
+        ...(isResume ? { resume: true } : {}),
         permissionPreset: state.permissionPreset,
         mode: presetToLegacyMode(state.permissionPreset),
         sessionId: state.sessionId || undefined,
@@ -340,13 +358,25 @@ export async function submitPrompt(
     if (runSeq !== state.sessionSwitchSeq) return;
     if (!res.ok || !res.body) {
       const errData = await res.json().catch(() => ({ error: `HTTP ${res.status}` })) as { error?: string };
-      assistant.addError(errData.error || 'Request failed.', prompt);
+      assistant.addError(errData.error || 'Request failed.', prompt, '', isResume);
       return;
     }
-    const streamResult = await consumeNdjsonStream(res, assistant, runSeq, prompt, userTurn);
+    let streamResult = await consumeNdjsonStream(res, assistant, runSeq, prompt, userTurn);
+    // If the transport dropped before a terminal frame while the backend run may still be alive,
+    // attempt one clean reattach to the session stream before declaring interruption.
+    if (runSeq === state.sessionSwitchSeq && !streamResult.receivedTerminal && state.sessionId && !controller.signal.aborted) {
+      setLiveness(true, 'Reconnecting to active run...');
+      const reattachRes = await fetch(
+        apiUrl(`/api/sessions/${encodeURIComponent(state.sessionId)}/stream`),
+        { headers: authHeaders(), signal: controller.signal }
+      ).catch(() => null);
+      if (reattachRes && reattachRes.ok && reattachRes.body && runSeq === state.sessionSwitchSeq) {
+        streamResult = await consumeNdjsonStream(reattachRes, assistant, runSeq, prompt, userTurn);
+      }
+    }
     if (runSeq === state.sessionSwitchSeq) {
       if (!streamResult.receivedTerminal) {
-        assistant.addInterrupted('Causyne\u2019s response was interrupted.', prompt);
+        assistant.addInterrupted('Causyne\u2019s response was interrupted.', prompt, true);
       }
       assistant.finish();
       announceStatus('Response complete.');
@@ -358,7 +388,7 @@ export async function submitPrompt(
   } catch (err) {
     const isAbort = err instanceof Error && err.name === 'AbortError';
     if (runSeq === state.sessionSwitchSeq && !isAbort) {
-      assistant.addInterrupted('Causyne\u2019s response was interrupted.', prompt);
+      assistant.addInterrupted('Causyne\u2019s response was interrupted.', prompt, true);
     }
     assistant.finish();
   } finally {

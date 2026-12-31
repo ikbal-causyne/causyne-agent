@@ -29,7 +29,7 @@ import {
   toggleStudioNav,
   toggleStudioSplit
 } from './studioShell.js';
-import { isFileTabId } from './studioLayout.js';
+import { isFileTabId, makeFileTabId } from './studioLayout.js';
 import {
   bindStudioStartEvents,
   configureStudioStartCallbacks
@@ -105,7 +105,8 @@ import {
   closeRewindPopover,
   configureTurnViewCallbacks,
   createAssistantTurn,
-  isRewindPopoverOpen
+  isRewindPopoverOpen,
+  syncResponsePanelButtons
 } from './turnView.js';
 import {
   addInlineCommentRef,
@@ -139,6 +140,7 @@ import {
 } from './sessions.js';
 import {
   attachToActiveSessionStream,
+  resumeTaskPrompt,
   stopActiveRun,
   submitPrompt
 } from './chatStream.js';
@@ -176,6 +178,12 @@ function wireModuleCallbacks(): void {
     onLayoutResized: () => {
       fitActiveTerminal();
       syncBrowserViewportToStage(false);
+    },
+    onPanelStateChange: (isOpen) => {
+      if (!isOpen || !isStudioTabVisible(makeFileTabId('response.idoc.md'))) {
+        state.activeResponsePanelTurnId = null;
+      }
+      syncResponsePanelButtons();
     }
   });
   configureStudioStartCallbacks({
@@ -227,11 +235,26 @@ function wireModuleCallbacks(): void {
   configureTurnViewCallbacks({
     openFile,
     openInCanvas,
+    toggleResponsePanel: (turnPanelId: string, content: string) => {
+      const responseTabId = makeFileTabId('response.idoc.md');
+      const studioIsOpen = dom.appEl.classList.contains('studio-open');
+      const showingResponse = studioIsOpen && isStudioTabVisible(responseTabId);
+      if (studioIsOpen && (state.activeResponsePanelTurnId === turnPanelId || (showingResponse && !state.activeResponsePanelTurnId))) {
+        state.activeResponsePanelTurnId = null;
+        closeStudio();
+        syncResponsePanelButtons();
+        return;
+      }
+      state.activeResponsePanelTurnId = turnPanelId;
+      openInCanvas('response.idoc.md', content, true);
+      syncResponsePanelButtons();
+    },
     openWorkspaceHtmlPreview,
     openBrowserUrl,
     openBrowserArtifact,
     openSettingsForUpgrade: () => openSettingsModal('billing'),
     submitPrompt,
+    resumeTask: resumeTaskPrompt,
     forkConversation,
     previewRewind: previewRewindConversation,
     rewindConversation,

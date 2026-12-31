@@ -168,6 +168,83 @@ function hasFileExtension(relPath) {
     const dot = base.lastIndexOf('.');
     return dot > 0 && dot < base.length - 1 && base.length - dot <= 10;
 }
+export function extractFileUrlsLinear(rawText) {
+    const out = [];
+    let cursor = 0;
+    while (cursor < rawText.length) {
+        const start = rawText.indexOf('file://', cursor);
+        if (start < 0)
+            break;
+        let i = start + 7;
+        let parenDepth = 0;
+        while (i < rawText.length) {
+            const ch = rawText[i];
+            if (ch === '\n' || ch === '\r' || ch === '"' || ch === "'" || ch === '<' || ch === '>' || ch === ']')
+                break;
+            if (ch === '(') {
+                parenDepth += 1;
+            }
+            else if (ch === ')') {
+                if (parenDepth === 0)
+                    break;
+                parenDepth -= 1;
+            }
+            else if (ch === ' ' || ch === '\t') {
+                break;
+            }
+            i += 1;
+        }
+        if (i > start + 7)
+            out.push(rawText.slice(start, i));
+        cursor = i;
+    }
+    return out;
+}
+function isInternalScratchArtifact(rawPath) {
+    const norm = rawPath.replace(/\\/g, '/').trim();
+    if (!norm)
+        return true;
+    if (/(?:^|\/)\.(?:gemini|claude|codex|cursor|antigravity)(?:\/|$)/i.test(norm))
+        return true;
+    if (/(?:^|\/)\.causyne\/(?:tmp|cache|scratch|logs|sessions|outputs|checkpoints)(?:\/|$)/i.test(norm))
+        return true;
+    if (/(?:^|\/)brain\/[0-9a-f-]{8,}\/scratch(?:\/|$)/i.test(norm))
+        return true;
+    if (/^\/(?:private\/)?(?:tmp|var\/folders)\//i.test(norm))
+        return true;
+    return false;
+}
+function matchNormalizedPrefixEnd(text, prefix) {
+    let ti = 0;
+    let pi = 0;
+    while (pi < prefix.length && /\s/.test(prefix[pi]))
+        pi += 1;
+    while (ti < text.length && /\s/.test(text[ti]))
+        ti += 1;
+    if (pi >= prefix.length)
+        return -1;
+    while (pi < prefix.length) {
+        const pc = prefix[pi];
+        if (/\s/.test(pc)) {
+            while (pi < prefix.length && /\s/.test(prefix[pi]))
+                pi += 1;
+            if (pi >= prefix.length)
+                break;
+            if (ti >= text.length || !/\s/.test(text[ti]))
+                return -1;
+            while (ti < text.length && /\s/.test(text[ti]))
+                ti += 1;
+            continue;
+        }
+        if (ti >= text.length || text[ti] !== pc)
+            return -1;
+        pi += 1;
+        ti += 1;
+    }
+    while (ti < text.length && /\s/.test(text[ti]))
+        ti += 1;
+    return ti;
+}
 export function extractSessionFileEvidence(messages, workspaceRoot) {
     const evidenceMap = new Map();
     const touchedDirs = new Set();
@@ -332,8 +409,8 @@ export function extractSessionFileEvidence(messages, workspaceRoot) {
             }
         }
         if (msg.role === 'assistant' && rawText) {
-            for (const m of rawText.matchAll(/file:\/\/[^\s)\]"'<>]+/g)) {
-                recordFile(m[0], { status: 'added' });
+            for (const fileUrl of extractFileUrlsLinear(rawText)) {
+                recordFile(fileUrl, { status: 'added' });
             }
             for (const m of rawText.matchAll(/`([^`\r\n]{3,240})`/g)) {
                 const candidate = m[1];
@@ -496,8 +573,10 @@ export function extractSessionDisplayMessages(messages, workspaceRoot) {
             const op = artifactOperationForTool(toolName.toLowerCase());
             if (!op || !candidatePath)
                 return;
+            if (isInternalScratchArtifact(candidatePath))
+                return;
             const norm = workspaceRoot ? normalizeWorkspaceRelCandidate(workspaceRoot, candidatePath) : candidatePath.replace(/\\/g, '/');
-            if (!norm)
+            if (!norm || isInternalScratchArtifact(norm))
                 return;
             const disk = statArtifactOnDisk(workspaceRoot, norm);
             const prevArt = artifactMap.get(norm);
@@ -611,6 +690,23 @@ export function extractSessionDisplayMessages(messages, workspaceRoot) {
                 else if (blk.kind === 'reasoning' && lastBlk && lastBlk.kind === 'reasoning') {
                     lastBlk.content = `${lastBlk.content}\n\n${blk.content}`.slice(0, 8000);
                 }
+                else if (blk.kind === 'text') {
+                    const priorText = prevBlocks
+                        .filter((b) => b.kind === 'text' && Boolean(b.content))
+                        .map((b) => b.content)
+                        .join('\n\n');
+                    if (priorText) {
+                        const matchedEnd = matchNormalizedPrefixEnd(blk.content, priorText);
+                        if (matchedEnd >= 0) {
+                            const suffix = blk.content.slice(matchedEnd).trim();
+                            if (!suffix)
+                                continue;
+                            prevBlocks.push({ kind: 'text', content: suffix });
+                            continue;
+                        }
+                    }
+                    prevBlocks.push(blk);
+                }
                 else {
                     prevBlocks.push(blk);
                 }
@@ -621,8 +717,22 @@ export function extractSessionDisplayMessages(messages, workspaceRoot) {
                 prev.steps = [...(prev.steps || []), ...steps];
             if (reasoning)
                 prev.reasoning = prev.reasoning ? `${prev.reasoning}\n\n${reasoning}`.slice(0, 8000) : reasoning;
-            if (trimmed)
-                prev.content = prev.content ? `${prev.content}\n\n${trimmed}` : trimmed;
+            if (trimmed) {
+                if (prev.content) {
+                    const matchedEnd = matchNormalizedPrefixEnd(trimmed, prev.content);
+                    if (matchedEnd >= 0) {
+                        const suffix = trimmed.slice(matchedEnd).trim();
+                        if (suffix)
+                            prev.content = `${prev.content}\n\n${suffix}`;
+                    }
+                    else {
+                        prev.content = `${prev.content}\n\n${trimmed}`;
+                    }
+                }
+                else {
+                    prev.content = trimmed;
+                }
+            }
             continue;
         }
         out.push({

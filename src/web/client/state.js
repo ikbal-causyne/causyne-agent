@@ -98,6 +98,7 @@ export const state = {
     studioSplitRatio: 0.5,
     studioExpanded: false,
     studioWidth: DEFAULT_STUDIO_W,
+    activeResponsePanelTurnId: null,
     terminalSessions: [],
     activeTerminalId: null,
     availableShells: [],

@@ -23,7 +23,11 @@ import {
 import {
   artifactBadgeFor,
   extractLoopbackUrls,
-  isHtmlOrSvgPath
+  isHtmlOrSvgPath,
+  isInternalScratchArtifactPath,
+  matchNormalizedPrefixEnd,
+  resolveCumulativeProseUpdate,
+  type CumulativeProseState
 } from './validators.js';
 import { renderMarkdownInto } from './markdown.js';
 import { createStreamSmoother, type StreamSmoother } from './streamSmoother.js';
@@ -61,11 +65,13 @@ import type {
 export interface TurnViewCallbacks {
   openFile(relPath: string, line?: number, mode?: 'preview' | 'code' | 'edit'): Promise<void>;
   openInCanvas(suggestedPath: string, content: string, preferPreview: boolean): void;
+  toggleResponsePanel(turnPanelId: string, content: string): void;
   openWorkspaceHtmlPreview(relPath: string): void;
   openBrowserUrl(rawUrl: string): void;
   openBrowserArtifact(title: string, htmlOrSvg: string): void;
   openSettingsForUpgrade(): void;
   submitPrompt(promptText: string, attachList: string[]): Promise<void>;
+  resumeTask(originalPrompt: string): Promise<void>;
   forkConversation(sessionId: string, upToMessageIndex?: number | null): Promise<void>;
   previewRewind(sessionId: string, opts: RewindRequestOptions): Promise<RewindPreviewPayload | null>;
   rewindConversation(sessionId: string, opts: RewindRequestOptions): Promise<boolean>;
@@ -75,11 +81,13 @@ export interface TurnViewCallbacks {
 let callbacks: TurnViewCallbacks = {
   openFile: async () => {},
   openInCanvas: () => {},
+  toggleResponsePanel: () => {},
   openWorkspaceHtmlPreview: () => {},
   openBrowserUrl: () => {},
   openBrowserArtifact: () => {},
   openSettingsForUpgrade: () => {},
   submitPrompt: async () => {},
+  resumeTask: async () => {},
   forkConversation: async () => {},
   previewRewind: async () => null,
   rewindConversation: async () => false,
@@ -88,6 +96,23 @@ let callbacks: TurnViewCallbacks = {
 
 export function configureTurnViewCallbacks(cbs: TurnViewCallbacks): void {
   callbacks = cbs;
+}
+
+let nextTurnPanelSeq = 1;
+
+export function syncResponsePanelButtons(): void {
+  if (typeof document === 'undefined') return;
+  const activeId = state.activeResponsePanelTurnId;
+  const studioOpen = dom.appEl?.classList.contains('studio-open') ?? false;
+  const buttons = document.querySelectorAll<HTMLButtonElement>('.msg-action-icon-btn[data-turn-panel-id]');
+  for (const btn of buttons) {
+    const isActive = Boolean(studioOpen && activeId && btn.dataset.turnPanelId === activeId);
+    btn.classList.toggle('is-panel-open', isActive);
+    btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+    const label = isActive ? 'Close side panel' : 'Open in side panel';
+    btn.title = label;
+    btn.setAttribute('aria-label', label);
+  }
 }
 
 interface CollapsibleCardHandle {
@@ -863,8 +888,14 @@ export function createAssistantTurn(
     }, 1000);
   }
 
+  const turnPanelId = `turn-panel-${nextTurnPanelSeq++}`;
   let rawText = '';
   const committedSegments: string[] = [];
+  const cumulativeProseState: CumulativeProseState = {
+    streamKey: null,
+    snapshot: '',
+    segmentOffset: 0
+  };
   let activeProseEl: HTMLDivElement | null = null;
   let activeProseSmoother: StreamSmoother | null = null;
   let activeSegmentText = '';
@@ -1373,12 +1404,19 @@ export function createAssistantTurn(
       actionsRow.appendChild(retryBtn);
     }
 
+    const isPanelActive = Boolean(
+      dom.appEl?.classList.contains('studio-open') && state.activeResponsePanelTurnId === turnPanelId
+    );
     const canvasBtn = createIconActionButton({
       icon: 'canvas',
-      label: 'Open in Canvas',
+      label: isPanelActive ? 'Close side panel' : 'Open in side panel',
       action: 'canvas',
-      onClick: () => callbacks.openInCanvas('response.idoc.md', rawText, true)
+      active: isPanelActive,
+      onClick: () => callbacks.toggleResponsePanel(turnPanelId, rawText)
     });
+    canvasBtn.dataset.action = 'canvas';
+    canvasBtn.dataset.turnPanelId = turnPanelId;
+    canvasBtn.classList.toggle('is-panel-open', isPanelActive);
     actionsRow.appendChild(canvasBtn);
   }
 
@@ -1424,26 +1462,25 @@ export function createAssistantTurn(
       const nextText = String(full || '');
       if (!nextText && !activeProseEl) return;
       if (nextText) collapseThinkingOnProse();
-      const normalizedNext = nextText.trim();
-      // Avoid duplicating or flashing when the agent loop emits a final non-streaming
-      // copy of text that was already streamed and sealed for the previous segment.
-      if (!streaming && normalizedNext) {
-        if (!activeProseEl && committedSegments.length > 0 && committedSegments[committedSegments.length - 1] === normalizedNext) {
-          return;
-        }
-        if (
-          activeProseEl
-          && activeSegmentText.trim() === normalizedNext
-          && (streamId === undefined || streamId === null || activeStreamId === null || String(streamId) === String(activeStreamId))
-        ) {
-          activeProseSmoother?.flush();
-          return;
-        }
+      const resolved = resolveCumulativeProseUpdate({
+        incoming: nextText,
+        streaming,
+        streamId,
+        hasActiveSegment: Boolean(activeProseEl),
+        activeSegmentText,
+        committedSegments,
+        state: cumulativeProseState
+      });
+      if (resolved.flushOnly) {
+        activeProseSmoother?.flush();
+        return;
       }
+      if (resolved.skip) return;
+      if (resolved.sealFirst) sealActiveProseSegment();
       const { smoother } = ensureActiveProseSegment(streamId);
-      activeSegmentText = nextText;
+      activeSegmentText = resolved.segmentText;
       syncCombinedRawText();
-      smoother.setFull(nextText, Boolean(streaming));
+      smoother.setFull(resolved.segmentText, Boolean(streaming));
     },
     updateReasoning(ev: StreamEventPayload): void {
       markOutputArrived();
@@ -1517,8 +1554,9 @@ export function createAssistantTurn(
           eventsSlot.appendChild(tc.root);
         } else if (blk.kind === 'artifacts' && Array.isArray(blk.artifacts) && blk.artifacts.length > 0) {
           for (const art of blk.artifacts as RestoredArtifact[]) {
+            if (isInternalScratchArtifactPath(art.path)) continue;
             const rel = toClientWorkspaceRelativePath(art.path);
-            if (!rel) continue;
+            if (!rel || isInternalScratchArtifactPath(rel)) continue;
             artifactEntries.set(rel, {
               key: rel,
               path: rel,
@@ -1533,10 +1571,18 @@ export function createAssistantTurn(
           }
           renderArtifactDeck();
         } else if (blk.kind === 'text' && blk.content) {
-          allTextParts.push(blk.content);
+          let blockText = blk.content;
+          if (allTextParts.length > 0) {
+            const matchedEnd = matchNormalizedPrefixEnd(blockText, allTextParts.join('\n\n'));
+            if (matchedEnd >= 0) {
+              blockText = blockText.slice(matchedEnd).trim();
+            }
+          }
+          if (!blockText) continue;
+          allTextParts.push(blockText);
           const seg = document.createElement('div');
           seg.className = 'assistant-prose';
-          renderMarkdownInto(seg, blk.content, false);
+          renderMarkdownInto(seg, blockText, false);
           eventsSlot.appendChild(seg);
         }
       }
@@ -1658,7 +1704,9 @@ export function createAssistantTurn(
     upsertCodeProgress(ev: StreamEventPayload): void {
       markOutputArrived();
       const rawPath = typeof ev.path === 'string' ? ev.path.trim() : '';
+      if (rawPath && isInternalScratchArtifactPath(rawPath)) return;
       const normPath = rawPath ? toClientWorkspaceRelativePath(rawPath) : '';
+      if (normPath && isInternalScratchArtifactPath(normPath)) return;
       const isModelDraft = ev.id === 'model-draft' || (!normPath && ev.phase === 'draft');
       // Drop transient model-draft card once a real workspace file card arrives.
       if (!isModelDraft && artifactEntries.has('model-draft')) {
@@ -1833,7 +1881,7 @@ export function createAssistantTurn(
       updateThreadSpacer();
       scrollToBottom(false);
     },
-    addError(msg: string, retryText?: string, code?: string): void {
+    addError(msg: string, retryText?: string, code?: string, resumable?: boolean): void {
       const err = document.createElement('div');
       err.className = code === 'DAILY_LIMIT_REACHED' ? 'msg-upgrade' : 'msg-error';
       const txt = document.createElement('span');
@@ -1851,16 +1899,44 @@ export function createAssistantTurn(
         err.appendChild(acts);
       } else {
         const targetRetry = retryText || promptForRetry;
-        if (targetRetry) {
-          const btn = document.createElement('button');
-          btn.type = 'button';
-          btn.className = 'btn-ghost';
-          btn.textContent = 'Retry';
-          btn.addEventListener('click', () => {
-            err.remove();
-            void callbacks.submitPrompt(targetRetry, []);
-          });
-          err.appendChild(btn);
+        const hasProgress = Boolean(
+          resumable
+          || stepCount > 0
+          || allTimelineCards.length > 0
+          || artifactEntries.size > 0
+          || planCard
+          || committedSegments.length > 0
+          || activeSegmentText.trim().length > 0
+        );
+        const canResume = Boolean(hasProgress && (turnSessionId || state.sessionId));
+        if (targetRetry || canResume) {
+          const acts = document.createElement('div');
+          acts.className = 'msg-error-actions';
+          if (canResume) {
+            const resumeBtn = document.createElement('button');
+            resumeBtn.type = 'button';
+            resumeBtn.className = 'btn-primary';
+            resumeBtn.textContent = 'Resume';
+            resumeBtn.title = 'Continue from where the task stopped without restarting completed work';
+            resumeBtn.addEventListener('click', () => {
+              err.remove();
+              void callbacks.resumeTask(targetRetry || '');
+            });
+            acts.appendChild(resumeBtn);
+          }
+          if (targetRetry) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'btn-ghost';
+            btn.textContent = canResume ? 'Restart' : 'Retry';
+            btn.title = canResume ? 'Start the prompt over from the beginning' : 'Retry prompt';
+            btn.addEventListener('click', () => {
+              err.remove();
+              void callbacks.submitPrompt(targetRetry, []);
+            });
+            acts.appendChild(btn);
+          }
+          err.appendChild(acts);
         }
       }
       errorSlot.appendChild(err);
@@ -1868,7 +1944,7 @@ export function createAssistantTurn(
       updateThreadSpacer();
       scrollToBottom(true);
     },
-    addInterrupted(msg: string, retryText?: string): void {
+    addInterrupted(msg: string, retryText?: string, resumable?: boolean): void {
       if (interruptedShown) return;
       interruptedShown = true;
       const box = document.createElement('div');
@@ -1877,18 +1953,45 @@ export function createAssistantTurn(
       txt.textContent = msg || 'Causyne\u2019s response was interrupted.';
       box.appendChild(txt);
       const targetRetry = retryText || promptForRetry;
-      if (targetRetry) {
+      const hasProgress = Boolean(
+        resumable
+        || stepCount > 0
+        || allTimelineCards.length > 0
+        || artifactEntries.size > 0
+        || planCard
+        || committedSegments.length > 0
+        || activeSegmentText.trim().length > 0
+      );
+      const canResume = Boolean(hasProgress && (turnSessionId || state.sessionId));
+      if (targetRetry || canResume) {
         const acts = document.createElement('div');
         acts.className = 'msg-interrupted-actions';
         const contBtn = document.createElement('button');
         contBtn.type = 'button';
         contBtn.className = 'btn-primary';
         contBtn.textContent = 'Continue';
+        contBtn.title = canResume ? 'Continue from where the task stopped' : 'Retry prompt';
         contBtn.addEventListener('click', () => {
           box.remove();
-          void callbacks.submitPrompt(targetRetry, []);
+          if (canResume) {
+            void callbacks.resumeTask(targetRetry || '');
+          } else if (targetRetry) {
+            void callbacks.submitPrompt(targetRetry, []);
+          }
         });
         acts.appendChild(contBtn);
+        if (canResume && targetRetry) {
+          const restartBtn = document.createElement('button');
+          restartBtn.type = 'button';
+          restartBtn.className = 'btn-ghost';
+          restartBtn.textContent = 'Restart';
+          restartBtn.title = 'Start the prompt over from the beginning';
+          restartBtn.addEventListener('click', () => {
+            box.remove();
+            void callbacks.submitPrompt(targetRetry, []);
+          });
+          acts.appendChild(restartBtn);
+        }
         box.appendChild(acts);
       }
       errorSlot.appendChild(box);

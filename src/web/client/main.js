@@ -2,7 +2,7 @@ import { byId, dom } from './dom.js';
 import { apiUrl, applyStudioWidth, authHeaders, bindThreadViewportObserver, restorePersistedPreferences, scrollToBottom, state, updateComposerMetrics } from './state.js';
 import { configureMarkdownCallbacks } from './markdown.js';
 import { bindStudioResizer, bindStudioSplitDivider, closeAllPopovers, closeFocusedStudioTab, closeStudio, configureStudioTabHandlers, endStudioResize, isStudioResizing, isStudioTabVisible, openStudio, positionPopover, restoreStudioLayoutPreference, setSecondaryStudioTab, swapStudioSplitPanes, toggleStudioMaximize, toggleStudioNav, toggleStudioSplit } from './studioShell.js';
-import { isFileTabId } from './studioLayout.js';
+import { isFileTabId, makeFileTabId } from './studioLayout.js';
 import { bindStudioStartEvents, configureStudioStartCallbacks } from './studioStart.js';
 import { bindTerminalPanelEvents, closeAllTerminalSessions, deactivateTerminalPanel, fitActiveTerminal, focusActiveTerminal, loadTerminalSessions, openNewTerminalSession } from './terminalPanel.js';
 import { bindFilesAndCanvasEvents, configureFilesAndCanvasCallbacks, loadFiles, onDocumentTabActivated, onDocumentTabClosed, openFile, openInCanvas, refreshOpenDocument, saveFile, togglePreviewFileNavigator } from './filesAndCanvas.js';
@@ -13,13 +13,13 @@ import { bindGameLauncherEvents, loadGameStatus } from './gameLauncherUi.js';
 import { bindModelPickerEvents, configureModelPickerCallbacks, loadHealth, loadModels } from './modelPicker.js';
 import { applyPermissionPresetUi, bindPermissionPresetEvents, closePermissionConfirmModal, loadPermissionPresets } from './permissionPresetsUi.js';
 import { bindSettingsModalEvents, configureSettingsModalCallbacks, openSettingsModal } from './settingsModal.js';
-import { appendUserTurn, closeRewindPopover, configureTurnViewCallbacks, createAssistantTurn, isRewindPopoverOpen } from './turnView.js';
+import { appendUserTurn, closeRewindPopover, configureTurnViewCallbacks, createAssistantTurn, isRewindPopoverOpen, syncResponsePanelButtons } from './turnView.js';
 import { addInlineCommentRef, attachWorkspaceFile, bindComposerEvents, configureComposerCallbacks } from './composer.js';
 import { bindInlineCommentEvents, configureInlineCommentCallbacks, hideInlineCommentPopover, isInlineCommentPopoverOpen } from './inlineComments.js';
 import { closeAllCustomSelects, enhanceAllCustomSelects, isInsideCustomSelectMenu } from './customSelect.js';
 import { getCurrentDocumentPath } from './documentPreview.js';
 import { configureSessionsCallbacks, forkConversation, loadSessions, loadSessionTranscript, previewRewindConversation, renderSessionList, rewindConversation, saveCurrentSessionWorkspace, startFreshChat, submitMessageFeedback } from './sessions.js';
-import { attachToActiveSessionStream, stopActiveRun, submitPrompt } from './chatStream.js';
+import { attachToActiveSessionStream, resumeTaskPrompt, stopActiveRun, submitPrompt } from './chatStream.js';
 function wireModuleCallbacks() {
     configureMarkdownCallbacks({
         openFile,
@@ -54,6 +54,12 @@ function wireModuleCallbacks() {
         onLayoutResized: () => {
             fitActiveTerminal();
             syncBrowserViewportToStage(false);
+        },
+        onPanelStateChange: (isOpen) => {
+            if (!isOpen || !isStudioTabVisible(makeFileTabId('response.idoc.md'))) {
+                state.activeResponsePanelTurnId = null;
+            }
+            syncResponsePanelButtons();
         }
     });
     configureStudioStartCallbacks({
@@ -110,11 +116,26 @@ function wireModuleCallbacks() {
     configureTurnViewCallbacks({
         openFile,
         openInCanvas,
+        toggleResponsePanel: (turnPanelId, content) => {
+            const responseTabId = makeFileTabId('response.idoc.md');
+            const studioIsOpen = dom.appEl.classList.contains('studio-open');
+            const showingResponse = studioIsOpen && isStudioTabVisible(responseTabId);
+            if (studioIsOpen && (state.activeResponsePanelTurnId === turnPanelId || (showingResponse && !state.activeResponsePanelTurnId))) {
+                state.activeResponsePanelTurnId = null;
+                closeStudio();
+                syncResponsePanelButtons();
+                return;
+            }
+            state.activeResponsePanelTurnId = turnPanelId;
+            openInCanvas('response.idoc.md', content, true);
+            syncResponsePanelButtons();
+        },
         openWorkspaceHtmlPreview,
         openBrowserUrl,
         openBrowserArtifact,
         openSettingsForUpgrade: () => openSettingsModal('billing'),
         submitPrompt,
+        resumeTask: resumeTaskPrompt,
         forkConversation,
         previewRewind: previewRewindConversation,
         rewindConversation,

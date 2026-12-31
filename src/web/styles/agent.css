@@ -356,6 +356,7 @@
   gap: 10px;
   flex-wrap: wrap;
 }
+.msg-error-actions { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .msg-interrupted {
   border: 1px solid var(--border);
   background: var(--surface);
@@ -412,6 +413,10 @@
 }
 .msg-action-icon-btn.is-copied {
   color: var(--ok);
+}
+.msg-action-icon-btn.is-panel-open {
+  background: var(--surface-2);
+  color: var(--lime);
 }
 .msg-action-icon-btn.is-active.is-positive {
   color: var(--lime);

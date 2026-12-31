@@ -104,7 +104,7 @@ export function parseWorkspaceFileHref(rawHref, workspaceRoot) {
     const wsRoot = normalizePathSlashes(String(workspaceRoot || '')).replace(/\/+$/, '');
     const normPrivate = (p) => p.replace(/^\/private(?=\/(?:var|tmp)(?:\/|$))/, '');
     if (isFileScheme) {
-        const bodyClean = normalizeDrivePrefix(normalizePathSlashes(body));
+        const bodyClean = normalizeDrivePrefix(normalizePathSlashes(body)).replace(/\/+$/, '') || '/';
         const bodyNorm = normPrivate(bodyClean);
         const wsNorm = normPrivate(wsRoot);
         let relPath = null;
@@ -116,7 +116,8 @@ export function parseWorkspaceFileHref(rawHref, workspaceRoot) {
                 relPath = bodyNorm.slice(wsNorm.length + 1);
             }
         }
-        const display = relPath || bodyClean.split('/').slice(-2).join('/') || bodyClean;
+        const cleanParts = bodyClean.split('/').filter(Boolean);
+        const display = relPath || cleanParts.slice(-2).join('/') || bodyClean;
         return { fullPath: bodyClean, relPath, display, lineBadge };
     }
     // Safe relative workspace file link (e.g. "package.json", "./src/index.ts", "docs/guide.md#L12")
@@ -134,6 +135,141 @@ export function parseWorkspaceFileHref(rawHref, workspaceRoot) {
         return null;
     const fullPath = wsRoot ? `${wsRoot}/${relClean}` : relClean;
     return { fullPath, relPath: relClean, display: relClean, lineBadge };
+}
+export function matchNormalizedPrefixEnd(text, prefix) {
+    let ti = 0;
+    let pi = 0;
+    while (pi < prefix.length && /\s/.test(prefix[pi]))
+        pi += 1;
+    while (ti < text.length && /\s/.test(text[ti]))
+        ti += 1;
+    if (pi >= prefix.length)
+        return -1;
+    while (pi < prefix.length) {
+        const pc = prefix[pi];
+        if (/\s/.test(pc)) {
+            while (pi < prefix.length && /\s/.test(prefix[pi]))
+                pi += 1;
+            if (pi >= prefix.length)
+                break;
+            if (ti >= text.length || !/\s/.test(text[ti]))
+                return -1;
+            while (ti < text.length && /\s/.test(text[ti]))
+                ti += 1;
+            continue;
+        }
+        if (ti >= text.length || text[ti] !== pc)
+            return -1;
+        pi += 1;
+        ti += 1;
+    }
+    while (ti < text.length && /\s/.test(text[ti]))
+        ti += 1;
+    return ti;
+}
+export function resolveCumulativeProseUpdate(params) {
+    const { incoming, streaming, streamId, hasActiveSegment, activeSegmentText, committedSegments, state: proseState } = params;
+    const normalizedNext = incoming.trim();
+    if (!normalizedNext) {
+        return { segmentText: '', skip: !hasActiveSegment, sealFirst: false, flushOnly: false };
+    }
+    const streamKey = (streamId !== undefined && streamId !== null && String(streamId) !== '')
+        ? String(streamId)
+        : null;
+    let sealFirst = false;
+    if (streamKey !== null) {
+        if (proseState.streamKey !== streamKey) {
+            if (hasActiveSegment)
+                sealFirst = true;
+            proseState.streamKey = streamKey;
+            proseState.snapshot = '';
+            proseState.segmentOffset = 0;
+        }
+        if (proseState.snapshot) {
+            if (incoming.startsWith(proseState.snapshot)) {
+                if (!hasActiveSegment || sealFirst) {
+                    proseState.segmentOffset = proseState.snapshot.length;
+                }
+            }
+            else {
+                const matchedSnapEnd = matchNormalizedPrefixEnd(incoming, proseState.snapshot);
+                if (matchedSnapEnd >= 0) {
+                    if (!hasActiveSegment || sealFirst) {
+                        proseState.segmentOffset = matchedSnapEnd;
+                    }
+                    else {
+                        const committedPrefix = committedSegments.join('\n\n');
+                        const committedEnd = committedPrefix ? matchNormalizedPrefixEnd(incoming, committedPrefix) : -1;
+                        proseState.segmentOffset = committedEnd >= 0 ? committedEnd : 0;
+                    }
+                }
+                else if (proseState.segmentOffset > incoming.length) {
+                    proseState.segmentOffset = 0;
+                }
+                else {
+                    const priorPrefix = proseState.snapshot.slice(0, proseState.segmentOffset);
+                    if (priorPrefix) {
+                        const matchedPrior = matchNormalizedPrefixEnd(incoming, priorPrefix);
+                        proseState.segmentOffset = matchedPrior >= 0 ? matchedPrior : 0;
+                    }
+                }
+            }
+        }
+        else if (committedSegments.length > 0 && (!hasActiveSegment || sealFirst)) {
+            const committedPrefix = committedSegments.join('\n\n');
+            const matchedCommitted = matchNormalizedPrefixEnd(incoming, committedPrefix);
+            if (matchedCommitted >= 0) {
+                proseState.segmentOffset = matchedCommitted;
+            }
+        }
+        proseState.snapshot = incoming;
+        const segmentText = incoming.slice(proseState.segmentOffset).trimStart();
+        if (!segmentText.trim()) {
+            return {
+                segmentText: '',
+                skip: true,
+                sealFirst: false,
+                flushOnly: !streaming && hasActiveSegment
+            };
+        }
+        if (!streaming && hasActiveSegment && !sealFirst && activeSegmentText.trim() === segmentText.trim()) {
+            return { segmentText, skip: false, sealFirst: false, flushOnly: true };
+        }
+        return { segmentText, skip: false, sealFirst, flushOnly: false };
+    }
+    if (!hasActiveSegment && committedSegments.length > 0) {
+        const lastCommitted = committedSegments[committedSegments.length - 1] || '';
+        if (lastCommitted === normalizedNext) {
+            return { segmentText: '', skip: true, sealFirst: false, flushOnly: false };
+        }
+        const committedPrefix = committedSegments.join('\n\n');
+        const matchedEnd = matchNormalizedPrefixEnd(incoming, committedPrefix);
+        if (matchedEnd >= 0) {
+            const suffix = incoming.slice(matchedEnd).trimStart();
+            if (!suffix.trim()) {
+                return { segmentText: '', skip: true, sealFirst: false, flushOnly: false };
+            }
+            return { segmentText: suffix, skip: false, sealFirst: false, flushOnly: false };
+        }
+    }
+    if (!streaming && hasActiveSegment && activeSegmentText.trim() === normalizedNext) {
+        return { segmentText: incoming, skip: false, sealFirst: false, flushOnly: true };
+    }
+    return { segmentText: incoming, skip: false, sealFirst: false, flushOnly: false };
+}
+export function isInternalScratchArtifactPath(rawPath) {
+    const norm = normalizePathSlashes(String(rawPath || '').trim());
+    if (!norm)
+        return true;
+    if (/(?:^|\/)\.(?:gemini|claude|codex|cursor|antigravity)(?:\/|$)/i.test(norm))
+        return true;
+    if (/(?:^|\/)\.causyne\/(?:tmp|cache|scratch|logs|sessions|outputs|checkpoints)(?:\/|$)/i.test(norm))
+        return true;
+    if (/(?:^|\/)brain\/[0-9a-f-]{8,}\/scratch(?:\/|$)/i.test(norm))
+        return true;
+    if (/^\/(?:private\/)?(?:tmp|var\/folders)\//i.test(norm))
+        return true;
+    return false;
 }
 export function isHtmlOrSvgPath(relPath) {
     const p = String(relPath || '').toLowerCase();

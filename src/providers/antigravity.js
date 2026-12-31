@@ -1290,27 +1290,35 @@ export class AntigravityProvider extends LLMProvider {
             const inactivityTimeoutMs = hasExplicitInactivityOverride
                 ? Math.min(3_600_000, Math.round(rawInactivityMs))
                 : defaultAgyInactivityTimeoutMs(modelSlug, workerEffortKey);
-            const turnStartEpochMs = Date.now();
+            let lastActivityEpochMs = Date.now();
             const openNativeToolSteps = new Map();
             const maxOpenToolSilenceMs = hasExplicitInactivityOverride
                 ? Math.max(inactivityTimeoutMs * 3, 250)
-                : 15 * 60 * 1000;
+                : 30 * 60 * 1000;
             let inactivityTimer = null;
             let postResultTimer = null;
             const resetInactivityWatchdog = () => {
                 if (isSettled)
                     return;
+                lastActivityEpochMs = Date.now();
                 if (inactivityTimer)
                     clearTimeout(inactivityTimer);
                 inactivityTimer = setTimeout(() => {
                     if (isSettled)
                         return;
                     // Do not terminate an alive peer process while a native tool or subagent
-                    // (such as browser, search_web, invoke_subagent, or run_command) is still ACTIVE.
+                    // (such as browser, search_web, invoke_subagent, or long-running run_command) is still ACTIVE.
+                    // Measure silence from the active open tool / latest activity rather than total turn start time.
+                    let oldestOpenToolStart = lastActivityEpochMs;
+                    for (const startedAt of openNativeToolSteps.values()) {
+                        if (startedAt < oldestOpenToolStart)
+                            oldestOpenToolStart = startedAt;
+                    }
+                    const activeReferenceMs = Math.max(lastActivityEpochMs, oldestOpenToolStart);
                     if (openNativeToolSteps.size > 0
                         && !childClosed
                         && child.exitCode === null
-                        && (Date.now() - turnStartEpochMs) < maxOpenToolSilenceMs) {
+                        && (Date.now() - activeReferenceMs) < maxOpenToolSilenceMs) {
                         resetInactivityWatchdog();
                         return;
                     }
@@ -1359,6 +1367,27 @@ export class AntigravityProvider extends LLMProvider {
                 if (isSettled)
                     return;
                 isSettled = true;
+                // Attach completed/in-flight progress so AgentLoop can checkpoint and resume
+                // from where work stopped rather than restarting from scratch.
+                const completedSummaries = attemptedNativeTools
+                    .filter((a) => a.status === 'completed')
+                    .map((a) => `${a.name}${a.detail ? ` (${a.detail})` : ''}`)
+                    .slice(-20);
+                const unfinishedSummaries = attemptedNativeTools
+                    .filter((a) => a.status !== 'completed')
+                    .map((a) => `${a.name}${a.detail ? ` (${a.detail})` : ''}`)
+                    .slice(-10);
+                const cleanedPartialText = stripThinkBlocks(stripToolCallMarkup(streamedResponse)).trim();
+                if (completedSummaries.length > 0 || unfinishedSummaries.length > 0 || cleanedPartialText) {
+                    Object.assign(err, {
+                        completedNativeActions: completedSummaries.length,
+                        unfinishedNativeActions: unfinishedSummaries.length,
+                        completedActionSummaries: completedSummaries,
+                        unfinishedActionSummaries: unfinishedSummaries,
+                        ...(cleanedPartialText ? { partialText: cleanedPartialText.slice(0, 4000) } : {}),
+                        resumable: true
+                    });
+                }
                 // Failed native turns can have already consumed several model steps.
                 // Preserve their reported usage for the outer task ledger and prevent
                 // the provider from silently replaying a paid turn.
@@ -1456,8 +1485,8 @@ export class AntigravityProvider extends LLMProvider {
                 if (!textPart)
                     return;
                 if (sawToolAfterLastText && streamedResponse.length > 0 && !/\s$/.test(streamedResponse) && !/^\s/.test(textPart)) {
-                    streamedResponse += '\n';
-                    options.onChunk?.('\n');
+                    streamedResponse += '\n\n';
+                    options.onChunk?.('\n\n');
                 }
                 if (textPart.trim().length > 0)
                     sawToolAfterLastText = false;
