@@ -651,6 +651,7 @@ function bootstrap(): void {
   void loadCheckpoints();
   void loadFiles('', '');
   void loadCliCommands();
+  (window as unknown as { __causyneStudioBooted?: boolean }).__causyneStudioBooted = true;
 }
 
 bootstrap();

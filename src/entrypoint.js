@@ -251,7 +251,7 @@ program
     .option('--json', 'Emit startup details as a single JSON line for scripts/IDEs')
     .action(async (action, options) => {
     const mode = String(action || 'start').trim().toLowerCase();
-    const { clearPersistedGuiSession, getGuiServerStatus, launchGuiServer, stopGuiServer, writePersistedGuiSession } = await import('./web/guiLauncher.js');
+    const { clearPersistedGuiSession, getCurrentGuiPackageRoot, getGuiServerStatus, launchGuiServer, stopGuiServer, writePersistedGuiSession } = await import('./web/guiLauncher.js');
     if (mode === 'status') {
         const status = getGuiServerStatus();
         if (options.json) {
@@ -351,6 +351,8 @@ program
             token: handle.token,
             workspaceRoot: handle.workspaceRoot,
             previewBaseUrl: handle.previewBaseUrl,
+            version: getPackageVersion(),
+            packageRoot: getCurrentGuiPackageRoot(),
             startedAt: Date.now()
         });
     }
@@ -365,6 +367,8 @@ program
             token: handle.token,
             previewBaseUrl: handle.previewBaseUrl,
             workspaceRoot: handle.workspaceRoot,
+            version: getPackageVersion(),
+            packageRoot: getCurrentGuiPackageRoot(),
             windowBound: isWindowBound
         })}\n`);
     }

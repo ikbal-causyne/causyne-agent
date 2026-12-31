@@ -710,6 +710,19 @@ export async function runSelfUpdate(verbose: boolean = false, options: SelfUpdat
         installedPackageRoot = verifiedRoot;
       }
       writeState({ checkedAt: Date.now(), latest: explicitTarget, previousVersion: current, installedAt: Date.now() }, options);
+      if (!options.spawnSyncImpl) {
+        try {
+          const { recycleStaleGuiServerAfterUpdate } = await import('./web/guiLauncher.js');
+          const recycled = await recycleStaleGuiServerAfterUpdate(explicitTarget);
+          if (verbose && recycled.action === 'stopped') {
+            UI.printInfo(`Recycled outdated Web Studio GUI server${recycled.previousVersion ? ` (v${recycled.previousVersion})` : ''}. Run \`causyne gui\` to open v${explicitTarget}.`);
+          } else if (verbose && recycled.action === 'busy') {
+            UI.printInfo(`Active Web Studio GUI session${recycled.previousVersion ? ` (v${recycled.previousVersion})` : ''} is busy; restart \`causyne gui\` when idle to load v${explicitTarget}.`);
+          }
+        } catch {
+          // Non-fatal: update already succeeded on disk.
+        }
+      }
       if (verbose) UI.printSuccess(`${options.rollback ? 'Rolled back' : 'Updated'} to Causyne ${explicitTarget}.`);
       return { updated: true, installedPackageRoot, current, latest: explicitTarget, available: true, ...info };
     }
@@ -737,6 +750,19 @@ export async function runSelfUpdate(verbose: boolean = false, options: SelfUpdat
     }
 
     writeState({ checkedAt: Date.now(), latest: status.latest, previousVersion: current, installedAt: Date.now() }, options);
+    if (!options.spawnSyncImpl) {
+      try {
+        const { recycleStaleGuiServerAfterUpdate } = await import('./web/guiLauncher.js');
+        const recycled = await recycleStaleGuiServerAfterUpdate(status.latest);
+        if (verbose && recycled.action === 'stopped') {
+          UI.printInfo(`Recycled outdated Web Studio GUI server${recycled.previousVersion ? ` (v${recycled.previousVersion})` : ''}. Run \`causyne gui\` to open v${status.latest}.`);
+        } else if (verbose && recycled.action === 'busy') {
+          UI.printInfo(`Active Web Studio GUI session${recycled.previousVersion ? ` (v${recycled.previousVersion})` : ''} is busy; restart \`causyne gui\` when idle to load v${status.latest}.`);
+        }
+      } catch {
+        // Non-fatal: update already succeeded on disk.
+      }
+    }
     if (verbose) UI.printSuccess(`Updated to Causyne ${status.latest}.`);
     return { updated: true, installedPackageRoot, ...status, ...info };
   } catch (error) {

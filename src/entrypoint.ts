@@ -260,6 +260,7 @@ program
     const mode = String(action || 'start').trim().toLowerCase();
     const {
       clearPersistedGuiSession,
+      getCurrentGuiPackageRoot,
       getGuiServerStatus,
       launchGuiServer,
       stopGuiServer,
@@ -362,6 +363,8 @@ program
         token: handle.token,
         workspaceRoot: handle.workspaceRoot,
         previewBaseUrl: handle.previewBaseUrl,
+        version: getPackageVersion(),
+        packageRoot: getCurrentGuiPackageRoot(),
         startedAt: Date.now()
       });
     }
@@ -376,6 +379,8 @@ program
         token: handle.token,
         previewBaseUrl: handle.previewBaseUrl,
         workspaceRoot: handle.workspaceRoot,
+        version: getPackageVersion(),
+        packageRoot: getCurrentGuiPackageRoot(),
         windowBound: isWindowBound
       })}\n`);
     } else {

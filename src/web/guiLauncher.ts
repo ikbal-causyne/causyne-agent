@@ -28,6 +28,7 @@ export interface ActiveGuiStatus {
   port?: number | undefined;
   workspaceRoot?: string | undefined;
   previewBaseUrl?: string | undefined;
+  version?: string | undefined;
 }
 
 export interface LaunchGuiOptions {
@@ -58,6 +59,8 @@ interface PersistedGuiSession {
   token: string;
   workspaceRoot: string;
   previewBaseUrl: string;
+  version?: string | undefined;
+  packageRoot?: string | undefined;
   startedAt: number;
 }
 
@@ -65,6 +68,24 @@ let activeInProcessHandle: SkybridgeHandle | null = null;
 let activeDetachedSession: PersistedGuiSession | null = null;
 
 const BIN_PATH = fileURLToPath(new URL('../../bin/causyne.js', import.meta.url));
+const CURRENT_PACKAGE_ROOT = fileURLToPath(new URL('../..', import.meta.url));
+const CURRENT_GUI_VERSION: string = (() => {
+  try {
+    const pkgPath = fileURLToPath(new URL('../../package.json', import.meta.url));
+    const parsed = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: unknown };
+    return typeof parsed.version === 'string' && parsed.version.trim() ? parsed.version.trim() : '0.0.0';
+  } catch {
+    return '0.0.0';
+  }
+})();
+
+export function getCurrentGuiPackageVersion(): string {
+  return CURRENT_GUI_VERSION;
+}
+
+export function getCurrentGuiPackageRoot(): string {
+  return normalizeWorkspacePath(CURRENT_PACKAGE_ROOT);
+}
 
 function isIsolatedTestContext(): boolean {
   return process.env.NODE_ENV === 'test' || Boolean(process.env.NODE_TEST_CONTEXT);
@@ -112,6 +133,8 @@ export function readPersistedGuiSession(): PersistedGuiSession | null {
         token: parsed.token,
         workspaceRoot: parsed.workspaceRoot,
         previewBaseUrl: typeof parsed.previewBaseUrl === 'string' ? parsed.previewBaseUrl : '',
+        version: typeof parsed.version === 'string' ? parsed.version : undefined,
+        packageRoot: typeof parsed.packageRoot === 'string' ? parsed.packageRoot : undefined,
         startedAt: typeof parsed.startedAt === 'number' ? parsed.startedAt : Date.now()
       };
     }
@@ -308,6 +331,8 @@ async function spawnDetachedGuiServer(options: {
             token?: string;
             workspaceRoot?: string;
             previewBaseUrl?: string;
+            version?: string;
+            packageRoot?: string;
             pid?: number;
           };
           if (parsed.url && parsed.origin && typeof parsed.port === 'number' && parsed.workspaceRoot) {
@@ -320,6 +345,8 @@ async function spawnDetachedGuiServer(options: {
               token: parsed.token || hashTok,
               workspaceRoot: parsed.workspaceRoot,
               previewBaseUrl: parsed.previewBaseUrl || '',
+              version: typeof parsed.version === 'string' ? parsed.version : CURRENT_GUI_VERSION,
+              packageRoot: typeof parsed.packageRoot === 'string' ? parsed.packageRoot : getCurrentGuiPackageRoot(),
               startedAt: Date.now()
             };
             finishSuccess(session);
@@ -342,7 +369,8 @@ export function getGuiServerStatus(): ActiveGuiStatus {
       origin: activeInProcessHandle.origin,
       port: activeInProcessHandle.port,
       workspaceRoot: activeInProcessHandle.workspaceRoot,
-      previewBaseUrl: activeInProcessHandle.previewBaseUrl
+      previewBaseUrl: activeInProcessHandle.previewBaseUrl,
+      version: CURRENT_GUI_VERSION
     };
   }
   const detached = (activeDetachedSession && isPidAlive(activeDetachedSession.pid))
@@ -360,8 +388,57 @@ export function getGuiServerStatus(): ActiveGuiStatus {
     origin: detached.origin,
     port: detached.port,
     workspaceRoot: detached.workspaceRoot,
-    previewBaseUrl: detached.previewBaseUrl
+    previewBaseUrl: detached.previewBaseUrl,
+    version: detached.version
   };
+}
+
+interface GuiHealthProbe {
+  readonly ok: boolean;
+  readonly version: string;
+  readonly busy: boolean;
+}
+
+async function probeGuiHealth(origin: string, token: string, timeoutMs = 1500): Promise<GuiHealthProbe | null> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  timer.unref?.();
+  try {
+    const res = await fetch(`${origin}/api/health`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: ctrl.signal
+    });
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null) as { ok?: unknown; version?: unknown; busy?: unknown } | null;
+    if (!data || data.ok !== true) return null;
+    return {
+      ok: true,
+      version: typeof data.version === 'string' ? data.version.trim() : '',
+      busy: data.busy === true
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function recycleStaleGuiServerAfterUpdate(targetVersion: string): Promise<{
+  action: 'none' | 'current' | 'stopped' | 'busy';
+  previousVersion?: string | undefined;
+}> {
+  const session = readPersistedGuiSession();
+  if (!session) return { action: 'none' };
+  const health = await probeGuiHealth(session.origin, session.token, 1500);
+  const runningVersion = health?.version || session.version || '';
+  if (runningVersion && runningVersion === targetVersion) {
+    return { action: 'current', previousVersion: runningVersion };
+  }
+  if (health?.busy) {
+    return { action: 'busy', previousVersion: runningVersion || undefined };
+  }
+  await stopDetachedGuiSession(session);
+  return { action: 'stopped', previousVersion: runningVersion || undefined };
 }
 
 export async function stopGuiServer(): Promise<boolean> {
@@ -397,7 +474,19 @@ export async function launchGuiServer(options: LaunchGuiOptions = {}): Promise<L
   if (existing.running && existing.workspaceRoot && existing.url && existing.origin && typeof existing.port === 'number') {
     const sameWorkspace = normalizeWorkspacePath(existing.workspaceRoot) === targetWorkspace;
     const samePort = requestedPort === 0 || existing.port === requestedPort;
-    if (sameWorkspace && samePort) {
+    let versionMatches = true;
+    if (!activeInProcessHandle && sameWorkspace && samePort) {
+      const candidate = activeDetachedSession ?? readPersistedGuiSession();
+      const recordedVerOk = Boolean(candidate?.version && candidate.version === CURRENT_GUI_VERSION);
+      const recordedRootOk = !candidate?.packageRoot || normalizeWorkspacePath(candidate.packageRoot) === getCurrentGuiPackageRoot();
+      if (!candidate || !recordedVerOk || !recordedRootOk) {
+        versionMatches = false;
+      } else {
+        const health = await probeGuiHealth(candidate.origin, candidate.token, 1500);
+        versionMatches = Boolean(health && health.ok && health.version === CURRENT_GUI_VERSION);
+      }
+    }
+    if (sameWorkspace && samePort && versionMatches) {
       if (activeInProcessHandle) {
         handle = activeInProcessHandle;
         pid = process.pid;

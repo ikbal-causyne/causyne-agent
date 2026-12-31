@@ -21,6 +21,23 @@ import { causyneHome } from '../utils/paths.js';
 let activeInProcessHandle = null;
 let activeDetachedSession = null;
 const BIN_PATH = fileURLToPath(new URL('../../bin/causyne.js', import.meta.url));
+const CURRENT_PACKAGE_ROOT = fileURLToPath(new URL('../..', import.meta.url));
+const CURRENT_GUI_VERSION = (() => {
+    try {
+        const pkgPath = fileURLToPath(new URL('../../package.json', import.meta.url));
+        const parsed = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+        return typeof parsed.version === 'string' && parsed.version.trim() ? parsed.version.trim() : '0.0.0';
+    }
+    catch {
+        return '0.0.0';
+    }
+})();
+export function getCurrentGuiPackageVersion() {
+    return CURRENT_GUI_VERSION;
+}
+export function getCurrentGuiPackageRoot() {
+    return normalizeWorkspacePath(CURRENT_PACKAGE_ROOT);
+}
 function isIsolatedTestContext() {
     return process.env.NODE_ENV === 'test' || Boolean(process.env.NODE_TEST_CONTEXT);
 }
@@ -66,6 +83,8 @@ export function readPersistedGuiSession() {
                 token: parsed.token,
                 workspaceRoot: parsed.workspaceRoot,
                 previewBaseUrl: typeof parsed.previewBaseUrl === 'string' ? parsed.previewBaseUrl : '',
+                version: typeof parsed.version === 'string' ? parsed.version : undefined,
+                packageRoot: typeof parsed.packageRoot === 'string' ? parsed.packageRoot : undefined,
                 startedAt: typeof parsed.startedAt === 'number' ? parsed.startedAt : Date.now()
             };
         }
@@ -276,6 +295,8 @@ async function spawnDetachedGuiServer(options) {
                             token: parsed.token || hashTok,
                             workspaceRoot: parsed.workspaceRoot,
                             previewBaseUrl: parsed.previewBaseUrl || '',
+                            version: typeof parsed.version === 'string' ? parsed.version : CURRENT_GUI_VERSION,
+                            packageRoot: typeof parsed.packageRoot === 'string' ? parsed.packageRoot : getCurrentGuiPackageRoot(),
                             startedAt: Date.now()
                         };
                         finishSuccess(session);
@@ -298,7 +319,8 @@ export function getGuiServerStatus() {
             origin: activeInProcessHandle.origin,
             port: activeInProcessHandle.port,
             workspaceRoot: activeInProcessHandle.workspaceRoot,
-            previewBaseUrl: activeInProcessHandle.previewBaseUrl
+            previewBaseUrl: activeInProcessHandle.previewBaseUrl,
+            version: CURRENT_GUI_VERSION
         };
     }
     const detached = (activeDetachedSession && isPidAlive(activeDetachedSession.pid))
@@ -316,8 +338,51 @@ export function getGuiServerStatus() {
         origin: detached.origin,
         port: detached.port,
         workspaceRoot: detached.workspaceRoot,
-        previewBaseUrl: detached.previewBaseUrl
+        previewBaseUrl: detached.previewBaseUrl,
+        version: detached.version
     };
+}
+async function probeGuiHealth(origin, token, timeoutMs = 1500) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    timer.unref?.();
+    try {
+        const res = await fetch(`${origin}/api/health`, {
+            headers: { Authorization: `Bearer ${token}` },
+            signal: ctrl.signal
+        });
+        if (!res.ok)
+            return null;
+        const data = await res.json().catch(() => null);
+        if (!data || data.ok !== true)
+            return null;
+        return {
+            ok: true,
+            version: typeof data.version === 'string' ? data.version.trim() : '',
+            busy: data.busy === true
+        };
+    }
+    catch {
+        return null;
+    }
+    finally {
+        clearTimeout(timer);
+    }
+}
+export async function recycleStaleGuiServerAfterUpdate(targetVersion) {
+    const session = readPersistedGuiSession();
+    if (!session)
+        return { action: 'none' };
+    const health = await probeGuiHealth(session.origin, session.token, 1500);
+    const runningVersion = health?.version || session.version || '';
+    if (runningVersion && runningVersion === targetVersion) {
+        return { action: 'current', previousVersion: runningVersion };
+    }
+    if (health?.busy) {
+        return { action: 'busy', previousVersion: runningVersion || undefined };
+    }
+    await stopDetachedGuiSession(session);
+    return { action: 'stopped', previousVersion: runningVersion || undefined };
 }
 export async function stopGuiServer() {
     if (activeInProcessHandle) {
@@ -349,7 +414,20 @@ export async function launchGuiServer(options = {}) {
     if (existing.running && existing.workspaceRoot && existing.url && existing.origin && typeof existing.port === 'number') {
         const sameWorkspace = normalizeWorkspacePath(existing.workspaceRoot) === targetWorkspace;
         const samePort = requestedPort === 0 || existing.port === requestedPort;
-        if (sameWorkspace && samePort) {
+        let versionMatches = true;
+        if (!activeInProcessHandle && sameWorkspace && samePort) {
+            const candidate = activeDetachedSession ?? readPersistedGuiSession();
+            const recordedVerOk = Boolean(candidate?.version && candidate.version === CURRENT_GUI_VERSION);
+            const recordedRootOk = !candidate?.packageRoot || normalizeWorkspacePath(candidate.packageRoot) === getCurrentGuiPackageRoot();
+            if (!candidate || !recordedVerOk || !recordedRootOk) {
+                versionMatches = false;
+            }
+            else {
+                const health = await probeGuiHealth(candidate.origin, candidate.token, 1500);
+                versionMatches = Boolean(health && health.ok && health.version === CURRENT_GUI_VERSION);
+            }
+        }
+        if (sameWorkspace && samePort && versionMatches) {
             if (activeInProcessHandle) {
                 handle = activeInProcessHandle;
                 pid = process.pid;

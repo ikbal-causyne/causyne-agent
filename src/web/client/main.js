@@ -557,5 +557,6 @@ function bootstrap() {
     void loadCheckpoints();
     void loadFiles('', '');
     void loadCliCommands();
+    window.__causyneStudioBooted = true;
 }
 bootstrap();
