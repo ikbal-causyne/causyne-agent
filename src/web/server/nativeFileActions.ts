@@ -250,8 +250,8 @@ export function buildRevealCommandSpecs(
       acceptExitCodes: [0, 1]
     }];
   }
-  const fileUrl = pathToFileURL(absPath).href;
-  const parentDir = isDirectory ? absPath : path.dirname(absPath);
+  const fileUrl = pathToFileURL(absPath, { windows: false }).href;
+  const parentDir = isDirectory ? absPath : path.posix.dirname(absPath);
   return [
     {
       command: 'dbus-send',
@@ -441,16 +441,17 @@ export async function openWorkspaceTargetInDefaultApp(
   absPath: string,
   isDirectory: boolean
 ): Promise<{ ok: true } | { ok: false; status?: number; error: string }> {
-  const caps = detectHostDesktopCapabilities();
-  if (!caps.canOpenNative) {
-    return { ok: false, status: 400, error: 'Native desktop applications are unavailable in this headless environment.' };
-  }
+  // Enforce executable-launch security policy before checking host GUI availability.
   if (!isDirectory && isDangerousExternalLaunchTarget(absPath)) {
     return {
       ok: false,
       status: 403,
       error: 'Executable scripts and application bundles cannot be launched directly. Reveal in file manager or run in terminal instead.'
     };
+  }
+  const caps = detectHostDesktopCapabilities();
+  if (!caps.canOpenNative) {
+    return { ok: false, status: 400, error: 'Native desktop applications are unavailable in this headless environment.' };
   }
   try {
     const winPathOverride = caps.isWsl ? await translateWslToWindowsPath(absPath) : undefined;
