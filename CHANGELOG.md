@@ -2,7 +2,7 @@
 
 All notable releases of `@causyne/agent` are documented in this file.
 
-## 1.20.149 (2026-12-31)
+## 1.20.150 (2026-12-31)
 
 ### Web Studio Streaming Media Player & Cross-OS File Context Menu
 - Added RFC 9110 HTTP `Range` (`206 Partial Content`, `Accept-Ranges: bytes`, `416`) streaming and full audio/video/AVIF MIME support in the origin-isolated preview server and `/api/file/raw`, unlocking `media-src` in Studio CSP without weakening `/api/*` Bearer authentication.
