@@ -425,6 +425,11 @@ export async function startCausyneCoreBridge(): Promise<CausyneCoreBridgeHandle>
           sendJson(res, 400, { ok: false, error: 'prompt must be non-empty and under 2 MiB' });
           return;
         }
+        for (const key of ['instructions', 'model', 'reasoning'] as const) {
+          if (body[key] !== undefined && body[key] !== null && typeof body[key] !== 'string') {
+            throw new BridgeRequestError(`${key} must be a string`, 400);
+          }
+        }
         const instructions = typeof body.instructions === 'string' && body.instructions.trim()
           ? body.instructions.trim()
           : undefined;
