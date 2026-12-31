@@ -406,6 +406,9 @@ export async function startCausyneCoreBridge() {
                 const reasoning = typeof body.reasoning === 'string' && body.reasoning.trim() && body.reasoning.trim() !== 'default'
                     ? body.reasoning.trim()
                     : undefined;
+                if (body.permissionMode !== undefined && body.permissionMode !== null && typeof body.permissionMode !== 'string') {
+                    throw new BridgeRequestError('permissionMode must be a string', 400);
+                }
                 const permissionMode = typeof body.permissionMode === 'string' ? body.permissionMode.trim().toLowerCase() : 'auto';
                 const requestedThreadId = typeof body.threadId === 'string' && body.threadId.trim()
                     ? body.threadId.trim()
