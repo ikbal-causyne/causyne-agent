@@ -198,6 +198,12 @@ function parseStdioMcpServers(raw: unknown, cwd: string): McpServerDefinition[] 
     let env: Record<string, string> | undefined;
     if (item.env !== undefined) {
       const mapped = Object.create(null) as Record<string, string>;
+      const addEnv = (name: string, value: string) => {
+        if (!name || /[=\0]/.test(name) || value.includes('\0')) {
+          throw new BridgeRequestError('Invalid MCP environment variable name or value', 400);
+        }
+        if (!FORBIDDEN_ENV_KEYS.has(name)) mapped[name] = value;
+      };
       if (Array.isArray(item.env)) {
         for (const pair of item.env) {
           if (!pair || typeof pair !== 'object' || Array.isArray(pair)) {
@@ -207,14 +213,14 @@ function parseStdioMcpServers(raw: unknown, cwd: string): McpServerDefinition[] 
           if (typeof rec.name !== 'string' || !rec.name || typeof rec.value !== 'string') {
             throw new BridgeRequestError('MCP env entries require string name and value', 400);
           }
-          if (!FORBIDDEN_ENV_KEYS.has(rec.name)) mapped[rec.name] = rec.value;
+          addEnv(rec.name, rec.value);
         }
       } else if (typeof item.env === 'object' && item.env !== null) {
         for (const [k, v] of Object.entries(item.env as Record<string, unknown>)) {
           if (typeof v !== 'string') {
             throw new BridgeRequestError('MCP env values must be strings', 400);
           }
-          if (!FORBIDDEN_ENV_KEYS.has(k)) mapped[k] = v;
+          addEnv(k, v);
         }
       } else {
         throw new BridgeRequestError('Invalid MCP env shape', 400);
