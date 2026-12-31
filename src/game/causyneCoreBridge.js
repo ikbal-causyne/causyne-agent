@@ -151,6 +151,12 @@ function parseStdioMcpServers(raw, cwd) {
             throw new BridgeRequestError('Each MCP server must be an object', 400);
         }
         const item = entry;
+        if (item.enabled !== undefined && typeof item.enabled !== 'boolean') {
+            throw new BridgeRequestError('MCP server enabled must be a boolean', 400);
+        }
+        // A disabled draft has no runtime effect and need not be executable.
+        if (item.enabled === false)
+            continue;
         const rawType = typeof item.type === 'string' ? item.type.trim().toLowerCase() : '';
         if ((item.type !== undefined && typeof item.type !== 'string') || (rawType && rawType !== 'stdio') || typeof item.url === 'string') {
             throw new BridgeRequestError('Only stdio MCP servers are accepted by Causyne Core Bridge', 400);
@@ -210,11 +216,6 @@ function parseStdioMcpServers(raw, cwd) {
             throw new BridgeRequestError(`Duplicate MCP server name "${def.name}"`, 400);
         }
         names.add(def.name);
-        if (item.enabled !== undefined && typeof item.enabled !== 'boolean') {
-            throw new BridgeRequestError('MCP server enabled must be a boolean', 400);
-        }
-        if (item.enabled === false)
-            continue;
         defs.push(def);
     }
     return defs;
