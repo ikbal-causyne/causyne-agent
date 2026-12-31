@@ -544,7 +544,7 @@ async function installGameStudioOnce(options: InstallGameStudioOptions, manifest
     const extractDir = path.join(stageRoot, 'extract');
     try {
       await fs.mkdir(extractDir, { mode: 0o700 });
-      await fs.writeFile(archivePath, bytes, { mode: 0o600 });
+      await fs.writeFile(archivePath, bytes, { mode: 0o600, ...(options.signal ? { signal: options.signal } : {}) });
       await verifyTarSafety(archivePath, options.signal);
       await execFileAsync(resolveTarExecutable(), ['-xzf', path.basename(archivePath), '-C', path.basename(extractDir)], {
         cwd: stageRoot,
