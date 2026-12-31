@@ -145,6 +145,7 @@ function readManagedCurrentPointer(root = gameInstallRoot()): { version: string;
   const pointerFile = path.join(root, 'current.json');
   try {
     const parsed = JSON.parse(fsSync.readFileSync(pointerFile, 'utf8').replace(/^\uFEFF/, '')) as Record<string, unknown>;
+    if (parsed.product !== undefined && parsed.product !== 'causyne-game') return null;
     if (typeof parsed.version !== 'string' || !validVersion(parsed.version)) return null;
     const versionsRoot = path.resolve(root, 'versions');
     const target = path.resolve(versionsRoot, parsed.version);
