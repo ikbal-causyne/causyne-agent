@@ -1,4 +1,6 @@
 import type http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
 import { auditLog } from '../../auditLog.js';
 import {
   listAvailableShells,
@@ -6,6 +8,7 @@ import {
   type TerminalSignalName
 } from '../../tools/ptyTerminal.js';
 import { readJsonBody, sendJson } from './security.js';
+import { resolveWorkspaceRelativePath } from './workspaceFiles.js';
 import { parseAfterSeq } from './eventBus.js';
 import { createBoundedStreamWriter } from './streamBackpressure.js';
 import type { SkybridgeContext } from './types.js';
@@ -44,8 +47,28 @@ export async function handleTerminalRoutes(
     const name = typeof body.name === 'string' ? body.name.trim() : undefined;
     const cols = typeof body.cols === 'number' ? body.cols : undefined;
     const rows = typeof body.rows === 'number' ? body.rows : undefined;
+    let cwd: string | undefined;
+    if (typeof body.cwd === 'string' && body.cwd.trim()) {
+      const resolvedCwd = resolveWorkspaceRelativePath(workspaceRoot, body.cwd.trim());
+      if (!resolvedCwd) {
+        sendJson(res, 403, { error: 'Terminal working directory must stay inside the workspace.' });
+        return true;
+      }
+      try {
+        const st = fs.lstatSync(resolvedCwd);
+        if (st.isSymbolicLink()) {
+          sendJson(res, 403, { error: 'Symlink directories are not allowed as terminal cwd.' });
+          return true;
+        }
+        cwd = st.isDirectory() ? resolvedCwd : path.dirname(resolvedCwd);
+      } catch {
+        sendJson(res, 404, { error: 'Requested terminal directory was not found.' });
+        return true;
+      }
+    }
     const session = ptyTerminalManager.openSession({
       workspaceRoot,
+      cwd,
       shell,
       name,
       origin: 'user',

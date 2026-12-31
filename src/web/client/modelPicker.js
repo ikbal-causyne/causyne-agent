@@ -30,6 +30,8 @@ export async function loadHealth() {
     state.activeModel = data.model || 'default';
     state.workspaceRoot = data.workspaceRoot || '';
     state.previewBaseUrl = data.previewBaseUrl || '';
+    state.hostPlatform = data.platform || '';
+    state.desktopCapabilities = data.desktopCapabilities ?? null;
     dom.wsNameEl.textContent = data.workspaceName || 'Workspace';
     dom.wsNameEl.title = data.workspaceRoot || data.workspaceName || 'Workspace';
     if (data.updateNotice?.kind === 'available' && data.updateNotice.latest) {

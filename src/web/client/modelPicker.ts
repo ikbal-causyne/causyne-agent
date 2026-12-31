@@ -1,6 +1,7 @@
 import { announceAlert, announceStatus, dom } from './dom.js';
 import { apiUrl, authHeaders, state } from './state.js';
 import { closeAllPopovers, positionPopover } from './studioShell.js';
+import type { HostDesktopCapabilities } from './osShortcuts.js';
 import { setStartWorkspaceLabel } from './studioStart.js';
 import { reloadSearchPrefsForWorkspace } from './fileTreePanel.js';
 import type { AssistantTurnHandle, ModelPickerItem, ModelsResponse } from './types.js';
@@ -36,6 +37,8 @@ export async function loadHealth(): Promise<void> {
     workspaceRoot?: string;
     workspaceName?: string;
     previewBaseUrl?: string;
+    platform?: string;
+    desktopCapabilities?: HostDesktopCapabilities | null;
     version?: string;
     updateNotice?: { kind: 'available'; current: string; latest: string } | null;
   } | null;
@@ -47,6 +50,8 @@ export async function loadHealth(): Promise<void> {
   state.activeModel = data.model || 'default';
   state.workspaceRoot = data.workspaceRoot || '';
   state.previewBaseUrl = data.previewBaseUrl || '';
+  state.hostPlatform = data.platform || '';
+  state.desktopCapabilities = data.desktopCapabilities ?? null;
   dom.wsNameEl.textContent = data.workspaceName || 'Workspace';
   dom.wsNameEl.title = data.workspaceRoot || data.workspaceName || 'Workspace';
   if (data.updateNotice?.kind === 'available' && data.updateNotice.latest) {

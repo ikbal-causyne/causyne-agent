@@ -9,6 +9,7 @@ import {
 } from '../../agent/workspaceBoundary.js';
 import { isIgnoredByCausyneIgnore } from '../../ignoreRules.js';
 import { parseUnifiedDiff } from '../../diffReview.js';
+import { inferMediaMimeType } from './mediaTypes.js';
 
 export const MAX_FILE_READ_BYTES = 2 * 1024 * 1024;
 export const MAX_RAW_FILE_BYTES = 24 * 1024 * 1024;
@@ -86,6 +87,8 @@ const MIME_BY_EXT: Readonly<Record<string, string>> = {
 };
 
 export function inferSafeMimeType(filePath: string): string {
+  const mediaMime = inferMediaMimeType(filePath);
+  if (mediaMime) return mediaMime;
   const ext = path.extname(filePath).toLowerCase();
   return MIME_BY_EXT[ext] ?? 'application/octet-stream';
 }

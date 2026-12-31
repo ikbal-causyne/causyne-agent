@@ -36,6 +36,22 @@ import { SAFE_SESSION_ID_RE, readJsonBody, sendJson } from './security.js';
 import { parseAfterSeq } from './eventBus.js';
 import { extractIdempotencyKey, hashIdempotencyPayload } from './idempotencyLedger.js';
 import {
+  MAX_MEDIA_STREAM_BYTES,
+  buildContentDisposition,
+  isStreamableMediaExtension,
+  parseByteRangeHeader
+} from './mediaTypes.js';
+import { probeMediaFileMetadata } from './mediaProbe.js';
+import {
+  assertVerifiedWorkspaceTarget,
+  listOpenWithApplications,
+  moveWorkspaceTargetToTrash,
+  openWorkspaceTargetInDefaultApp,
+  openWorkspaceTargetWithApp,
+  revealWorkspaceTargetInOS,
+  validateWorkspaceEntryName
+} from './nativeFileActions.js';
+import {
   DEFAULT_SEARCH_EXCLUDES,
   MAX_FILE_READ_BYTES,
   MAX_FILE_WRITE_BYTES,
@@ -666,7 +682,7 @@ export async function handleWorkspaceRoutes(
     return true;
   }
 
-  if (req.method === 'GET' && pathname === '/api/file/raw') {
+  if ((req.method === 'GET' || req.method === 'HEAD') && pathname === '/api/file/raw') {
     const rel = parsedUrl.searchParams.get('path') || '';
     const abs = resolveWorkspaceRelativePath(workspaceRoot, rel);
     if (!abs) {
@@ -682,20 +698,59 @@ export async function handleWorkspaceRoutes(
       sendJson(res, 403, { error: 'Only regular workspace files can be streamed.' });
       return true;
     }
-    if (stat.size > MAX_RAW_FILE_BYTES) {
-      sendJson(res, 413, { error: `File exceeds ${formatByteSize(MAX_RAW_FILE_BYTES)} raw preview limit.` });
+    const isDownload = parsedUrl.searchParams.get('download') === '1';
+    const isMedia = isStreamableMediaExtension(abs);
+    const maxAllowedBytes = (isDownload || isMedia) ? MAX_MEDIA_STREAM_BYTES : MAX_RAW_FILE_BYTES;
+    if (stat.size > maxAllowedBytes) {
+      sendJson(res, 413, { error: `File exceeds ${formatByteSize(maxAllowedBytes)} raw preview limit.` });
       return true;
     }
     const normRel = path.relative(workspaceRoot, abs).split(path.sep).join('/');
     const mimeType = inferSafeMimeType(normRel);
-    const buf = fs.readFileSync(abs);
-    res.statusCode = 200;
     res.setHeader('Content-Type', mimeType);
-    res.setHeader('Content-Length', String(buf.length));
     res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+    res.setHeader('Accept-Ranges', 'bytes');
     res.setHeader('X-File-Version', fileVersionTag(stat));
     res.setHeader('X-File-Size', String(stat.size));
-    res.end(buf);
+    if (isDownload) {
+      res.setHeader('Content-Disposition', buildContentDisposition('attachment', path.basename(abs)));
+    }
+
+    const rangeResult = parseByteRangeHeader(req.headers.range, stat.size);
+    if (rangeResult.kind === 'unsatisfiable') {
+      res.statusCode = 416;
+      res.setHeader('Content-Range', `bytes */${stat.size}`);
+      res.end();
+      return true;
+    }
+
+    let streamOpts: { start?: number; end?: number } | undefined;
+    if (rangeResult.kind === 'valid') {
+      res.statusCode = 206;
+      res.setHeader('Content-Range', `bytes ${rangeResult.start}-${rangeResult.end}/${stat.size}`);
+      res.setHeader('Content-Length', String(rangeResult.length));
+      streamOpts = { start: rangeResult.start, end: rangeResult.end };
+    } else {
+      res.statusCode = 200;
+      res.setHeader('Content-Length', String(stat.size));
+    }
+
+    if (req.method === 'HEAD') {
+      res.end();
+      return true;
+    }
+
+    const stream = streamOpts
+      ? fs.createReadStream(abs, streamOpts)
+      : fs.createReadStream(abs);
+    res.on('close', () => {
+      if (!stream.destroyed) stream.destroy();
+    });
+    stream.on('error', () => {
+      if (!res.headersSent) res.statusCode = 500;
+      if (!res.writableEnded) res.end();
+    });
+    stream.pipe(res);
     return true;
   }
 
@@ -791,6 +846,268 @@ export async function handleWorkspaceRoutes(
       totalBytes: packed.totalBytes,
       html: packed.html
     });
+    return true;
+  }
+
+  if (req.method === 'GET' && pathname === '/api/file/media-meta') {
+    const rel = parsedUrl.searchParams.get('path') || '';
+    const verified = assertVerifiedWorkspaceTarget(workspaceRoot, rel);
+    if (!verified.ok) {
+      sendJson(res, verified.status, { error: verified.error });
+      return true;
+    }
+    if (!verified.stat.isFile()) {
+      sendJson(res, 400, { error: 'Media inspection requires a regular file.' });
+      return true;
+    }
+    const meta = await probeMediaFileMetadata(verified.absPath, verified.stat);
+    const normRel = path.relative(workspaceRoot, verified.absPath).split(path.sep).join('/');
+    sendJson(res, 200, { ok: true, path: normRel, ...meta });
+    return true;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/file/reveal') {
+    const body = await readJsonBody(req);
+    const rel = typeof body.path === 'string' ? body.path : '';
+    const verified = assertVerifiedWorkspaceTarget(workspaceRoot, rel);
+    if (!verified.ok) {
+      sendJson(res, verified.status, { error: verified.error });
+      return true;
+    }
+    const outcome = await revealWorkspaceTargetInOS(verified.absPath, verified.stat.isDirectory());
+    if (!outcome.ok) {
+      sendJson(res, 400, { error: outcome.error });
+      return true;
+    }
+    auditLog.log({ event: 'skybridge_file_reveal', path: rel });
+    sendJson(res, 200, { ok: true, path: path.relative(workspaceRoot, verified.absPath).split(path.sep).join('/') });
+    return true;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/file/open-external') {
+    const body = await readJsonBody(req);
+    const rel = typeof body.path === 'string' ? body.path : '';
+    const verified = assertVerifiedWorkspaceTarget(workspaceRoot, rel);
+    if (!verified.ok) {
+      sendJson(res, verified.status, { error: verified.error });
+      return true;
+    }
+    const outcome = await openWorkspaceTargetInDefaultApp(verified.absPath, verified.stat.isDirectory());
+    if (!outcome.ok) {
+      sendJson(res, outcome.status ?? 400, { error: outcome.error });
+      return true;
+    }
+    auditLog.log({ event: 'skybridge_file_open_external', path: rel });
+    sendJson(res, 200, { ok: true, path: path.relative(workspaceRoot, verified.absPath).split(path.sep).join('/') });
+    return true;
+  }
+
+  if (req.method === 'GET' && pathname === '/api/file/open-with') {
+    const rel = parsedUrl.searchParams.get('path') || '';
+    const verified = assertVerifiedWorkspaceTarget(workspaceRoot, rel);
+    if (!verified.ok) {
+      sendJson(res, verified.status, { error: verified.error });
+      return true;
+    }
+    const apps = await listOpenWithApplications(verified.absPath);
+    sendJson(res, 200, {
+      ok: true,
+      path: path.relative(workspaceRoot, verified.absPath).split(path.sep).join('/'),
+      apps: apps.map((a) => ({ id: a.id, name: a.name, isDefault: Boolean(a.isDefault) }))
+    });
+    return true;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/file/open-with') {
+    const body = await readJsonBody(req);
+    const rel = typeof body.path === 'string' ? body.path : '';
+    const appId = typeof body.appId === 'string' ? body.appId : '';
+    const verified = assertVerifiedWorkspaceTarget(workspaceRoot, rel);
+    if (!verified.ok) {
+      sendJson(res, verified.status, { error: verified.error });
+      return true;
+    }
+    const outcome = await openWorkspaceTargetWithApp(verified.absPath, verified.stat.isDirectory(), appId);
+    if (!outcome.ok) {
+      sendJson(res, outcome.status ?? 400, { error: outcome.error });
+      return true;
+    }
+    auditLog.log({ event: 'skybridge_file_open_with', path: rel, appId });
+    sendJson(res, 200, { ok: true, path: path.relative(workspaceRoot, verified.absPath).split(path.sep).join('/'), appId });
+    return true;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/file/rename') {
+    const body = await readJsonBody(req);
+    const rel = typeof body.path === 'string' ? body.path : '';
+    const rawNewName = typeof body.newName === 'string' ? body.newName : '';
+    const verified = assertVerifiedWorkspaceTarget(workspaceRoot, rel);
+    if (!verified.ok) {
+      sendJson(res, verified.status, { error: verified.error });
+      return true;
+    }
+    const physRoot = physicalPath(workspaceRoot);
+    if (!physRoot || physicalPath(verified.absPath) === physRoot) {
+      sendJson(res, 403, { error: 'Cannot rename the workspace root directory.' });
+      return true;
+    }
+    const nameCheck = validateWorkspaceEntryName(rawNewName);
+    if (!nameCheck.ok) {
+      sendJson(res, 400, { error: nameCheck.error });
+      return true;
+    }
+    const destAbs = path.join(path.dirname(verified.absPath), nameCheck.name);
+    if (!isWithinPhysicalPath(destAbs, physRoot) || isIgnoredByCausyneIgnore(destAbs, workspaceRoot, false)) {
+      sendJson(res, 403, { error: 'Destination path is not permitted in this workspace.' });
+      return true;
+    }
+    const sameCaseInsensitive = destAbs.toLowerCase() === verified.absPath.toLowerCase();
+    if (destAbs !== verified.absPath && !sameCaseInsensitive && fs.existsSync(destAbs)) {
+      sendJson(res, 409, { error: `An item named "${nameCheck.name}" already exists.` });
+      return true;
+    }
+    if (destAbs !== verified.absPath) {
+      fs.renameSync(verified.absPath, destAbs);
+    }
+    const oldPath = path.relative(workspaceRoot, verified.absPath).split(path.sep).join('/');
+    const newPath = path.relative(workspaceRoot, destAbs).split(path.sep).join('/');
+    auditLog.log({ event: 'skybridge_file_rename', oldPath, newPath });
+    sendJson(res, 200, { ok: true, oldPath, newPath });
+    return true;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/file/copy') {
+    const body = await readJsonBody(req);
+    const sourceRel = typeof body.sourcePath === 'string' ? body.sourcePath : '';
+    const targetDirRel = typeof body.targetDir === 'string' ? body.targetDir.trim() : '';
+    const mode = body.mode === 'move' ? 'move' : body.mode === 'duplicate' ? 'duplicate' : 'copy';
+    const source = assertVerifiedWorkspaceTarget(workspaceRoot, sourceRel);
+    if (!source.ok) {
+      sendJson(res, source.status, { error: source.error });
+      return true;
+    }
+    const physRoot = physicalPath(workspaceRoot);
+    if (!physRoot || physicalPath(source.absPath) === physRoot) {
+      sendJson(res, 403, { error: 'Cannot copy or move the workspace root directory.' });
+      return true;
+    }
+    let destDirAbs: string;
+    if (mode === 'duplicate') {
+      destDirAbs = path.dirname(source.absPath);
+    } else if (!targetDirRel) {
+      destDirAbs = physRoot;
+    } else {
+      const targetDir = assertVerifiedWorkspaceTarget(workspaceRoot, targetDirRel);
+      if (!targetDir.ok) {
+        sendJson(res, targetDir.status, { error: targetDir.error });
+        return true;
+      }
+      destDirAbs = targetDir.stat.isDirectory() ? targetDir.absPath : path.dirname(targetDir.absPath);
+    }
+    if (source.stat.isDirectory()) {
+      const srcPhys = physicalPath(source.absPath);
+      const dstPhys = physicalPath(destDirAbs);
+      if (!srcPhys || !dstPhys || dstPhys === srcPhys || dstPhys.startsWith(`${srcPhys}${path.sep}`)) {
+        sendJson(res, 400, { error: 'Cannot copy or move a folder inside itself.' });
+        return true;
+      }
+    }
+    const baseName = path.basename(source.absPath);
+    const ext = source.stat.isDirectory() ? '' : path.extname(baseName);
+    const stem = ext ? baseName.slice(0, -ext.length) : baseName;
+    let candidateName = baseName;
+    let destAbs = path.join(destDirAbs, candidateName);
+    if (mode === 'move') {
+      if (destAbs !== source.absPath && fs.existsSync(destAbs)) {
+        sendJson(res, 409, { error: `An item named "${baseName}" already exists in the destination.` });
+        return true;
+      }
+    } else {
+      let attempt = 0;
+      while ((mode === 'duplicate' && attempt === 0) || fs.existsSync(destAbs)) {
+        attempt += 1;
+        if (attempt > 99) {
+          sendJson(res, 409, { error: 'Too many copies already exist in the destination folder.' });
+          return true;
+        }
+        candidateName = attempt === 1 ? `${stem} copy${ext}` : `${stem} copy ${attempt}${ext}`;
+        destAbs = path.join(destDirAbs, candidateName);
+      }
+    }
+    if (!isWithinPhysicalPath(destAbs, physRoot) || isIgnoredByCausyneIgnore(destAbs, workspaceRoot, false)) {
+      sendJson(res, 403, { error: 'Destination path is not permitted in this workspace.' });
+      return true;
+    }
+    if (mode === 'move') {
+      if (destAbs !== source.absPath) fs.renameSync(source.absPath, destAbs);
+    } else if (source.stat.isFile()) {
+      fs.copyFileSync(source.absPath, destAbs);
+    } else {
+      const copyLimits = { entries: 0, bytes: 0 };
+      const copyTreeBounded = (srcDir: string, dstDir: string): void => {
+        fs.mkdirSync(dstDir, { recursive: true });
+        for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+          copyLimits.entries += 1;
+          if (copyLimits.entries > 500) {
+            throw new Error('Folder copy limit exceeded (max 500 entries).');
+          }
+          const srcChild = path.join(srcDir, entry.name);
+          const dstChild = path.join(dstDir, entry.name);
+          const st = fs.lstatSync(srcChild);
+          if (st.isSymbolicLink()) continue;
+          if (st.isDirectory()) {
+            copyTreeBounded(srcChild, dstChild);
+          } else if (st.isFile()) {
+            copyLimits.bytes += st.size;
+            if (copyLimits.bytes > 512 * 1024 * 1024) {
+              throw new Error('Folder copy size limit exceeded (max 512 MiB).');
+            }
+            fs.copyFileSync(srcChild, dstChild);
+          }
+        }
+      };
+      copyTreeBounded(source.absPath, destAbs);
+    }
+    const oldPath = path.relative(workspaceRoot, source.absPath).split(path.sep).join('/');
+    const newPath = path.relative(workspaceRoot, destAbs).split(path.sep).join('/');
+    auditLog.log({ event: 'skybridge_file_copy_move', mode, oldPath, newPath });
+    sendJson(res, 200, { ok: true, mode, oldPath, newPath });
+    return true;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/file/delete') {
+    const body = await readJsonBody(req);
+    const rel = typeof body.path === 'string' ? body.path : '';
+    const mode = body.mode === 'permanent' ? 'permanent' : 'trash';
+    const confirmPermanent = body.confirmPermanent === true;
+    const verified = assertVerifiedWorkspaceTarget(workspaceRoot, rel);
+    if (!verified.ok) {
+      sendJson(res, verified.status, { error: verified.error });
+      return true;
+    }
+    const physRoot = physicalPath(workspaceRoot);
+    if (!physRoot || physicalPath(verified.absPath) === physRoot) {
+      sendJson(res, 403, { error: 'Cannot delete the workspace root directory.' });
+      return true;
+    }
+    const normRel = path.relative(workspaceRoot, verified.absPath).split(path.sep).join('/');
+    if (mode === 'trash') {
+      const outcome = await moveWorkspaceTargetToTrash(verified.absPath, verified.stat.isDirectory());
+      if (!outcome.ok) {
+        sendJson(res, 422, { ok: false, code: 'trash-unavailable', error: outcome.error });
+        return true;
+      }
+      auditLog.log({ event: 'skybridge_file_trash', path: normRel });
+      sendJson(res, 200, { ok: true, path: normRel, trashed: true });
+      return true;
+    }
+    if (!confirmPermanent) {
+      sendJson(res, 400, { error: 'Permanent deletion requires explicit confirmation.' });
+      return true;
+    }
+    fs.rmSync(verified.absPath, { recursive: verified.stat.isDirectory(), force: false });
+    auditLog.log({ event: 'skybridge_file_delete_permanent', path: normRel });
+    sendJson(res, 200, { ok: true, path: normRel, trashed: false });
     return true;
   }
 

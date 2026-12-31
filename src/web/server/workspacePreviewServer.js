@@ -5,6 +5,7 @@ import path from 'node:path';
 import { isPhysicalPathAllowed } from '../../agent/workspaceBoundary.js';
 import { isIgnoredByCausyneIgnore } from '../../ignoreRules.js';
 import { MAX_RAW_FILE_BYTES, resolveWorkspaceRelativePath } from './workspaceFiles.js';
+import { MAX_MEDIA_STREAM_BYTES, inferMediaMimeType, isStreamableMediaExtension, parseByteRangeHeader } from './mediaTypes.js';
 const PREVIEW_MIME_TYPES = {
     '.html': 'text/html; charset=utf-8',
     '.htm': 'text/html; charset=utf-8',
@@ -274,14 +275,16 @@ export async function startWorkspacePreviewServer(options) {
                 res.end('File is excluded from workspace preview.');
                 return;
             }
-            if (stat.size > MAX_RAW_FILE_BYTES) {
+            const ext = path.extname(absTarget).toLowerCase();
+            const isMedia = isStreamableMediaExtension(ext);
+            const maxAllowedBytes = isMedia ? MAX_MEDIA_STREAM_BYTES : MAX_RAW_FILE_BYTES;
+            if (stat.size > maxAllowedBytes) {
                 res.statusCode = 413;
                 res.setHeader('Content-Type', 'text/plain; charset=utf-8');
                 res.end('File exceeds preview size cap.');
                 return;
             }
-            const ext = path.extname(absTarget).toLowerCase();
-            const contentType = PREVIEW_MIME_TYPES[ext] || 'application/octet-stream';
+            const contentType = inferMediaMimeType(ext) || PREVIEW_MIME_TYPES[ext] || 'application/octet-stream';
             const wantInspector = (ext === '.html' || ext === '.htm') && parsed.searchParams.get('_inspect') === '1';
             if (wantInspector && req.method === 'GET' && stat.size <= 2 * 1024 * 1024) {
                 const rawHtml = fs.readFileSync(absTarget, 'utf8');
@@ -293,14 +296,39 @@ export async function startWorkspacePreviewServer(options) {
                 res.end(bodyBuf);
                 return;
             }
-            res.statusCode = 200;
             res.setHeader('Content-Type', contentType);
-            res.setHeader('Content-Length', String(stat.size));
+            res.setHeader('Accept-Ranges', 'bytes');
+            res.setHeader('ETag', `W/"${stat.size}-${Math.trunc(stat.mtimeMs)}"`);
+            res.setHeader('Last-Modified', stat.mtime.toUTCString());
+            const rangeResult = parseByteRangeHeader(req.headers.range, stat.size);
+            if (rangeResult.kind === 'unsatisfiable') {
+                res.statusCode = 416;
+                res.setHeader('Content-Range', `bytes */${stat.size}`);
+                res.end();
+                return;
+            }
+            let streamOpts;
+            if (rangeResult.kind === 'valid') {
+                res.statusCode = 206;
+                res.setHeader('Content-Range', `bytes ${rangeResult.start}-${rangeResult.end}/${stat.size}`);
+                res.setHeader('Content-Length', String(rangeResult.length));
+                streamOpts = { start: rangeResult.start, end: rangeResult.end };
+            }
+            else {
+                res.statusCode = 200;
+                res.setHeader('Content-Length', String(stat.size));
+            }
             if (req.method === 'HEAD') {
                 res.end();
                 return;
             }
-            const stream = fs.createReadStream(absTarget);
+            const stream = streamOpts
+                ? fs.createReadStream(absTarget, streamOpts)
+                : fs.createReadStream(absTarget);
+            res.on('close', () => {
+                if (!stream.destroyed)
+                    stream.destroy();
+            });
             stream.on('error', () => {
                 if (!res.headersSent)
                     res.statusCode = 500;
@@ -316,7 +344,8 @@ export async function startWorkspacePreviewServer(options) {
             res.end(code === 'ENOENT' ? 'File not found.' : 'Preview unavailable.');
         }
     });
-    server.requestTimeout = 30_000;
+    // Allow long-lived Range media playback without mid-stream 30s aborts while keeping header timeouts strict.
+    server.requestTimeout = 0;
     server.headersTimeout = 15_000;
     server.keepAliveTimeout = 15_000;
     await new Promise((resolve, reject) => {

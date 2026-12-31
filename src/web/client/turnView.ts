@@ -30,6 +30,14 @@ import {
   type CumulativeProseState
 } from './validators.js';
 import { renderMarkdownInto } from './markdown.js';
+import {
+  isImagePreviewPath,
+  isMarkdownPreviewPath,
+  isMediaPreviewPath,
+  isPdfPreviewPath,
+  isTablePreviewPath
+} from './fileIcons.js';
+import { openAdaptiveFileContextMenu } from './fileContextMenu.js';
 import { createStreamSmoother, type StreamSmoother } from './streamSmoother.js';
 import {
   buildArtifactDeckSurface,
@@ -948,7 +956,12 @@ export function createAssistantTurn(
   }
 
   function isPreviewableArtifactPath(relPath: string): boolean {
-    return /\.(?:html?|svg|md|markdown|mdx)$/i.test(relPath);
+    return isHtmlOrSvgPath(relPath)
+      || isMarkdownPreviewPath(relPath)
+      || isImagePreviewPath(relPath)
+      || isPdfPreviewPath(relPath)
+      || isTablePreviewPath(relPath)
+      || isMediaPreviewPath(relPath);
   }
 
   async function handleSurfaceAction(ctx: UiActionDispatchContext): Promise<void> {
@@ -980,6 +993,15 @@ export function createAssistantTurn(
       } else {
         await callbacks.openFile(target, undefined, 'preview');
       }
+      return;
+    }
+    if (ctx.action === 'open_file_menu') {
+      const target = String(ctx.args.path || '').trim();
+      if (!target) return;
+      const rect = ctx.triggerEl?.getBoundingClientRect();
+      const x = rect ? rect.left : Math.round(window.innerWidth / 2);
+      const y = rect ? rect.bottom + 4 : Math.round(window.innerHeight / 2);
+      openAdaptiveFileContextMenu({ path: target, source: 'artifact' }, x, y);
       return;
     }
     if (ctx.action === 'open_browser_url') {

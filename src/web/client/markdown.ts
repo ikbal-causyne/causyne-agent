@@ -1,4 +1,6 @@
 import { copyText } from './dom.js';
+import { createFileIconSvg } from './fileIcons.js';
+import { openAdaptiveFileContextMenu } from './fileContextMenu.js';
 import { state } from './state.js';
 import { parseWorkspaceFileHref } from './validators.js';
 import {
@@ -50,15 +52,8 @@ export function createInlineFileChip(label: string, fileInfo: WorkspaceFileHrefI
   btn.type = 'button';
   btn.className = `md-file-chip${fileInfo.relPath ? '' : ' is-static'}`;
   btn.title = fileInfo.fullPath + fileInfo.lineBadge;
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  svg.setAttribute('viewBox', '0 0 24 24');
-  const p1 = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-  p1.setAttribute('d', 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z');
-  const p2 = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
-  p2.setAttribute('points', '14 2 14 8 20 8');
-  svg.appendChild(p1);
-  svg.appendChild(p2);
-  btn.appendChild(svg);
+  const iconTarget = fileInfo.relPath || fileInfo.fullPath;
+  btn.appendChild(createFileIconSvg(iconTarget, false, false, 'md-file-chip-icon'));
 
   const nameEl = document.createElement('span');
   nameEl.className = 'md-file-chip-name';
@@ -85,6 +80,22 @@ export function createInlineFileChip(label: string, fileInfo: WorkspaceFileHrefI
       : NaN;
     const lineNum = Number.isInteger(parsedLine) && parsedLine >= 1 ? parsedLine : undefined;
     btn.addEventListener('click', () => { void markdownCallbacks.openFile(targetRel, lineNum); });
+    btn.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const x = e.clientX === 0 && e.clientY === 0 ? btn.getBoundingClientRect().left : e.clientX;
+      const y = e.clientX === 0 && e.clientY === 0 ? btn.getBoundingClientRect().bottom + 4 : e.clientY;
+      openAdaptiveFileContextMenu({ path: targetRel, source: 'chat' }, x, y);
+    });
+    btn.addEventListener('keydown', (e) => {
+      if (e.isComposing || e.repeat) return;
+      if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey)) {
+        e.preventDefault();
+        e.stopPropagation();
+        const r = btn.getBoundingClientRect();
+        openAdaptiveFileContextMenu({ path: targetRel, source: 'chat' }, r.left, r.bottom + 4);
+      }
+    });
   }
   return btn;
 }

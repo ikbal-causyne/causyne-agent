@@ -53,6 +53,7 @@ import {
   sendJson
 } from './security.js';
 import { parseAfterSeq, parseEventScopes } from './eventBus.js';
+import { detectHostDesktopCapabilities } from './nativeFileActions.js';
 import type { SkybridgeContext } from './types.js';
 
 const PROVIDER_KEY_FOR_CATALOG_LABEL: Record<string, string> = {
@@ -93,6 +94,7 @@ export async function handleCoreRoutes(
     const updateNotice = cachedUpdate?.kind === 'available' && cachedUpdate.latest
       ? { kind: 'available' as const, current: cachedUpdate.current, latest: cachedUpdate.latest }
       : null;
+    const desktopCapabilities = detectHostDesktopCapabilities();
     sendJson(res, 200, {
       ok: true,
       version: ctx.version,
@@ -100,6 +102,9 @@ export async function handleCoreRoutes(
       workspaceRoot: ctx.workspaceRoot,
       workspaceName: path.basename(ctx.workspaceRoot),
       previewBaseUrl: ctx.previewBaseUrl,
+      platform: desktopCapabilities.platform,
+      isWsl: desktopCapabilities.isWsl,
+      desktopCapabilities,
       provider: config.provider || 'unconfigured',
       model: config.model || DEFAULT_MODEL_BY_PROVIDER[String(config.provider || '')] || 'default',
       zeroCostReadyCount: readyZeroCost.length,

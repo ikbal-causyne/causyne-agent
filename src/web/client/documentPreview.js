@@ -3,7 +3,10 @@ import { apiUrl, authHeaders, buildWorkspacePreviewUrl, state, toClientWorkspace
 import { isHtmlOrSvgPath, startsWithSvgDocument } from './validators.js';
 import { openPreviewElementComment } from './inlineComments.js';
 import { renderMarkdownInto } from './markdown.js';
-import { createFileIconSvg, fileExtensionOf, isImagePreviewPath, isKnownUnpreviewableBinary, isMarkdownPreviewPath, isPdfPreviewPath, isTablePreviewPath, languageLabelForPath } from './fileIcons.js';
+import { createFileIconSvg, fileExtensionOf, isAudioPreviewPath, isImagePreviewPath, isKnownUnpreviewableBinary, isMarkdownPreviewPath, isPdfPreviewPath, isTablePreviewPath, isVideoPreviewPath, languageLabelForPath } from './fileIcons.js';
+import { mountMediaPlayer, teardownMediaPlayer } from './mediaPlayer.js';
+import { revealActionLabel } from './osShortcuts.js';
+import { openAdaptiveFileContextMenu, triggerOpenWorkspaceTargetDefault, triggerRevealWorkspaceTarget } from './fileContextMenu.js';
 import { jumpAndHighlightCodeLine, renderHighlightedCodeInto } from './codeHighlight.js';
 import { formatShortSize, refreshWorkspaceFileTree, renderAllTrees, revealActiveFileInTree } from './fileTreePanel.js';
 import { openFileTab, openStudio, setStudioTabDynamicTitle } from './studioShell.js';
@@ -46,6 +49,10 @@ function detectDocKind(relPath) {
         return 'svg';
     if (isImagePreviewPath(relPath))
         return 'image';
+    if (isAudioPreviewPath(relPath))
+        return 'audio';
+    if (isVideoPreviewPath(relPath))
+        return 'video';
     if (isTablePreviewPath(relPath))
         return 'table';
     if (isMarkdownPreviewPath(relPath))
@@ -57,7 +64,7 @@ function detectDocKind(relPath) {
     return 'text';
 }
 function defaultModeForKind(kind) {
-    if (kind === 'markdown' || kind === 'html' || kind === 'image' || kind === 'svg' || kind === 'pdf' || kind === 'table' || kind === 'binary') {
+    if (kind === 'markdown' || kind === 'html' || kind === 'image' || kind === 'svg' || kind === 'audio' || kind === 'video' || kind === 'pdf' || kind === 'table' || kind === 'binary') {
         return 'preview';
     }
     return 'code';
@@ -66,7 +73,7 @@ function supportsPreviewMode(kind) {
     return kind !== 'text';
 }
 function supportsCodeAndEdit(kind) {
-    return kind !== 'image' && kind !== 'pdf' && kind !== 'binary';
+    return kind !== 'image' && kind !== 'audio' && kind !== 'video' && kind !== 'pdf' && kind !== 'binary';
 }
 function revokeDocBlob(rec) {
     if (rec.blobUrl) {
@@ -87,6 +94,7 @@ export function disposeDocumentTabState(relPath) {
     if (currentDocPath === rec.path) {
         currentDocPath = null;
         teardownCanvasHtmlFrame();
+        teardownMediaPlayer();
     }
 }
 export function getActiveDocumentPath() {
@@ -353,7 +361,7 @@ export function applyDocPreviewDevice(device, rotated = state.docPreviewRotated)
 export function getCurrentDocumentPath() {
     return currentDocPath || (dom.filePathInput.value || '').trim();
 }
-function hideAllDocViews(preserveHtmlFrame = false) {
+function hideAllDocViews(preserveHtmlFrame = false, preserveMediaStage = false) {
     if (dom.docLoadingView)
         dom.docLoadingView.hidden = true;
     if (dom.docErrorView)
@@ -375,6 +383,11 @@ function hideAllDocViews(preserveHtmlFrame = false) {
         dom.docImageStage.hidden = true;
     if (dom.docPdfFrame)
         dom.docPdfFrame.hidden = true;
+    if (dom.docMediaStage)
+        dom.docMediaStage.hidden = true;
+    if (!preserveMediaStage) {
+        teardownMediaPlayer();
+    }
     if (dom.docTableView)
         dom.docTableView.hidden = true;
     if (dom.docBinaryView)
@@ -403,6 +416,10 @@ function syncHeaderControls(rec) {
         dom.docEditBtn.classList.toggle('active', mode === 'edit');
     if (rec?.kind === 'image' || rec?.kind === 'svg')
         dom.canvasModeBtn.textContent = 'Image';
+    else if (rec?.kind === 'audio')
+        dom.canvasModeBtn.textContent = 'Audio';
+    else if (rec?.kind === 'video')
+        dom.canvasModeBtn.textContent = 'Video';
     else if (rec?.kind === 'table')
         dom.canvasModeBtn.textContent = 'Table';
     else if (rec?.kind === 'pdf')
@@ -420,6 +437,16 @@ function syncHeaderControls(rec) {
         dom.docCopyBtn.hidden = !showCodeEdit;
     if (dom.docAttachBtn)
         dom.docAttachBtn.hidden = !hasPath || Boolean(rec?.isDraftOnly);
+    if (dom.docRevealBtn) {
+        const canReveal = hasPath && !rec?.isDraftOnly && (state.desktopCapabilities ? state.desktopCapabilities.canOpenNative : true);
+        dom.docRevealBtn.hidden = !canReveal;
+        const revLabel = revealActionLabel(state.desktopCapabilities, state.hostPlatform);
+        dom.docRevealBtn.title = revLabel;
+        dom.docRevealBtn.setAttribute('aria-label', revLabel);
+    }
+    if (dom.docMoreBtn) {
+        dom.docMoreBtn.hidden = !hasPath || Boolean(rec?.isDraftOnly);
+    }
     dom.saveFileBtn.hidden = !(mode === 'edit' || rec?.dirty || rec?.isDraftOnly);
     const isHtmlPreview = Boolean(rec?.kind === 'html' && mode === 'preview');
     if (dom.docPreviewBar) {
@@ -524,7 +551,8 @@ function renderHtmlPreviewIntoFrame(rec) {
 }
 export function renderActiveDocument() {
     const rec = currentDocPath ? (openDocs.get(currentDocPath) ?? null) : null;
-    hideAllDocViews();
+    const keepMediaStage = Boolean(rec && !rec.loading && !rec.error && (rec.kind === 'audio' || rec.kind === 'video'));
+    hideAllDocViews(false, keepMediaStage);
     syncHeaderControls(rec);
     if (!rec) {
         dom.fileContentInput.style.display = 'block';
@@ -644,6 +672,32 @@ export function renderActiveDocument() {
         dom.fileStatusEl.textContent = `PDF Document · ${formatShortSize(rec.size)}`;
         return;
     }
+    if (rec.kind === 'audio' || rec.kind === 'video') {
+        if (dom.docMediaStage) {
+            dom.docMediaStage.hidden = false;
+            mountMediaPlayer({
+                container: dom.docMediaStage,
+                relPath: rec.path,
+                kind: rec.kind,
+                size: rec.size,
+                version: rec.version,
+                mimeType: rec.mimeType,
+                onOpenDefault: (p) => { void triggerOpenWorkspaceTargetDefault(p); },
+                onReveal: (p) => { void triggerRevealWorkspaceTarget(p); },
+                onDownload: (p) => { void downloadWorkspaceFile(p); },
+                onOpenContextMenu: (p, anchor) => {
+                    const r = anchor.getBoundingClientRect();
+                    openAdaptiveFileContextMenu({ path: p, source: 'media' }, r.left, r.bottom + 4);
+                },
+                onStatusUpdate: (txt) => {
+                    if (currentDocPath === rec.path)
+                        dom.fileStatusEl.textContent = txt;
+                }
+            });
+        }
+        dom.fileStatusEl.textContent = `${languageLabelForPath(rec.path)}${rec.size ? ` · ${formatShortSize(rec.size)}` : ''}`;
+        return;
+    }
     if (rec.kind === 'table') {
         if (dom.docTableView) {
             dom.docTableView.hidden = false;
@@ -719,8 +773,8 @@ export async function loadDocumentFromDisk(rawRelPath, options = {}) {
     rec.externalChanged = false;
     renderActiveDocument();
     try {
-        // Known unpreviewable binary: stat only, never fetch UTF-8 text
-        if (rec.kind === 'binary') {
+        // Known unpreviewable binary OR streaming audio/video: stat only, never buffer into UTF-8 or RAM
+        if (rec.kind === 'binary' || rec.kind === 'audio' || rec.kind === 'video') {
             const statRes = await fetch(apiUrl(`/api/file/stat?path=${encodeURIComponent(relPath)}`), { headers: authHeaders() }).catch(() => null);
             if (seq !== loadSeq)
                 return;
@@ -736,11 +790,17 @@ export async function loadDocumentFromDisk(rawRelPath, options = {}) {
                     rec.loaded = true;
                 }
             }
+            else if (!statRes) {
+                rec.error = 'Network error checking file.';
+            }
+            else {
+                rec.error = `Could not inspect file (HTTP ${statRes.status}).`;
+            }
             return;
         }
         // Raw binary preview (Image, PDF)
         if (rec.kind === 'image' || rec.kind === 'pdf') {
-            const res = await fetch(apiUrl(`/api/file/raw?path=${encodeURIComponent(relPath)}`), { headers: authHeaders() }).catch(() => null);
+            const res = await fetch(apiUrl(`/api/file/raw?path=${encodeURIComponent(relPath)}&download=1`), { headers: authHeaders() }).catch(() => null);
             if (seq !== loadSeq)
                 return;
             if (!res) {
@@ -1054,7 +1114,7 @@ export async function downloadWorkspaceFile(relPath) {
         triggerBlobDownload(blob, name);
         return;
     }
-    const res = await fetch(apiUrl(`/api/file/raw?path=${encodeURIComponent(relPath)}`), { headers: authHeaders() }).catch(() => null);
+    const res = await fetch(apiUrl(`/api/file/raw?path=${encodeURIComponent(relPath)}&download=1`), { headers: authHeaders() }).catch(() => null);
     if (!res || !res.ok) {
         announceStatus('Download failed.');
         return;
@@ -1096,6 +1156,27 @@ export function bindDocumentPreviewEvents() {
             return;
         copyText(currentDocPath);
         announceStatus(`Copied ${currentDocPath}`);
+    });
+    dom.docPathLabel?.addEventListener('contextmenu', (e) => {
+        if (!currentDocPath)
+            return;
+        const rec = openDocs.get(currentDocPath);
+        if (!rec || rec.isDraftOnly)
+            return;
+        e.preventDefault();
+        e.stopPropagation();
+        openAdaptiveFileContextMenu({ path: currentDocPath, source: 'header' }, e.clientX, e.clientY);
+    });
+    dom.docRevealBtn?.addEventListener('click', () => {
+        if (currentDocPath)
+            void triggerRevealWorkspaceTarget(currentDocPath);
+    });
+    dom.docMoreBtn?.addEventListener('click', (e) => {
+        if (!currentDocPath || !dom.docMoreBtn)
+            return;
+        e.stopPropagation();
+        const r = dom.docMoreBtn.getBoundingClientRect();
+        openAdaptiveFileContextMenu({ path: currentDocPath, source: 'header' }, r.left, r.bottom + 4);
     });
     dom.docWrapBtn?.addEventListener('click', () => {
         const rec = currentDocPath ? openDocs.get(currentDocPath) : null;

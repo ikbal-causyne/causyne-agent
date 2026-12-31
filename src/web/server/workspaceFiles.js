@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { isPhysicalPathAllowed, normalizePathForCompare, physicalPath, toWorkspaceRelativePath } from '../../agent/workspaceBoundary.js';
 import { isIgnoredByCausyneIgnore } from '../../ignoreRules.js';
 import { parseUnifiedDiff } from '../../diffReview.js';
+import { inferMediaMimeType } from './mediaTypes.js';
 export const MAX_FILE_READ_BYTES = 2 * 1024 * 1024;
 export const MAX_RAW_FILE_BYTES = 24 * 1024 * 1024;
 export const MAX_FILE_WRITE_BYTES = 2 * 1024 * 1024;
@@ -46,6 +47,9 @@ const MIME_BY_EXT = {
     '.xml': 'application/xml; charset=utf-8'
 };
 export function inferSafeMimeType(filePath) {
+    const mediaMime = inferMediaMimeType(filePath);
+    if (mediaMime)
+        return mediaMime;
     const ext = path.extname(filePath).toLowerCase();
     return MIME_BY_EXT[ext] ?? 'application/octet-stream';
 }

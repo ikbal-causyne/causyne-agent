@@ -19,6 +19,7 @@ import { LICENSE_ENFORCEMENT_ENABLED, isValidLicensePlan } from '../../licensing
 import { PERMISSION_PRESET_CATALOG, getDefaultPermissionPreset, getSessionPermissionPreset, normalizePermissionPreset, presetToAutonomyMode, setDefaultPermissionPreset, setSessionPermissionPreset } from '../../permissionPresets.js';
 import { SAFE_MODEL_RE, SAFE_PROVIDER_RE, SAFE_SESSION_ID_RE, readJsonBody, sendJson } from './security.js';
 import { parseAfterSeq, parseEventScopes } from './eventBus.js';
+import { detectHostDesktopCapabilities } from './nativeFileActions.js';
 const PROVIDER_KEY_FOR_CATALOG_LABEL = {
     'DeepSeek': 'deepseek',
     'Qwen': 'qwen',
@@ -50,6 +51,7 @@ export async function handleCoreRoutes(req, res, parsedUrl, ctx) {
         const updateNotice = cachedUpdate?.kind === 'available' && cachedUpdate.latest
             ? { kind: 'available', current: cachedUpdate.current, latest: cachedUpdate.latest }
             : null;
+        const desktopCapabilities = detectHostDesktopCapabilities();
         sendJson(res, 200, {
             ok: true,
             version: ctx.version,
@@ -57,6 +59,9 @@ export async function handleCoreRoutes(req, res, parsedUrl, ctx) {
             workspaceRoot: ctx.workspaceRoot,
             workspaceName: path.basename(ctx.workspaceRoot),
             previewBaseUrl: ctx.previewBaseUrl,
+            platform: desktopCapabilities.platform,
+            isWsl: desktopCapabilities.isWsl,
+            desktopCapabilities,
             provider: config.provider || 'unconfigured',
             model: config.model || DEFAULT_MODEL_BY_PROVIDER[String(config.provider || '')] || 'default',
             zeroCostReadyCount: readyZeroCost.length,

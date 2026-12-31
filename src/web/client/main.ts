@@ -16,6 +16,7 @@ import {
   closeAllPopovers,
   closeFocusedStudioTab,
   closeStudio,
+  closeStudioTab,
   configureStudioTabHandlers,
   endStudioResize,
   isStudioResizing,
@@ -43,6 +44,9 @@ import {
   loadTerminalSessions,
   openNewTerminalSession
 } from './terminalPanel.js';
+import { configureFileContextMenuCallbacks } from './fileContextMenu.js';
+import { downloadWorkspaceFile, openWorkspaceDocument } from './documentPreview.js';
+import { toggleDirectoryFromExternal } from './fileTreePanel.js';
 import {
   bindFilesAndCanvasEvents,
   configureFilesAndCanvasCallbacks,
@@ -195,6 +199,30 @@ function wireModuleCallbacks(): void {
     attachWorkspaceFile,
     saveCurrentSessionWorkspace,
     refreshDiffIfOpen: () => { if (isStudioTabVisible('diff')) void loadDiff(); }
+  });
+  configureFileContextMenuCallbacks({
+    openFile: (relPath, opts) => openWorkspaceDocument(relPath, opts),
+    attachWorkspaceFile,
+    downloadWorkspaceFile,
+    openTerminalInDir: async (relDir) => {
+      openStudio('terminal');
+      await openNewTerminalSession(undefined, relDir);
+      focusActiveTerminal();
+    },
+    toggleFolder: (dirPath) => toggleDirectoryFromExternal(dirPath),
+    onFileMutated: async (ev) => {
+      if ((ev.kind === 'delete' || ev.kind === 'rename' || ev.kind === 'move') && ev.oldPath) {
+        const oldTab = makeFileTabId(ev.oldPath);
+        if (state.studioOpenTabs.includes(oldTab)) {
+          closeStudioTab(oldTab);
+        }
+        if ((ev.kind === 'rename' || ev.kind === 'move') && ev.newPath) {
+          await openWorkspaceDocument(ev.newPath);
+        }
+      }
+      await loadFiles(state.currentDir, dom.fileFilterEl.value || '');
+      if (isStudioTabVisible('diff')) void loadDiff();
+    }
   });
   configureDiffPanelCallbacks({
     openFile,

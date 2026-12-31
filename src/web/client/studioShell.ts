@@ -32,7 +32,9 @@ export interface StudioContextMenuItem {
   readonly danger?: boolean;
   readonly disabled?: boolean;
   readonly separatorBefore?: boolean;
-  readonly onSelect: () => void;
+  readonly checked?: boolean;
+  readonly submenu?: readonly StudioContextMenuItem[] | (() => Promise<readonly StudioContextMenuItem[]>);
+  readonly onSelect?: () => void;
 }
 
 export interface StudioTabHandlers {
@@ -86,8 +88,226 @@ export function configureStudioTabHandlers(handlers: StudioTabHandlers): void {
 
 let contextMenuReturnFocus: HTMLElement | null = null;
 let contextMenuKeyBound = false;
+let studioSubmenuEl: HTMLDivElement | null = null;
+let submenuCloseTimer: number | null = null;
+let submenuLoadSeq = 0;
+let activeSubmenuParentBtn: HTMLButtonElement | null = null;
+let lastPointerPos = { x: 0, y: 0 };
+
+function clearSubmenuTimer(): void {
+  if (submenuCloseTimer !== null) {
+    window.clearTimeout(submenuCloseTimer);
+    submenuCloseTimer = null;
+  }
+}
+
+function closeStudioSubmenu(): void {
+  clearSubmenuTimer();
+  submenuLoadSeq += 1;
+  if (activeSubmenuParentBtn) {
+    activeSubmenuParentBtn.setAttribute('aria-expanded', 'false');
+    activeSubmenuParentBtn.classList.remove('is-submenu-open');
+    activeSubmenuParentBtn = null;
+  }
+  if (studioSubmenuEl) {
+    studioSubmenuEl.remove();
+    studioSubmenuEl = null;
+  }
+}
+
+function isPointHeadingTowardSubmenu(px: number, py: number, subRect: DOMRect): boolean {
+  const dx = px - lastPointerPos.x;
+  const targetOnRight = subRect.left >= lastPointerPos.x - 4;
+  if (targetOnRight && dx <= 0) return false;
+  if (!targetOnRight && dx >= 0) return false;
+  return py >= subRect.top - 28 && py <= subRect.bottom + 28;
+}
+
+function renderContextMenuItemsInto(
+  container: HTMLElement,
+  items: readonly StudioContextMenuItem[],
+  isSubmenu: boolean
+): void {
+  container.textContent = '';
+  const supportsHover = typeof window !== 'undefined' && window.matchMedia('(any-hover: hover)').matches;
+  for (const item of items) {
+    if (item.separatorBefore && container.childElementCount > 0) {
+      const sep = document.createElement('div');
+      sep.className = 'studio-ctx-sep';
+      sep.setAttribute('role', 'separator');
+      container.appendChild(sep);
+    }
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `studio-ctx-item${item.danger ? ' danger' : ''}${item.submenu ? ' has-submenu' : ''}`;
+    btn.setAttribute('role', 'menuitem');
+    btn.disabled = Boolean(item.disabled);
+    const hasSubmenu = Boolean(item.submenu && !isSubmenu);
+    if (hasSubmenu) {
+      btn.setAttribute('aria-haspopup', 'menu');
+      btn.setAttribute('aria-expanded', 'false');
+    }
+
+    const leftSpan = document.createElement('span');
+    leftSpan.className = 'studio-ctx-label';
+    if (item.checked) {
+      const chk = document.createElement('span');
+      chk.className = 'studio-ctx-check';
+      chk.textContent = '✓';
+      chk.setAttribute('aria-hidden', 'true');
+      leftSpan.appendChild(chk);
+    }
+    const txt = document.createElement('span');
+    txt.textContent = item.label;
+    leftSpan.appendChild(txt);
+    btn.appendChild(leftSpan);
+
+    if (hasSubmenu) {
+      const chev = document.createElement('span');
+      chev.className = 'studio-ctx-chevron';
+      chev.textContent = '›';
+      chev.setAttribute('aria-hidden', 'true');
+      btn.appendChild(chev);
+    } else if (item.shortcut) {
+      const kbd = document.createElement('span');
+      kbd.className = 'studio-ctx-kbd';
+      kbd.dir = 'ltr';
+      kbd.textContent = item.shortcut;
+      btn.appendChild(kbd);
+    }
+
+    const openSub = (focusFirst: boolean): void => {
+      if (!item.submenu || item.disabled) return;
+      clearSubmenuTimer();
+      openStudioSubmenuForButton(btn, item.submenu, focusFirst);
+    };
+
+    if (!isSubmenu && supportsHover) {
+      btn.addEventListener('pointerenter', () => {
+        if (hasSubmenu) {
+          openSub(false);
+        } else if (studioSubmenuEl) {
+          const rect = studioSubmenuEl.getBoundingClientRect();
+          clearSubmenuTimer();
+          const grace = isPointHeadingTowardSubmenu(lastPointerPos.x, lastPointerPos.y, rect) ? 280 : 120;
+          submenuCloseTimer = window.setTimeout(() => {
+            closeStudioSubmenu();
+          }, grace);
+        }
+      });
+    }
+
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (item.disabled) return;
+      if (hasSubmenu) {
+        openSub(true);
+        return;
+      }
+      closeStudioContextMenu();
+      item.onSelect?.();
+    });
+
+    if (hasSubmenu) {
+      btn.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          e.stopPropagation();
+          openSub(true);
+        }
+      });
+    }
+
+    container.appendChild(btn);
+  }
+}
+
+function positionSubmenuPanel(panel: HTMLDivElement, parentBtn: HTMLButtonElement): void {
+  const parentRect = parentBtn.getBoundingClientRect();
+  const pw = panel.offsetWidth || 210;
+  const ph = panel.offsetHeight || 120;
+  const gap = 4;
+  const pad = 10;
+  let left = parentRect.right + gap;
+  if (left + pw > window.innerWidth - pad) {
+    left = Math.max(pad, parentRect.left - pw - gap);
+  }
+  const top = Math.max(pad, Math.min(window.innerHeight - ph - pad, parentRect.top - 5));
+  panel.style.left = `${Math.round(left)}px`;
+  panel.style.top = `${Math.round(top)}px`;
+}
+
+function openStudioSubmenuForButton(
+  parentBtn: HTMLButtonElement,
+  source: readonly StudioContextMenuItem[] | (() => Promise<readonly StudioContextMenuItem[]>),
+  focusFirst: boolean
+): void {
+  if (activeSubmenuParentBtn === parentBtn && studioSubmenuEl) {
+    if (focusFirst) {
+      studioSubmenuEl.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus();
+    }
+    return;
+  }
+  closeStudioSubmenu();
+  const seq = ++submenuLoadSeq;
+  activeSubmenuParentBtn = parentBtn;
+  parentBtn.setAttribute('aria-expanded', 'true');
+  parentBtn.classList.add('is-submenu-open');
+
+  const panel = document.createElement('div');
+  panel.className = 'studio-context-menu studio-context-submenu open';
+  panel.setAttribute('role', 'menu');
+  panel.addEventListener('pointerenter', () => clearSubmenuTimer());
+  panel.addEventListener('keydown', (e) => {
+    const items = Array.from(panel.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)'));
+    const curIdx = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (e.key === 'ArrowDown' && items.length > 0) {
+      e.preventDefault();
+      items[(curIdx + 1) % items.length]?.focus();
+    } else if (e.key === 'ArrowUp' && items.length > 0) {
+      e.preventDefault();
+      items[(curIdx <= 0 ? items.length - 1 : curIdx - 1)]?.focus();
+    } else if (e.key === 'ArrowLeft' || e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      const returnBtn = activeSubmenuParentBtn;
+      closeStudioSubmenu();
+      returnBtn?.focus();
+    }
+  });
+
+  studioSubmenuEl = panel;
+  document.body.appendChild(panel);
+
+  const populate = (resolvedItems: readonly StudioContextMenuItem[]): void => {
+    if (seq !== submenuLoadSeq || studioSubmenuEl !== panel) return;
+    const list = resolvedItems.length > 0
+      ? resolvedItems
+      : [{ label: 'No registered apps found', disabled: true }];
+    renderContextMenuItemsInto(panel, list, true);
+    positionSubmenuPanel(panel, parentBtn);
+    if (focusFirst) {
+      panel.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus();
+    }
+  };
+
+  if (typeof source === 'function') {
+    const loadingBtn = document.createElement('button');
+    loadingBtn.type = 'button';
+    loadingBtn.className = 'studio-ctx-item';
+    loadingBtn.setAttribute('role', 'menuitem');
+    loadingBtn.disabled = true;
+    loadingBtn.textContent = 'Loading apps…';
+    panel.appendChild(loadingBtn);
+    positionSubmenuPanel(panel, parentBtn);
+    void source().then(populate).catch(() => populate([]));
+  } else {
+    populate(source);
+  }
+}
 
 export function closeStudioContextMenu(): void {
+  closeStudioSubmenu();
   const menu = dom.studioContextMenu;
   if (!menu) return;
   const hadFocusInside = Boolean(document.activeElement && menu.contains(document.activeElement));
@@ -123,6 +343,16 @@ function handleStudioContextMenuKeydown(e: KeyboardEvent): void {
     e.preventDefault();
     e.stopPropagation();
     closeStudioContextMenu();
+  } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    const ch = e.key.toLowerCase();
+    for (let offset = 1; offset <= items.length; offset += 1) {
+      const candidate = items[(curIdx + offset) % items.length];
+      if (candidate && (candidate.textContent || '').trim().toLowerCase().startsWith(ch)) {
+        e.preventDefault();
+        candidate.focus();
+        break;
+      }
+    }
   }
 }
 
@@ -138,45 +368,21 @@ export function openStudioContextMenu(
   contextMenuReturnFocus = prevActive;
   if (!contextMenuKeyBound) {
     menu.addEventListener('keydown', handleStudioContextMenuKeydown);
+    menu.addEventListener('pointermove', (ev) => {
+      lastPointerPos = { x: ev.clientX, y: ev.clientY };
+    });
     contextMenuKeyBound = true;
   }
-  menu.textContent = '';
-  for (const item of items) {
-    if (item.separatorBefore && menu.childElementCount > 0) {
-      const sep = document.createElement('div');
-      sep.className = 'studio-ctx-sep';
-      sep.setAttribute('role', 'separator');
-      menu.appendChild(sep);
-    }
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = `studio-ctx-item${item.danger ? ' danger' : ''}`;
-    btn.setAttribute('role', 'menuitem');
-    btn.disabled = Boolean(item.disabled);
-    const label = document.createElement('span');
-    label.textContent = item.label;
-    btn.appendChild(label);
-    if (item.shortcut) {
-      const kbd = document.createElement('span');
-      kbd.className = 'studio-ctx-kbd';
-      kbd.textContent = item.shortcut;
-      btn.appendChild(kbd);
-    }
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      closeStudioContextMenu();
-      if (!item.disabled) item.onSelect();
-    });
-    menu.appendChild(btn);
-  }
+  renderContextMenuItemsInto(menu, items, false);
   menu.hidden = false;
   menu.classList.add('open');
-  const mw = menu.offsetWidth || 190;
-  const mh = menu.offsetHeight || 140;
-  const left = Math.max(8, Math.min(window.innerWidth - mw - 8, x));
-  const top = Math.max(8, Math.min(window.innerHeight - mh - 8, y));
-  menu.style.left = `${left}px`;
-  menu.style.top = `${top}px`;
+  const mw = menu.offsetWidth || 224;
+  const mh = menu.offsetHeight || 180;
+  const pad = 10;
+  const left = Math.max(pad, Math.min(window.innerWidth - mw - pad, x));
+  const top = Math.max(pad, Math.min(window.innerHeight - mh - pad, y));
+  menu.style.left = `${Math.round(left)}px`;
+  menu.style.top = `${Math.round(top)}px`;
   menu.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus();
 }
 
@@ -201,7 +407,9 @@ export function closePopoversNotContaining(node: Node | null): void {
     dom.browserMorePopover.classList.remove('open');
     dom.browserMoreBtn.setAttribute('aria-expanded', 'false');
   }
-  if (!node || !(dom.studioContextMenu && dom.studioContextMenu.contains(node))) {
+  const insideMainMenu = Boolean(node && dom.studioContextMenu && dom.studioContextMenu.contains(node));
+  const insideSubmenu = Boolean(node && studioSubmenuEl && studioSubmenuEl.contains(node));
+  if (!insideMainMenu && !insideSubmenu) {
     closeStudioContextMenu();
   }
 }

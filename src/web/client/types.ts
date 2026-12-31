@@ -1,3 +1,5 @@
+import type { HostDesktopCapabilities } from './osShortcuts.js';
+
 export type PermissionPresetId = 'read-only' | 'workspace-write' | 'danger-full-access';
 
 export interface PermissionPresetItem {
@@ -410,6 +412,9 @@ export interface AppState {
   defaultPermissionPreset: PermissionPresetId;
   workspaceRoot: string;
   previewBaseUrl: string;
+  hostPlatform: string;
+  desktopCapabilities: HostDesktopCapabilities | null;
+  fileClipboard: { path: string; mode: 'cut' | 'copy'; isDir: boolean } | null;
   lastScrollTop: number;
   attachments: string[];
   inlineComments: InlineCommentRef[];

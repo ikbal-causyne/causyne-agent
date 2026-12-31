@@ -14,6 +14,7 @@ export type UiIconName = 'preview' | 'code' | 'browser' | 'copy' | 'external' | 
 export type UiActionName =
   | 'open_code'
   | 'open_preview'
+  | 'open_file_menu'
   | 'open_browser_url'
   | 'copy_text'
   | 'open_external'

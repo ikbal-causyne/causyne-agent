@@ -10,6 +10,8 @@ export type FileKind =
   | 'json'
   | 'image'
   | 'svg'
+  | 'audio'
+  | 'video'
   | 'pdf'
   | 'table'
   | 'shell'
@@ -119,20 +121,26 @@ const CONFIG_EXTS = new Set([
 
 const SHELL_EXTS = new Set(['sh', 'bash', 'zsh', 'fish', 'csh', 'ksh', 'tcsh', 'bat', 'cmd', 'ps1', 'psd1', 'psm1']);
 
-const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico']);
+const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'bmp', 'ico']);
+
+const AUDIO_EXTS = new Set([
+  'mp3', 'wav', 'flac', 'ogg', 'oga', 'opus', 'm4a', 'm4b', 'aac', 'weba', 'aiff', 'aif', 'caf', 'wma', 'mid', 'midi'
+]);
+
+const VIDEO_EXTS = new Set([
+  'mp4', 'm4v', 'webm', 'mov', 'ogv', 'mkv', 'avi', 'mpg', 'mpeg', '3gp', 'flv', 'wmv'
+]);
 
 const TABLE_EXTS = new Set(['csv', 'tsv']);
 
 const BINARY_EXTS = new Set([
-  'mp4', 'mov', 'avi', 'mkv', 'webm', 'flv', 'wmv', 'm4v', 'mpg', 'mpeg', '3gp',
-  'mp3', 'wav', 'flac', 'ogg', 'm4a', 'aac', 'wma', 'opus', 'mid', 'midi',
   'zip', 'gz', 'tgz', 'bz2', 'xz', 'zst', '7z', 'rar', 'tar', 'jar', 'war', 'apk', 'ipa', 'deb', 'rpm', 'pkg', 'nupkg',
   'doc', 'docx', 'rtf', 'xls', 'xlsx', 'xlsm', 'xlsb', 'xlt', 'xltx', 'xltm',
   'ppt', 'pptx', 'odt', 'ods', 'odp', 'pages', 'numbers', 'key',
   'exe', 'msi', 'dll', 'so', 'dylib', 'bin', 'o', 'class', 'pyc', 'wasm',
   'ttf', 'otf', 'woff', 'woff2', 'eot',
   'dmg', 'iso', 'img', 'sqlite', 'sqlite3', 'db', 'duckdb', 'parquet', 'mdb',
-  'psd', 'ai', 'fig', 'sketch', 'xd', 'tiff', 'tif', 'heic', 'heif', 'avif',
+  'psd', 'ai', 'fig', 'sketch', 'xd', 'tiff', 'tif', 'heic', 'heif',
   'blend', 'glb', 'gltf', 'obj', 'fbx', 'stl', 'dae', 'usdz',
   'p12', 'pfx'
 ]);
@@ -400,11 +408,18 @@ const EXTENSION_ICON_MAP: ReadonlyMap<string, FileIconId> = new Map(Object.entri
   mpg: 'video',
   mpeg: 'video',
   '3gp': 'video',
+  ogv: 'video',
   mp3: 'audio',
   wav: 'audio',
   flac: 'audio',
   ogg: 'audio',
+  oga: 'audio',
   m4a: 'audio',
+  m4b: 'audio',
+  weba: 'audio',
+  aiff: 'audio',
+  aif: 'audio',
+  caf: 'audio',
   aac: 'audio',
   wma: 'audio',
   opus: 'audio',
@@ -509,8 +524,8 @@ const LANGUAGE_LABELS: ReadonlyMap<string, string> = new Map(Object.entries({
   doc: 'Word Document', docx: 'Word Document', odt: 'OpenDocument Text', rtf: 'Rich Text', pages: 'Pages Document',
   xls: 'Excel Spreadsheet', xlsx: 'Excel Spreadsheet', xlsm: 'Excel Spreadsheet', ods: 'Spreadsheet', numbers: 'Numbers Spreadsheet',
   ppt: 'PowerPoint', pptx: 'PowerPoint', odp: 'Presentation', key: 'Keynote',
-  mp4: 'MP4 Video', mov: 'QuickTime Video', webm: 'WebM Video', mkv: 'MKV Video', avi: 'AVI Video',
-  mp3: 'MP3 Audio', wav: 'WAV Audio', flac: 'FLAC Audio', ogg: 'OGG Audio', m4a: 'M4A Audio', aac: 'AAC Audio',
+  mp4: 'MP4 Video', mov: 'QuickTime Video', webm: 'WebM Video', mkv: 'MKV Video', avi: 'AVI Video', m4v: 'M4V Video', ogv: 'OGV Video', mpg: 'MPEG Video', mpeg: 'MPEG Video', '3gp': '3GP Video', flv: 'FLV Video', wmv: 'WMV Video',
+  mp3: 'MP3 Audio', wav: 'WAV Audio', flac: 'FLAC Audio', ogg: 'OGG Audio', oga: 'OGG Audio', opus: 'Opus Audio', m4a: 'M4A Audio', m4b: 'M4B Audio', aac: 'AAC Audio', weba: 'WebM Audio', aiff: 'AIFF Audio', aif: 'AIFF Audio', caf: 'CAF Audio', wma: 'WMA Audio', mid: 'MIDI Audio', midi: 'MIDI Audio',
   png: 'PNG Image', jpg: 'JPEG Image', jpeg: 'JPEG Image', gif: 'GIF Image', webp: 'WebP Image', avif: 'AVIF Image',
   zip: 'ZIP Archive', tar: 'TAR Archive', gz: 'Gzip Archive', tgz: 'TAR.GZ Archive', '7z': '7z Archive', rar: 'RAR Archive', dmg: 'macOS Disk Image',
   ttf: 'TrueType Font', otf: 'OpenType Font', woff: 'WOFF Font', woff2: 'WOFF2 Font',
@@ -562,6 +577,8 @@ export function classifyFileKind(filePath: string, isDir = false, isExpanded = f
   const ext = fileExtensionOf(filePath);
   if (ext === 'svg') return 'svg';
   if (IMAGE_EXTS.has(ext)) return 'image';
+  if (AUDIO_EXTS.has(ext)) return 'audio';
+  if (VIDEO_EXTS.has(ext)) return 'video';
   if (ext === 'pdf') return 'pdf';
   if (ext === 'md' || ext === 'markdown' || ext === 'mdx') return 'markdown';
   if (ext === 'html' || ext === 'htm' || ext === 'xhtml') return 'html';
@@ -583,6 +600,19 @@ export function isKnownUnpreviewableBinary(filePath: string): boolean {
 export function isImagePreviewPath(filePath: string): boolean {
   const ext = fileExtensionOf(filePath);
   return ext === 'svg' || IMAGE_EXTS.has(ext);
+}
+
+export function isAudioPreviewPath(filePath: string): boolean {
+  return AUDIO_EXTS.has(fileExtensionOf(filePath));
+}
+
+export function isVideoPreviewPath(filePath: string): boolean {
+  return VIDEO_EXTS.has(fileExtensionOf(filePath));
+}
+
+export function isMediaPreviewPath(filePath: string): boolean {
+  const ext = fileExtensionOf(filePath);
+  return AUDIO_EXTS.has(ext) || VIDEO_EXTS.has(ext);
 }
 
 export function isPdfPreviewPath(filePath: string): boolean {
@@ -1066,6 +1096,8 @@ const KIND_TO_ICON_ID: Readonly<Record<FileKind, FileIconId>> = {
   json: 'json',
   image: 'image',
   svg: 'svg',
+  audio: 'audio',
+  video: 'video',
   pdf: 'pdf',
   table: 'csv',
   shell: 'shell',

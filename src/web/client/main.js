@@ -1,10 +1,13 @@
 import { byId, dom } from './dom.js';
 import { apiUrl, applyStudioWidth, authHeaders, bindThreadViewportObserver, restorePersistedPreferences, scrollToBottom, state, updateComposerMetrics } from './state.js';
 import { configureMarkdownCallbacks } from './markdown.js';
-import { bindStudioResizer, bindStudioSplitDivider, closeAllPopovers, closeFocusedStudioTab, closeStudio, configureStudioTabHandlers, endStudioResize, isStudioResizing, isStudioTabVisible, openStudio, positionPopover, restoreStudioLayoutPreference, setSecondaryStudioTab, swapStudioSplitPanes, toggleStudioMaximize, toggleStudioNav, toggleStudioSplit } from './studioShell.js';
+import { bindStudioResizer, bindStudioSplitDivider, closeAllPopovers, closeFocusedStudioTab, closeStudio, closeStudioTab, configureStudioTabHandlers, endStudioResize, isStudioResizing, isStudioTabVisible, openStudio, positionPopover, restoreStudioLayoutPreference, setSecondaryStudioTab, swapStudioSplitPanes, toggleStudioMaximize, toggleStudioNav, toggleStudioSplit } from './studioShell.js';
 import { isFileTabId, makeFileTabId } from './studioLayout.js';
 import { bindStudioStartEvents, configureStudioStartCallbacks } from './studioStart.js';
 import { bindTerminalPanelEvents, closeAllTerminalSessions, deactivateTerminalPanel, fitActiveTerminal, focusActiveTerminal, loadTerminalSessions, openNewTerminalSession } from './terminalPanel.js';
+import { configureFileContextMenuCallbacks } from './fileContextMenu.js';
+import { downloadWorkspaceFile, openWorkspaceDocument } from './documentPreview.js';
+import { toggleDirectoryFromExternal } from './fileTreePanel.js';
 import { bindFilesAndCanvasEvents, configureFilesAndCanvasCallbacks, loadFiles, onDocumentTabActivated, onDocumentTabClosed, openFile, openInCanvas, refreshOpenDocument, saveFile, togglePreviewFileNavigator } from './filesAndCanvas.js';
 import { bindDiffPanelEvents, closeCheckpointPreviewBar, configureDiffPanelCallbacks, isCheckpointPreviewBarOpen, loadCheckpoints, loadDiff } from './diffPanel.js';
 import { bindBrowserPanelEvents, closeBrowserWorkspace, openBrowserArtifact, openBrowserUrl, openWorkspaceHtmlPreview, refreshLiveBrowserState, startLiveBrowserStream, stopLiveBrowserStream, syncBrowserViewportToStage } from './browserPanel.js';
@@ -72,6 +75,31 @@ function wireModuleCallbacks() {
         saveCurrentSessionWorkspace,
         refreshDiffIfOpen: () => { if (isStudioTabVisible('diff'))
             void loadDiff(); }
+    });
+    configureFileContextMenuCallbacks({
+        openFile: (relPath, opts) => openWorkspaceDocument(relPath, opts),
+        attachWorkspaceFile,
+        downloadWorkspaceFile,
+        openTerminalInDir: async (relDir) => {
+            openStudio('terminal');
+            await openNewTerminalSession(undefined, relDir);
+            focusActiveTerminal();
+        },
+        toggleFolder: (dirPath) => toggleDirectoryFromExternal(dirPath),
+        onFileMutated: async (ev) => {
+            if ((ev.kind === 'delete' || ev.kind === 'rename' || ev.kind === 'move') && ev.oldPath) {
+                const oldTab = makeFileTabId(ev.oldPath);
+                if (state.studioOpenTabs.includes(oldTab)) {
+                    closeStudioTab(oldTab);
+                }
+                if ((ev.kind === 'rename' || ev.kind === 'move') && ev.newPath) {
+                    await openWorkspaceDocument(ev.newPath);
+                }
+            }
+            await loadFiles(state.currentDir, dom.fileFilterEl.value || '');
+            if (isStudioTabVisible('diff'))
+                void loadDiff();
+        }
     });
     configureDiffPanelCallbacks({
         openFile,

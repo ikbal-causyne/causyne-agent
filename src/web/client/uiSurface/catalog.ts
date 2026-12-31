@@ -129,7 +129,7 @@ export function buildArtifactDeckSurface(
       component: 'Row',
       gap: 'xs',
       align: 'center',
-      children: ['btn-code', 'btn-preview']
+      children: ['btn-code', 'btn-preview', 'btn-file-menu']
     },
     {
       id: 'btn-code',
@@ -148,14 +148,26 @@ export function buildArtifactDeckSurface(
     {
       id: 'btn-preview',
       component: 'Button',
-      label: 'Preview',
+      label: { $path: 'previewLabel' },
       variant: 'primary',
       size: 'sm',
       icon: 'preview',
       visible: { $path: 'canPreview' },
-      tooltip: 'Open isolated live preview in Studio',
+      tooltip: 'Open preview or media player in Studio',
       action: {
         name: 'open_preview',
+        args: { path: { $path: 'path' } }
+      }
+    },
+    {
+      id: 'btn-file-menu',
+      component: 'Button',
+      label: '⋯',
+      variant: 'ghost',
+      size: 'sm',
+      tooltip: 'More file & OS actions',
+      action: {
+        name: 'open_file_menu',
         args: { path: { $path: 'path' } }
       }
     },
@@ -172,9 +184,11 @@ export function buildArtifactDeckSurface(
     const compactMeta = item.metaSummary
       .replace(/\s*·\s*Source File\b/i, '')
       .trim();
+    const isMediaFile = /\.(?:mp3|wav|flac|ogg|oga|opus|m4a|m4b|aac|weba|aiff|aif|caf|wma|mid|midi|mp4|m4v|webm|mov|ogv|mkv|avi|mpg|mpeg|3gp|flv|wmv)$/i.test(item.path);
     return {
       ...item,
       compactMeta,
+      previewLabel: isMediaFile ? 'Play' : 'Preview',
       hasDirectory: Boolean(item.directory),
       isReady: !item.isWorking && item.statusTone === 'ok',
       showSnippet: item.isWorking && Boolean(item.snippetTail.trim())

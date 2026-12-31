@@ -2,6 +2,8 @@ import { announceAlert, announceStatus, cloneCausyneMark, copyText, createAction
 import { apiUrl, authHeaders, pinUserTurnInViewport, reclaimThreadSpacer, resetThreadViewport, scrollToBottom, setLiveness, setStageMode, state, toClientWorkspaceRelativePath, updateComposerMetrics } from './state.js';
 import { artifactBadgeFor, extractLoopbackUrls, isHtmlOrSvgPath, isInternalScratchArtifactPath, matchNormalizedPrefixEnd, resolveCumulativeProseUpdate } from './validators.js';
 import { renderMarkdownInto } from './markdown.js';
+import { isImagePreviewPath, isMarkdownPreviewPath, isMediaPreviewPath, isPdfPreviewPath, isTablePreviewPath } from './fileIcons.js';
+import { openAdaptiveFileContextMenu } from './fileContextMenu.js';
 import { createStreamSmoother } from './streamSmoother.js';
 import { buildArtifactDeckSurface, buildServerLaunchSurface } from './uiSurface/catalog.js';
 import { isSafeUiHttpUrl, mountUiSurface } from './uiSurface/renderer.js';
@@ -800,7 +802,12 @@ export function createAssistantTurn(promptForRetry, opts) {
         return lines.length;
     }
     function isPreviewableArtifactPath(relPath) {
-        return /\.(?:html?|svg|md|markdown|mdx)$/i.test(relPath);
+        return isHtmlOrSvgPath(relPath)
+            || isMarkdownPreviewPath(relPath)
+            || isImagePreviewPath(relPath)
+            || isPdfPreviewPath(relPath)
+            || isTablePreviewPath(relPath)
+            || isMediaPreviewPath(relPath);
     }
     async function handleSurfaceAction(ctx) {
         if (ctx.action === 'open_code') {
@@ -835,6 +842,16 @@ export function createAssistantTurn(promptForRetry, opts) {
             else {
                 await callbacks.openFile(target, undefined, 'preview');
             }
+            return;
+        }
+        if (ctx.action === 'open_file_menu') {
+            const target = String(ctx.args.path || '').trim();
+            if (!target)
+                return;
+            const rect = ctx.triggerEl?.getBoundingClientRect();
+            const x = rect ? rect.left : Math.round(window.innerWidth / 2);
+            const y = rect ? rect.bottom + 4 : Math.round(window.innerHeight / 2);
+            openAdaptiveFileContextMenu({ path: target, source: 'artifact' }, x, y);
             return;
         }
         if (ctx.action === 'open_browser_url') {

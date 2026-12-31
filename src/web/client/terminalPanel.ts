@@ -532,13 +532,19 @@ export async function loadTerminalSessions(): Promise<void> {
   }
 }
 
-export async function openNewTerminalSession(shell?: string): Promise<void> {
+export async function openNewTerminalSession(shell?: string, cwd?: string): Promise<void> {
   const chosenShell = shell || dom.termShellSelect?.value || dom.startShellSelect?.value || undefined;
   const { cols, rows } = estimateInitialDimensions();
+  const payload: Record<string, unknown> = { shell: chosenShell, cols, rows };
+  if (cwd && cwd.trim()) {
+    payload.cwd = cwd.trim();
+    const leaf = cwd.trim().split('/').pop();
+    if (leaf) payload.name = leaf;
+  }
   const res = await fetch(apiUrl('/api/terminal/sessions'), {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify({ shell: chosenShell, cols, rows })
+    body: JSON.stringify(payload)
   }).catch(() => null);
   if (!res) { announceAlert('Failed to open workspace terminal.'); return; }
   const data = await res.json().catch(() => ({ error: `HTTP ${res.status}` })) as {

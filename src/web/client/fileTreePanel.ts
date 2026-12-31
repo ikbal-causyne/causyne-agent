@@ -1,8 +1,8 @@
 import { announceStatus, copyText, dom } from './dom.js';
 import { apiUrl, authHeaders, state } from './state.js';
 import { createFileIconSvg } from './fileIcons.js';
+import { openAdaptiveFileContextMenu } from './fileContextMenu.js';
 import { toggleExpandedPathSet } from './studioLayout.js';
-import { openStudioContextMenu, type StudioContextMenuItem } from './studioShell.js';
 import type { WorkspaceEntry } from './types.js';
 
 const SEARCH_PREFS_STORAGE_KEY = 'causyne/web/filesSearchPrefs/v1';
@@ -363,58 +363,18 @@ function buildSearchLevelMap(matches: readonly WorkspaceEntry[]): Map<string, Wo
 }
 
 function openFileRowMenu(entry: WorkspaceEntry, x: number, y: number, isDrawer: boolean, isSearchMode: boolean): void {
-  const items: StudioContextMenuItem[] = [];
-  if (entry.type === 'file') {
-    items.push({
-      label: isDrawer ? 'Open in current tab' : 'Open preview',
-      onSelect: () => { void treeCallbacks.openFile(entry.path, { replaceCurrent: isDrawer }); }
-    });
-    if (isDrawer) {
-      items.push({
-        label: 'Open in new tab',
-        onSelect: () => { void treeCallbacks.openFile(entry.path, { replaceCurrent: false }); }
-      });
-    }
-    items.push({
-      label: 'Open in split view',
-      onSelect: () => { void treeCallbacks.openFile(entry.path, { splitRight: true }); }
-    });
-    items.push({
-      label: 'Edit file',
-      onSelect: () => { void treeCallbacks.openFile(entry.path, { editMode: true, replaceCurrent: isDrawer }); }
-    });
-    items.push({
-      label: 'Add to chat (@file)',
-      separatorBefore: true,
-      onSelect: () => treeCallbacks.attachWorkspaceFile(entry.path)
-    });
-    items.push({
-      label: 'Copy relative path',
-      onSelect: () => {
-        copyText(entry.path);
-        announceStatus(`Copied ${entry.path}`);
-      }
-    });
-    items.push({
-      label: 'Download file',
-      onSelect: () => { void treeCallbacks.downloadWorkspaceFile(entry.path); }
-    });
-  } else {
-    const activeSet = isSearchMode ? searchExpandedDirs : expandedDirs;
-    items.push({
-      label: activeSet.has(entry.path) ? 'Collapse folder' : 'Expand folder',
-      onSelect: () => { void toggleDirectory(entry.path, isSearchMode); }
-    });
-    items.push({
-      label: 'Copy folder path',
-      separatorBefore: true,
-      onSelect: () => {
-        copyText(entry.path);
-        announceStatus(`Copied ${entry.path}`);
-      }
-    });
-  }
-  openStudioContextMenu(x, y, items);
+  const activeSet = isSearchMode ? searchExpandedDirs : expandedDirs;
+  openAdaptiveFileContextMenu({
+    path: entry.path,
+    isDir: entry.type === 'dir',
+    isExpanded: entry.type === 'dir' ? activeSet.has(entry.path) : false,
+    isDrawer,
+    source: 'tree'
+  }, x, y);
+}
+
+export async function toggleDirectoryFromExternal(dirPath: string): Promise<void> {
+  await toggleDirectory(dirPath, Boolean(activeSearchQuery));
 }
 
 async function toggleDirectory(dirPath: string, isSearchMode: boolean): Promise<void> {
@@ -591,8 +551,24 @@ function buildTreeRow(
   row.addEventListener('contextmenu', (e) => {
     e.preventDefault();
     e.stopPropagation();
-    openFileRowMenu(entry, e.clientX, e.clientY, isDrawer, isSearchMode);
+    const x = e.clientX === 0 && e.clientY === 0 ? row.getBoundingClientRect().left + 12 : e.clientX;
+    const y = e.clientX === 0 && e.clientY === 0 ? row.getBoundingClientRect().bottom : e.clientY;
+    openFileRowMenu(entry, x, y, isDrawer, isSearchMode);
   });
+
+  btn.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.repeat) return;
+    if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey)) {
+      e.preventDefault();
+      e.stopPropagation();
+      const rect = row.getBoundingClientRect();
+      openFileRowMenu(entry, rect.left + 20, rect.bottom, isDrawer, isSearchMode);
+    }
+  });
+
+  if (state.fileClipboard && state.fileClipboard.mode === 'cut' && state.fileClipboard.path === entry.path) {
+    row.classList.add('is-cut');
+  }
 
   row.appendChild(btn);
 
@@ -609,6 +585,19 @@ function buildTreeRow(
     });
     row.appendChild(attachBtn);
   }
+
+  const moreBtn = document.createElement('button');
+  moreBtn.type = 'button';
+  moreBtn.className = 'ft-quick-btn ft-more-btn';
+  moreBtn.textContent = '⋯';
+  moreBtn.title = 'More actions';
+  moreBtn.setAttribute('aria-label', `More actions for ${entry.name}`);
+  moreBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const r = moreBtn.getBoundingClientRect();
+    openFileRowMenu(entry, r.left, r.bottom + 4, isDrawer, isSearchMode);
+  });
+  row.appendChild(moreBtn);
 
   return row;
 }
