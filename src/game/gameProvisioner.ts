@@ -89,7 +89,10 @@ export function gameDataDir(): string {
 }
 
 function validVersion(value: string): boolean {
-  return /^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$/.test(value);
+  // Version strings become directory names on every supported platform.
+  return /^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$/.test(value)
+    && !value.endsWith('.')
+    && !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(value);
 }
 
 function packageRootDir(): string {

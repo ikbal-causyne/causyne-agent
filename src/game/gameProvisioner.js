@@ -36,7 +36,10 @@ export function gameDataDir() {
     return path.join(causyneHome(), 'game-data');
 }
 function validVersion(value) {
-    return /^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$/.test(value);
+    // Version strings become directory names on every supported platform.
+    return /^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$/.test(value)
+        && !value.endsWith('.')
+        && !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(value);
 }
 function packageRootDir() {
     const here = path.dirname(fileURLToPath(import.meta.url));
