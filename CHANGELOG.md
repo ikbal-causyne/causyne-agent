@@ -2,7 +2,7 @@
 
 All notable releases of `@causyne/agent` are documented in this file.
 
-## 1.20.151 (2026-12-31)
+## 1.20.152 (2026-12-31)
 
 ### Web Studio Update Safety & Stale Server Prevention
 - Snapshotted Web Studio static client JS, CSS, and vendor assets into memory at server startup (with `ETag`) so in-place `causyne update` / global npm upgrades can never cause split-brain 404 ES module loads or frozen browser tabs.
