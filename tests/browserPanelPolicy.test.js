@@ -77,3 +77,23 @@ test('query strings and fragments stay in memory, never in persistent restore da
     assert.equal(dom.browserFrame.src, url);
   }
 });
+
+test('restoring a frame resets permissions and preserves the saved preview policy', () => {
+  navigate('https://example.org/before');
+  dom.browserSandboxBtn.click();
+  const restore = snapshot => panel.restoreSessionBrowserState({ browserEngine: 'frame', ...snapshot });
+  restore({ browserMode: 'url', browserUrl: 'https://example.org/after' });
+  assert.ok(dom.browserFrame.getAttribute('sandbox'));
+  assert.equal(dom.browserBackBtn.disabled, true);
+  restore({ browserMode: 'url', browserUrl: 'invalid url' });
+  assert.equal(panel.getClientBrowserContext().url, '');
+  assert.equal(dom.browserFrameHost.hidden, true);
+  const preview = { browserMode: 'srcdoc', browserSrcdoc: '<p>Preview</p>' };
+  for (const strict of [false, true]) {
+    restore({ ...preview, browserFrameStrictSandbox: strict });
+    assert.equal(dom.browserFrame.getAttribute('sandbox'), strict ? '' : 'allow-scripts');
+    assert.equal(state.browserFrameStrictSandbox, strict);
+  }
+  restore(preview);
+  assert.equal(dom.browserFrame.getAttribute('sandbox'), '');
+});

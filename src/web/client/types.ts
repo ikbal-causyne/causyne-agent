@@ -44,6 +44,7 @@ export interface SessionWorkspaceSnapshot {
   browserMode: 'empty' | 'url' | 'srcdoc';
   browserUrl: string;
   browserSrcdoc: string;
+  browserFrameStrictSandbox?: boolean;
   cliConsoleText: string;
   cliStatusText: string;
 }

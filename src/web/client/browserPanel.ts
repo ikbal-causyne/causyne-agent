@@ -370,6 +370,7 @@ function syncEmbedView(remountIframe = false): void {
   state.browserMode = tab.mode;
   state.browserUrl = tab.url;
   state.browserSrcdoc = tab.srcdoc;
+  state.browserFrameStrictSandbox = tab.mode === 'srcdoc' && tab.staticSrcdoc === true;
 
   dom.liveViewportSurface.hidden = true;
   dom.liveBrowserImg.style.display = 'none';
@@ -946,6 +947,7 @@ export async function closeBrowserWorkspace(): Promise<void> {
   state.browserMode = 'empty';
   state.browserUrl = '';
   state.browserSrcdoc = '';
+  state.browserFrameStrictSandbox = false;
 
   dom.liveBrowserImg.style.display = 'none';
   dom.liveBrowserImg.removeAttribute('src');
@@ -1185,34 +1187,31 @@ export function restoreSessionBrowserState(saved: {
   browserMode?: 'empty' | 'url' | 'srcdoc';
   browserUrl?: string;
   browserSrcdoc?: string;
+  browserFrameStrictSandbox?: boolean;
 } | null): void {
   if (saved && saved.browserEngine === 'frame') {
-    const tab = ensureActiveEmbedTab();
+    // Use a new tab identity so previous frame callbacks cannot update the restored page.
+    const previous = ensureActiveEmbedTab();
+    const tab = createEmptyEmbedTab();
+    embedTabs[embedTabs.indexOf(previous)] = tab;
+    activeEmbedTabId = tab.id;
+    if (dom.browserFrameHost) {
+      dom.browserFrameHost.textContent = '';
+    }
     if (saved.browserMode === 'url' && saved.browserUrl) {
       const parsed = parseBrowserAddress(saved.browserUrl);
       if (parsed.ok) {
         tab.mode = 'url';
         tab.url = parsed.url;
-        tab.srcdoc = '';
-        tab.workspacePath = null;
         tab.title = parsed.title;
         tab.entries = [parsed.url];
         tab.index = 0;
-        tab.revision += 1;
       }
     } else if (saved.browserMode === 'srcdoc' && saved.browserSrcdoc) {
       tab.mode = 'srcdoc';
-      tab.url = '';
       tab.srcdoc = saved.browserSrcdoc;
-      tab.workspacePath = null;
-      tab.entries = [];
-      tab.index = -1;
-      tab.revision += 1;
-    } else {
-      tab.mode = 'empty';
-      tab.url = '';
-      tab.srcdoc = '';
-      tab.workspacePath = null;
+      tab.title = 'Preview';
+      tab.staticSrcdoc = saved.browserFrameStrictSandbox !== false;
     }
     setBrowserEngine('frame');
     return;
@@ -1220,6 +1219,7 @@ export function restoreSessionBrowserState(saved: {
   state.browserMode = 'empty';
   state.browserUrl = '';
   state.browserSrcdoc = '';
+  state.browserFrameStrictSandbox = false;
   if (dom.browserFrameHost) dom.browserFrameHost.textContent = '';
   if (state.browserEngine === 'frame') setBrowserEngine('agent');
 }

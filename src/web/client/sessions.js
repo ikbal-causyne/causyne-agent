@@ -242,6 +242,7 @@ export function saveCurrentSessionWorkspace() {
         browserMode: state.browserMode,
         browserUrl: state.browserUrl,
         browserSrcdoc: state.browserSrcdoc,
+        browserFrameStrictSandbox: state.browserFrameStrictSandbox,
         cliConsoleText: dom.cliConsoleEl.textContent || 'Select a command above or type /help.',
         cliStatusText: dom.cliStatusEl.textContent || 'Ready'
     });
