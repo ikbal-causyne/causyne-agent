@@ -256,7 +256,7 @@ function syncSandboxUi(tab: EmbedTabState | null): void {
     dom.browserSandboxBtn.setAttribute('aria-pressed', (!sandboxed).toString());
     dom.browserSandboxBtn.title = sandboxed
       ? 'Sandbox active (click to temporarily disable restrictions)'
-      : 'Sandbox disabled for this tab (click to re-enable)';
+      : 'Sandbox disabled for this page (click to re-enable)';
   }
   if (dom.browserSandboxWarning) {
     dom.browserSandboxWarning.hidden = !(isFrame && tab && !tab.sandboxEnabled);
@@ -421,6 +421,11 @@ function navigateEmbedTabToIndex(tab: EmbedTabState, nextIndex: number): void {
   const url = tab.entries[nextIndex];
   if (!url) return;
   const parsed = parseBrowserAddress(url);
+  // A temporary sandbox exception belongs to the current page only.
+  if (tab.url !== url || tab.originUnknown) {
+    tab.sandboxEnabled = true;
+    tab.workspacePath = null;
+  }
   tab.index = nextIndex;
   tab.revision += 1;
   tab.loadsForRevision = 0;

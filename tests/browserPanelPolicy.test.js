@@ -50,3 +50,16 @@ test('embedded websites do not receive clipboard permissions', () => {
   assert.ok(rules.includes('fullscreen'));
   assert.equal(frame.referrerPolicy, 'no-referrer');
 });
+
+test('a temporary sandbox exception ends on navigation and history traversal', () => {
+  navigate('https://example.org/one');
+  dom.browserSandboxBtn.click();
+  assert.equal(dom.browserFrame.getAttribute('sandbox'), null);
+  dom.browserReloadBtn.click();
+  assert.equal(dom.browserFrame.getAttribute('sandbox'), null);
+  assert.ok(navigate('https://example.com/two').getAttribute('sandbox'));
+  dom.browserSandboxBtn.click();
+  dom.browserBackBtn.click();
+  assert.equal(dom.browserFrame.src, 'https://example.org/one');
+  assert.ok(dom.browserFrame.getAttribute('sandbox'));
+});
