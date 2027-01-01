@@ -18,11 +18,12 @@ import fs from 'node:fs';
 import http, {} from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { BUILTIN_PEER_PRESETS } from '../acp/agentCatalog.js';
 import { AgentLoop } from '../agentLoop.js';
 import { realpathNative } from '../agent/workspaceBoundary.js';
 import { createApprovalScope } from '../approvalGrants.js';
 import { loadConfig } from '../config.js';
-import { getAvailableProvidersOverview, getLiveAntigravityModels, getModelVariantsForPeer } from '../dynamicCatalogue.js';
+import { getAvailableProvidersOverview, getLiveAntigravityModels, getModelVariantsForPeer, normalizeProviderKey } from '../dynamicCatalogue.js';
 import { LICENSE_ENFORCEMENT_ENABLED } from '../licensing/policy.js';
 import { McpClient } from '../mcp/mcpClient.js';
 import { registerSessionMcpServers, unregisterSessionMcpServers } from '../mcp/mcpRegistry.js';
@@ -231,16 +232,24 @@ function buildModelsPayload(version) {
         ? config.provider.trim()
         : 'deepseek';
     const norm = provider.toLowerCase();
+    const acp = isAcpProvider(provider);
     const prefixedPeer = norm.startsWith('acp/') || norm.startsWith('acp:');
-    const peerKey = prefixedPeer ? (norm.slice(4).split('/')[0] || 'opencode') : norm;
-    const catalogueProvider = prefixedPeer ? `acp/${peerKey}` : provider;
-    const defaultProvider = catalogueProvider.toLowerCase();
-    const defaultModel = Object.hasOwn(DEFAULT_MODEL_BY_PROVIDER, defaultProvider)
-        ? DEFAULT_MODEL_BY_PROVIDER[defaultProvider]
-        : undefined;
-    const configuredModel = typeof config.model === 'string' && config.model.trim()
-        ? config.model.trim()
-        : (defaultModel || '');
+    const explicitModel = typeof config.model === 'string' ? config.model.trim() : '';
+    const peerKey = !acp ? '' : prefixedPeer ? (norm.slice(4).split('/')[0] || 'opencode')
+        : norm !== 'acp' ? norm
+            : typeof config.peer === 'string' && config.peer
+                ? config.peer.toLowerCase()
+                : explicitModel && explicitModel !== 'acp' && Object.hasOwn(BUILTIN_PEER_PRESETS, explicitModel.toLowerCase())
+                    ? explicitModel.toLowerCase() : 'opencode';
+    const catalogueProvider = acp ? `acp/${peerKey}` : normalizeProviderKey(provider);
+    const exactDefault = acp ? catalogueProvider : norm;
+    const defaultModel = Object.hasOwn(DEFAULT_MODEL_BY_PROVIDER, exactDefault)
+        ? DEFAULT_MODEL_BY_PROVIDER[exactDefault]
+        : Object.hasOwn(DEFAULT_MODEL_BY_PROVIDER, catalogueProvider)
+            ? DEFAULT_MODEL_BY_PROVIDER[catalogueProvider]
+            : undefined;
+    const configuredModel = explicitModel && !(acp && (explicitModel === 'acp' || explicitModel === peerKey))
+        ? explicitModel : (defaultModel || (acp ? peerKey : ''));
     const overview = getAvailableProvidersOverview(config);
     const seen = new Set();
     const modelIds = [];
@@ -253,29 +262,35 @@ function buildModelsPayload(version) {
     };
     if (configuredModel)
         add(configuredModel);
-    const peerMatch = overview.acp.find((p) => p.providerKey.toLowerCase() === norm || p.id.toLowerCase() === peerKey);
-    if (peerMatch) {
-        for (const m of peerMatch.models)
-            add(m);
+    if (acp) {
+        const peerMatch = overview.acp.find((p) => p.providerKey.toLowerCase() === catalogueProvider || p.id.toLowerCase() === peerKey);
+        if (peerMatch)
+            for (const m of peerMatch.models)
+                add(m);
+        if (Object.hasOwn(PEER_MODEL_CATALOGUE, peerKey)) {
+            for (const m of PEER_MODEL_CATALOGUE[peerKey] ?? [])
+                add(m);
+        }
     }
-    const byokMatch = overview.byok.find((p) => p.id.toLowerCase() === norm);
-    if (byokMatch) {
-        for (const m of byokMatch.models)
-            add(m);
-    }
-    if (Object.hasOwn(PEER_MODEL_CATALOGUE, peerKey)) {
-        for (const m of PEER_MODEL_CATALOGUE[peerKey] ?? [])
-            add(m);
-    }
-    if (Object.hasOwn(MODEL_CATALOGUE, norm)) {
-        for (const m of MODEL_CATALOGUE[norm] ?? [])
-            add(m);
+    else {
+        const byokMatch = overview.byok.find((p) => p.id.toLowerCase() === catalogueProvider);
+        if (byokMatch)
+            for (const m of byokMatch.models)
+                add(m);
+        if (Object.hasOwn(MODEL_CATALOGUE, norm)) {
+            for (const m of MODEL_CATALOGUE[norm] ?? [])
+                add(m);
+        }
+        if (catalogueProvider !== norm && Object.hasOwn(MODEL_CATALOGUE, catalogueProvider)) {
+            for (const m of MODEL_CATALOGUE[catalogueProvider] ?? [])
+                add(m);
+        }
     }
     const liveAgyModels = (norm.includes('antigravity') || norm === 'agy')
         ? getLiveAntigravityModels(config)
         : undefined;
     const models = modelIds.slice(0, 40).map((id) => {
-        const peerModelVariants = isAcpProvider(provider) ? getModelVariantsForPeer(catalogueProvider, id, config) : undefined;
+        const peerModelVariants = acp ? getModelVariantsForPeer(catalogueProvider, id, config) : undefined;
         const spec = resolveModelVariants({
             provider: catalogueProvider,
             model: id,
