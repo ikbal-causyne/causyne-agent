@@ -76,7 +76,10 @@ function createEmptyEmbedTab(withRestore = false) {
             const saved = window.localStorage.getItem(FRAME_HISTORY_KEY);
             if (saved) {
                 const parsed = parseBrowserAddress(saved);
-                if (parsed.ok) {
+                if (!parsed.ok || /[?#]/.test(parsed.url)) {
+                    window.localStorage.removeItem(FRAME_HISTORY_KEY);
+                }
+                else {
                     pendingRestoreUrl = parsed.url;
                     pendingRestoreTitle = parsed.title;
                 }
@@ -413,8 +416,14 @@ function navigateActiveEmbedTab(rawUrl) {
         if (tab.entries.length > MAX_FRAME_HISTORY)
             tab.entries.shift();
     }
+    // Keep query strings and fragments in the tab's in-memory history only.
     try {
-        window.localStorage.setItem(FRAME_HISTORY_KEY, parsed.url);
+        if (/[?#]/.test(parsed.url)) {
+            window.localStorage.removeItem(FRAME_HISTORY_KEY);
+        }
+        else {
+            window.localStorage.setItem(FRAME_HISTORY_KEY, parsed.url);
+        }
     }
     catch { /* ignore */ }
     navigateEmbedTabToIndex(tab, tab.entries.length - 1);

@@ -63,3 +63,17 @@ test('a temporary sandbox exception ends on navigation and history traversal', (
   assert.equal(dom.browserFrame.src, 'https://example.org/one');
   assert.ok(dom.browserFrame.getAttribute('sandbox'));
 });
+
+test('query strings and fragments stay in memory, never in persistent restore data', () => {
+  const key = 'causyne/web/frameLastUrl/v2';
+  for (const suffix of ['?q=research', '#section']) {
+    navigate('https://example.org/plain');
+    assert.equal(storage.get(key), 'https://example.org/plain');
+    const url = 'https://example.org/docs' + suffix;
+    assert.equal(navigate(url).src, url);
+    assert.equal(storage.has(key), false);
+    dom.browserBackBtn.click();
+    dom.browserFwdBtn.click();
+    assert.equal(dom.browserFrame.src, url);
+  }
+});

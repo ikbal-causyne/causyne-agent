@@ -126,7 +126,9 @@ function createEmptyEmbedTab(withRestore = false): EmbedTabState {
       const saved = window.localStorage.getItem(FRAME_HISTORY_KEY);
       if (saved) {
         const parsed = parseBrowserAddress(saved);
-        if (parsed.ok) {
+        if (!parsed.ok || /[?#]/.test(parsed.url)) {
+          window.localStorage.removeItem(FRAME_HISTORY_KEY);
+        } else {
           pendingRestoreUrl = parsed.url;
           pendingRestoreTitle = parsed.title;
         }
@@ -466,7 +468,14 @@ function navigateActiveEmbedTab(rawUrl: string): void {
     tab.entries.push(parsed.url);
     if (tab.entries.length > MAX_FRAME_HISTORY) tab.entries.shift();
   }
-  try { window.localStorage.setItem(FRAME_HISTORY_KEY, parsed.url); } catch { /* ignore */ }
+  // Keep query strings and fragments in the tab's in-memory history only.
+  try {
+    if (/[?#]/.test(parsed.url)) {
+      window.localStorage.removeItem(FRAME_HISTORY_KEY);
+    } else {
+      window.localStorage.setItem(FRAME_HISTORY_KEY, parsed.url);
+    }
+  } catch { /* ignore */ }
   navigateEmbedTabToIndex(tab, tab.entries.length - 1);
 }
 
