@@ -267,12 +267,17 @@ async function fetchProviderWithSafeRedirects(
 ): Promise<Response> {
   let currentUrl = initialUrl;
   for (let hop = 0; hop <= MAX_PROVIDER_REDIRECTS; hop += 1) {
+    signal.throwIfAborted();
     const response = await fetchImpl(currentUrl, {
       method: 'GET',
       redirect: 'manual',
       signal,
       headers
     });
+    if (signal.aborted) {
+      await response.body?.cancel().catch(() => {});
+      signal.throwIfAborted();
+    }
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers.get('location') ?? '';
       await response.body?.cancel().catch(() => {});
@@ -340,7 +345,9 @@ export async function searchPublicWeb(query: string, options: SearchOptions = {}
         await response.body?.cancel().catch(() => {});
         throw new Error(`HTTP ${response.status}`);
       }
-      const results = provider.parse(await readBoundedText(response));
+      const text = await readBoundedText(response);
+      signal.throwIfAborted();
+      const results = provider.parse(text);
       if (results.length > 0) return results;
       failures.push(`${provider.engine}: no results`);
     } catch (error) {

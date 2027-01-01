@@ -46,3 +46,35 @@ test('partial search results are discarded and cancelled before fallback', async
     assert.equal(results[0].title, 'Docs');
   }
 });
+
+test('a late provider response after cancellation is released without further requests', async () => {
+  const controller = new AbortController();
+  let calls = 0;
+  let cancelled = false;
+  await assert.rejects(searchPublicWeb('documentation', {
+    signal: controller.signal,
+    fetchImpl: async () => {
+      calls++;
+      controller.abort(new Error('Search stopped'));
+      return new Response(new ReadableStream({
+        cancel() { cancelled = true; }
+      }), { status: 302, headers: { location: '/results' } });
+    }
+  }), /Search stopped/);
+  assert.equal(calls, 1);
+  assert.equal(cancelled, true);
+});
+
+test('a search cancelled while reading cannot publish late results', async () => {
+  const controller = new AbortController();
+  await assert.rejects(searchPublicWeb('documentation', {
+    signal: controller.signal,
+    fetchImpl: async () => new Response(new ReadableStream({
+      pull(stream) {
+        stream.enqueue(new TextEncoder().encode(html));
+        stream.close();
+        controller.abort(new Error('Read stopped'));
+      }
+    }, { highWaterMark: 0 }))
+  }), /Read stopped/);
+});
