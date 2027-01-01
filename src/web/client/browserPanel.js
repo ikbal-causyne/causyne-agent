@@ -7,7 +7,7 @@ const FRAME_HISTORY_KEY = 'causyne/web/frameLastUrl/v2';
 const MAX_FRAME_HISTORY = 100;
 const MAX_BROWSER_URL_LENGTH = 16384;
 const WEB_BROWSER_SANDBOX = 'allow-scripts allow-forms allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-pointer-lock allow-modals allow-downloads';
-const WEB_BROWSER_ALLOW = 'autoplay; fullscreen; gamepad; clipboard-read; clipboard-write';
+const WEB_BROWSER_ALLOW = "autoplay; fullscreen; gamepad; clipboard-read 'none'; clipboard-write 'none'";
 export function parseBrowserAddress(rawInput, appOrigin = window.location.origin) {
     const trimmed = String(rawInput || '').trim();
     if (!trimmed) {

@@ -23,3 +23,30 @@ test('browser address length applies to the final serialized URL', () => {
   assert.equal(parse(prefix + 'é'.repeat(3000)).reason, 'too-long');
   assert.equal(parse(prefix + 'é').url, prefix + '%C3%A9');
 });
+
+const storage = new Map();
+globalThis.window = {
+  location: { origin: 'https://studio.example' }, addEventListener: noop,
+  localStorage: {
+    getItem: key => storage.get(key) ?? null,
+    setItem: (key, value) => storage.set(key, value),
+    removeItem: key => storage.delete(key)
+  }
+};
+globalThis.document = { createElement: element, querySelectorAll: () => [] };
+panel.bindBrowserPanelEvents();
+
+function navigate(url) {
+  dom.browserUrlInput.value = url;
+  dom.browserGoBtn.click();
+  return dom.browserFrame;
+}
+
+test('embedded websites do not receive clipboard permissions', () => {
+  const frame = navigate('https://example.org/docs');
+  const rules = frame.getAttribute('allow').split('; ');
+  assert.ok(rules.includes("clipboard-read 'none'"));
+  assert.ok(rules.includes("clipboard-write 'none'"));
+  assert.ok(rules.includes('fullscreen'));
+  assert.equal(frame.referrerPolicy, 'no-referrer');
+});
