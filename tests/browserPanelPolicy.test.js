@@ -97,3 +97,20 @@ test('restoring a frame resets permissions and preserves the saved preview polic
   restore(preview);
   assert.equal(dom.browserFrame.getAttribute('sandbox'), '');
 });
+
+test('browser imports and discovery reject redirects and skip HTTP caching', async t => {
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    requests.push({ url, options });
+    throw new Error('Request stopped');
+  });
+  dom.browserImportInput.value = 'https://example.org/';
+  dom.browserImportBtn.click();
+  dom.cdpScanBtn.click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(requests.map(r => r.url), ['/api/browser/import', '/api/browser/cdp/tabs?port=9222']);
+  for (const { options } of requests) {
+    assert.equal(options.redirect, 'error');
+    assert.equal(options.cache, 'no-store');
+  }
+});

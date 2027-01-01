@@ -1296,6 +1296,8 @@ async function syncChromeTab(port: number, targetId: string, includeCookies: boo
   dom.cdpSyncStatus.textContent = includeCookies ? 'Importing tab and session...' : 'Opening tab...';
   const res = await fetch(apiUrl('/api/browser/cdp/sync'), {
     method: 'POST',
+    redirect: 'error',
+    cache: 'no-store',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ port, targetId, includeCookies })
   }).catch(() => null);
@@ -1313,7 +1315,7 @@ async function scanLocalChromeTabs(): Promise<void> {
   dom.cdpTabsList.textContent = '';
   const res = await fetch(
     apiUrl(`/api/browser/cdp/tabs?port=${encodeURIComponent(String(port))}`),
-    { headers: authHeaders() }
+    { headers: authHeaders(), redirect: 'error', cache: 'no-store' }
   ).catch(() => null);
   if (!res || !res.ok) {
     dom.cdpSyncStatus.textContent = `No Chrome debugging port found on ${port}. Enable chrome://inspect/#remote-debugging or launch Chrome with --remote-debugging-port=${port}.`;
@@ -1355,6 +1357,8 @@ async function importExplicitBrowserData(): Promise<void> {
   dom.cdpSyncStatus.textContent = 'Importing...';
   const res = await fetch(apiUrl('/api/browser/import'), {
     method: 'POST',
+    redirect: 'error',
+    cache: 'no-store',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ rawText, openFirstUrl: true })
   }).catch(() => null);
