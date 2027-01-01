@@ -248,7 +248,7 @@ const MAX_PROVIDER_REDIRECTS = 3;
 function isAllowedProviderRedirect(rawLocation: string, currentUrl: string, allowedDomain: string): string | null {
   try {
     const next = new URL(rawLocation, currentUrl);
-    if (next.protocol !== 'https:' || next.username || next.password) return null;
+    if (next.protocol !== 'https:' || next.port || next.username || next.password) return null;
     const host = next.hostname.toLowerCase().replace(/\.$/, '');
     if (host !== allowedDomain && !host.endsWith(`.${allowedDomain}`)) return null;
     if (isIP(host) !== 0 && isPrivateAddress(host)) return null;
@@ -276,7 +276,7 @@ async function fetchProviderWithSafeRedirects(
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers.get('location') ?? '';
       await response.body?.cancel().catch(() => {});
-      if (!location || hop >= MAX_PROVIDER_REDIRECTS) {
+      if (![301, 302, 303, 307, 308].includes(response.status) || !location || hop >= MAX_PROVIDER_REDIRECTS) {
         throw new Error(`HTTP ${response.status} redirect rejected`);
       }
       const safeNext = isAllowedProviderRedirect(location, currentUrl, allowedDomain);
