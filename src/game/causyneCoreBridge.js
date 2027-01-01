@@ -23,7 +23,7 @@ import { AgentLoop } from '../agentLoop.js';
 import { realpathNative } from '../agent/workspaceBoundary.js';
 import { createApprovalScope } from '../approvalGrants.js';
 import { loadConfig } from '../config.js';
-import { getAvailableProvidersOverview, getLiveAntigravityModels, getModelVariantsForPeer, normalizeProviderKey } from '../dynamicCatalogue.js';
+import { getAvailableProvidersOverview, getCachedModels, getCuratedModels, getLiveAntigravityModels, getModelVariantsForPeer, normalizeProviderKey } from '../dynamicCatalogue.js';
 import { LICENSE_ENFORCEMENT_ENABLED } from '../licensing/policy.js';
 import { McpClient } from '../mcp/mcpClient.js';
 import { registerSessionMcpServers, unregisterSessionMcpServers } from '../mcp/mcpRegistry.js';
@@ -273,10 +273,23 @@ function buildModelsPayload(version) {
         }
     }
     else {
-        const byokMatch = overview.byok.find((p) => p.id.toLowerCase() === catalogueProvider);
-        if (byokMatch)
-            for (const m of byokMatch.models)
+        // Pi and Antigravity are native local providers, advertised in the peer
+        // overview even though their runtime is not an ACP provider.
+        const local = catalogueProvider === 'pi' || catalogueProvider === 'antigravity';
+        const advertised = local
+            ? overview.acp.find((p) => p.providerKey.toLowerCase() === catalogueProvider)
+            : overview.byok.find((p) => p.id.toLowerCase() === catalogueProvider);
+        if (advertised)
+            for (const m of advertised.models)
                 add(m);
+        // Some API providers (e.g. DashScope and Muse) have no overview entry.
+        // The shared catalogue uses display labels and canonical cache keys.
+        if (!advertised || advertised.models.length === 0) {
+            for (const m of getCachedModels(catalogueProvider, config) ?? [])
+                add(m);
+            for (const m of getCuratedModels(catalogueProvider))
+                add(m);
+        }
         if (Object.hasOwn(MODEL_CATALOGUE, norm)) {
             for (const m of MODEL_CATALOGUE[norm] ?? [])
                 add(m);
