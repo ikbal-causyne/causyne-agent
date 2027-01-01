@@ -1,6 +1,7 @@
 import { isIP } from 'node:net';
 import { isPrivateAddress } from './urlPolicy.js';
 const MAX_PROVIDER_BYTES = 2 * 1024 * 1024;
+const MAX_RESULT_URL_LENGTH = 4_096;
 const MAX_RESULTS = 10;
 const SEARCH_TIMEOUT_MS = 15_000;
 
@@ -77,9 +78,9 @@ function cleanMarkup(value: string): string {
 
 export function publicResultUrl(value: string): string | null {
   try {
-    if (value.length > 4_096) return null;
+    if (value.length > MAX_RESULT_URL_LENGTH) return null;
     const parsed = new URL(decodeEntities(value));
-    if (!['http:', 'https:'].includes(parsed.protocol)) return null;
+    if (parsed.href.length > MAX_RESULT_URL_LENGTH || !['http:', 'https:'].includes(parsed.protocol)) return null;
     const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
     if (parsed.username || parsed.password || host === 'localhost' ||
         host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal') ||
