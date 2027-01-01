@@ -25,3 +25,24 @@ test('search redirects use standard HTTPS endpoints and redirect statuses', asyn
     assert.equal(results[0].title, allowed ? 'Page' : 'Docs');
   }
 });
+
+test('partial search results are discarded and cancelled before fallback', async () => {
+  for (const init of [{ status: 206 }, { headers: { 'Content-Range': 'bytes 0-99/200' } }]) {
+    let cancelled = false;
+    let calls = 0;
+    const results = await searchPublicWeb('documentation', {
+      fetchImpl: async () => {
+        if (++calls > 1) {
+          assert.equal(cancelled, true);
+          return new Response(rss);
+        }
+        return new Response(new ReadableStream({
+          start(controller) { controller.enqueue(new TextEncoder().encode(html)); },
+          cancel() { cancelled = true; }
+        }), init);
+      }
+    });
+    assert.equal(calls, 2);
+    assert.equal(results[0].title, 'Docs');
+  }
+});

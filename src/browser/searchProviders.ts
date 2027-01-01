@@ -336,7 +336,7 @@ export async function searchPublicWeb(query: string, options: SearchOptions = {}
         },
         signal
       );
-      if (!response.ok) {
+      if (!response.ok || response.status === 206 || response.headers.has('content-range')) {
         await response.body?.cancel().catch(() => {});
         throw new Error(`HTTP ${response.status}`);
       }

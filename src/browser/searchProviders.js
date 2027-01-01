@@ -329,7 +329,7 @@ export async function searchPublicWeb(query, options = {}) {
                 'Accept-Language': 'en-US,en;q=0.8',
                 'User-Agent': 'Causyne-Agent/1.10 (+https://causyne.com)'
             }, signal);
-            if (!response.ok) {
+            if (!response.ok || response.status === 206 || response.headers.has('content-range')) {
                 await response.body?.cancel().catch(() => { });
                 throw new Error(`HTTP ${response.status}`);
             }
