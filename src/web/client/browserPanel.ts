@@ -60,6 +60,9 @@ export function parseBrowserAddress(rawInput: string, appOrigin = window.locatio
   } catch {
     return { ok: false, reason: 'invalid', message: 'Enter a valid http:// or https:// URL.' };
   }
+  if (parsed.href.length > MAX_BROWSER_URL_LENGTH) {
+    return { ok: false, reason: 'too-long', message: 'URL exceeds the maximum allowed length.' };
+  }
   if (parsed.username !== '' || parsed.password !== '') {
     return { ok: false, reason: 'credentials', message: 'URLs containing embedded username or password are not allowed.' };
   }
