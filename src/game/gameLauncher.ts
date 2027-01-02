@@ -106,6 +106,7 @@ function ensureExitHook(): void {
 }
 
 export function cleanupGameStudioSync(): void {
+  launchGeneration++;
   const current = activeGame;
   activeGame = null;
   if (!current) return;

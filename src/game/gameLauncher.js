@@ -38,6 +38,7 @@ function ensureExitHook() {
     });
 }
 export function cleanupGameStudioSync() {
+    launchGeneration++;
     const current = activeGame;
     activeGame = null;
     if (!current)
