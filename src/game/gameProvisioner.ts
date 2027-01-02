@@ -233,7 +233,7 @@ async function fetchHttpsBounded(
       headers,
       signal: timeoutSignal(timeoutMs, signal)
     });
-    if (response.status >= 300 && response.status < 400) {
+    if ([301, 302, 303, 307, 308].includes(response.status)) {
       const loc = response.headers.get('location');
       await response.body?.cancel().catch(() => {});
       if (!loc) throw new Error(`Causyne Game download redirect missing Location header (HTTP ${response.status})`);

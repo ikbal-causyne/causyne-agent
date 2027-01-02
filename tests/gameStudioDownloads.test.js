@@ -38,3 +38,14 @@ test('partial HTTP downloads are cancelled before parsing the game manifest', as
     assert.equal(cancelled, i);
   }
 });
+
+test('a 304 response with a Location header is not a game download redirect', async t => {
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    if (++calls === 1) return new Response(null, { status: 304, headers: { Location: '/other' } });
+    return new Response(manifest);
+  });
+  const result = await installGameStudio({ manifestUrl, confirm: false });
+  assert.equal(calls, 1);
+  assert.match(result.error ?? '', /HTTP 304/);
+});
