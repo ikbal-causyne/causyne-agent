@@ -76,3 +76,14 @@ test('a failed spawn reports the operating system error and releases the studio 
   assert.equal(getGameStudioStatus().running, false);
   assert.equal((await launchGameStudio(options)).reused, false);
 });
+
+test('a browser callback without a result still returns a usable studio URL', async t => {
+  const options = fixture(t);
+  const launched = await launchGameStudio({ ...options, openBrowser: true, opener: async () => undefined });
+  assert.equal(launched.openedBrowser, false);
+  assert.match(launched.browserHint, /manually/);
+  assert.equal(getGameStudioStatus().url, launched.url);
+  const reopened = await launchGameStudio({ ...options, openBrowser: true, opener: () => ({ opened: true }) });
+  assert.equal(reopened.reused, true);
+  assert.equal(reopened.openedBrowser, true);
+});

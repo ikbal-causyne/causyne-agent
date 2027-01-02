@@ -419,7 +419,11 @@ export async function launchGameStudio(options: LaunchGameStudioOptions = {}): P
   let openResult: OpenBrowserResult = { opened: false, reason: 'disabled' };
   if (options.openBrowser !== false) {
     try {
-      openResult = await openFn(running.url);
+      const result = await openFn(running.url);
+      if (typeof result?.opened !== 'boolean') {
+        throw new TypeError('Invalid browser opener result');
+      }
+      openResult = result;
     } catch {
       openResult = { opened: false, reason: 'spawn-error', hint: 'Open the Causyne Game URL manually.' };
     }
