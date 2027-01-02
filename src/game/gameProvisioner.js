@@ -165,6 +165,7 @@ function timeoutSignal(timeoutMs, signal) {
     return signal ? AbortSignal.any([signal, timeout]) : timeout;
 }
 async function fetchHttpsBounded(initialUrl, headers, limit, timeoutMs, signal, expectedSize) {
+    const downloadSignal = timeoutSignal(timeoutMs, signal);
     let current = initialUrl;
     for (let hops = 0; hops < 6; hops++) {
         const verified = await assertPublicWebUrl(current);
@@ -173,7 +174,7 @@ async function fetchHttpsBounded(initialUrl, headers, limit, timeoutMs, signal, 
         const response = await fetch(verified.href, {
             redirect: 'manual',
             headers,
-            signal: timeoutSignal(timeoutMs, signal)
+            signal: downloadSignal
         });
         if ([301, 302, 303, 307, 308].includes(response.status)) {
             const loc = response.headers.get('location');

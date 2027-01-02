@@ -49,3 +49,18 @@ test('a 304 response with a Location header is not a game download redirect', as
   assert.equal(calls, 1);
   assert.match(result.error ?? '', /HTTP 304/);
 });
+
+test('a game download keeps one timeout budget across valid redirects', async t => {
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    requests.push({ url, signal: init.signal });
+    if (requests.length === 1) return new Response(null, { status: 307, headers: { Location: '/latest' } });
+    return new Response(manifest);
+  });
+  const result = await installGameStudio({ manifestUrl, confirm: false });
+  assert.equal(result.requiresConsent, true);
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].url, new URL('/latest', manifestUrl).href);
+  assert.ok(requests[0].signal instanceof AbortSignal);
+  assert.equal(requests[1].signal, requests[0].signal);
+});
