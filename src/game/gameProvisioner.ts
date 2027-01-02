@@ -531,7 +531,7 @@ async function installGameStudioOnce(options: InstallGameStudioOptions, manifest
       ...(manifest.license ? { license: manifest.license } : {}),
       ...(manifest.archive.size ? { size: manifest.archive.size } : {})
     };
-    if (!options.confirm) {
+    if (options.confirm !== true) {
       return { ...details, requiresConsent: true };
     }
 

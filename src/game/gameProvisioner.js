@@ -475,7 +475,7 @@ async function installGameStudioOnce(options, manifestLocation, root) {
             ...(manifest.license ? { license: manifest.license } : {}),
             ...(manifest.archive.size ? { size: manifest.archive.size } : {})
         };
-        if (!options.confirm) {
+        if (options.confirm !== true) {
             return { ...details, requiresConsent: true };
         }
         const bytes = await readArchiveBytes(manifest.archive.url, base, options.signal, manifest.archive.size);
