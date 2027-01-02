@@ -64,3 +64,20 @@ test('a game download keeps one timeout budget across valid redirects', async t 
   assert.ok(requests[0].signal instanceof AbortSignal);
   assert.equal(requests[1].signal, requests[0].signal);
 });
+
+test('cancelling a game install discards a late response without following it', async t => {
+  const controller = new AbortController();
+  let calls = 0;
+  let cancelled = false;
+  t.mock.method(globalThis, 'fetch', async () => {
+    if (++calls > 1) return new Response(manifest);
+    controller.abort(new Error('Install stopped'));
+    return new Response(new ReadableStream({
+      cancel() { cancelled = true; }
+    }), { status: 302, headers: { Location: '/next' } });
+  });
+  const result = await installGameStudio({ manifestUrl, confirm: false, signal: controller.signal });
+  assert.equal(calls, 1);
+  assert.equal(cancelled, true);
+  assert.equal(result.error, 'Install stopped');
+});

@@ -227,13 +227,19 @@ async function fetchHttpsBounded(
   const downloadSignal = timeoutSignal(timeoutMs, signal);
   let current = initialUrl;
   for (let hops = 0; hops < 6; hops++) {
+    downloadSignal.throwIfAborted();
     const verified = await assertPublicWebUrl(current);
+    downloadSignal.throwIfAborted();
     if (verified.protocol !== 'https:') throw new Error('Causyne Game download must remain on HTTPS');
     const response = await fetch(verified.href, {
       redirect: 'manual',
       headers,
       signal: downloadSignal
     });
+    if (downloadSignal.aborted) {
+      await response.body?.cancel().catch(() => {});
+      downloadSignal.throwIfAborted();
+    }
     if ([301, 302, 303, 307, 308].includes(response.status)) {
       const loc = response.headers.get('location');
       await response.body?.cancel().catch(() => {});
