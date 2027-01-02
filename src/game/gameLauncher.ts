@@ -238,7 +238,7 @@ async function waitForHealth(
         signal: AbortSignal.timeout(Math.ceil(Math.min(1500, remaining)))
       });
       await res.body?.cancel().catch(() => {});
-      if (res.ok && performance.now() < deadline) return;
+      if (res.ok && res.status !== 202 && res.status !== 206 && performance.now() < deadline) return;
     } catch {
       // Server still booting.
     }

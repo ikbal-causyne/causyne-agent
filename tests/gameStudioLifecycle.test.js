@@ -48,3 +48,18 @@ test('an occupied replacement port leaves the existing studio running', async t 
   assert.equal((await launchGameStudio(options)).reused, true);
   assert.equal(await (await fetch(initial.url)).text(), 'ready');
 });
+
+test('the launcher waits for a ready health response after a pending start', async t => {
+  const options = fixture(t);
+  fs.writeFileSync(path.join(options.dir, 'server.ts'), `
+    import http from 'node:http';
+    let checks = 0;
+    http.createServer((req, res) => {
+      if (req.url === '/api/health' && ++checks === 1) res.statusCode = 202;
+      res.end(String(checks));
+    }).listen(Number(process.env.PORT), '127.0.0.1');
+  `);
+  const launched = await launchGameStudio(options);
+  const count = Number(await (await fetch(launched.url)).text());
+  assert.ok(count >= 2, 'should retry after HTTP 202');
+});
