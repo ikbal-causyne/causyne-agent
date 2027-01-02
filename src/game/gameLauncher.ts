@@ -286,6 +286,7 @@ async function ensureGameStudio(options: LaunchGameStudioOptions, generation: nu
   const canonicalDir = fsSync.realpathSync(located.dir);
   fsSync.mkdirSync(targetDataDir, { recursive: true, mode: 0o700 });
   const canonicalDataDir = fsSync.realpathSync(targetDataDir);
+  let checkedPort: number | undefined;
   let reused = false;
   if (activeGame && isProcessAlive(activeGame.child)) {
     const sameDir = activeGame.canonicalDir === canonicalDir;
@@ -293,6 +294,11 @@ async function ensureGameStudio(options: LaunchGameStudioOptions, generation: nu
     if (sameDir && samePort && activeGame.canonicalDataDir === canonicalDataDir && activeGame.version === located.version && activeGame.installRevision === located.installRevision) {
       reused = true;
     } else {
+      // Check a different port before giving up the working studio.
+      if (!samePort) {
+        checkedPort = await allocateLoopbackPort(requestedPort);
+        assertCurrentLaunch(generation);
+      }
       await stopActiveGame();
       assertCurrentLaunch(generation);
     }
@@ -301,7 +307,7 @@ async function ensureGameStudio(options: LaunchGameStudioOptions, generation: nu
   }
 
   if (!activeGame) {
-    const port = await allocateLoopbackPort(requestedPort);
+    const port = checkedPort ?? await allocateLoopbackPort(requestedPort);
     assertCurrentLaunch(generation);
     const origin = `http://127.0.0.1:${port}`;
     const url = `${origin}/`;

@@ -34,3 +34,17 @@ test('synchronous cleanup cancels starts still waiting in the launch queue', asy
   assert.equal(getGameStudioStatus().running, false);
   assert.equal(fs.existsSync(options.dataDir), false);
 });
+
+test('an occupied replacement port leaves the existing studio running', async t => {
+  const options = fixture(t);
+  const busy = net.createServer();
+  busy.listen(0, '127.0.0.1');
+  await once(busy, 'listening');
+  t.after(() => busy.close());
+  const initial = await launchGameStudio(options);
+  const before = getGameStudioStatus();
+  await assert.rejects(launchGameStudio({ ...options, port: busy.address().port }), /already in use/);
+  assert.deepEqual(getGameStudioStatus(), before);
+  assert.equal((await launchGameStudio(options)).reused, true);
+  assert.equal(await (await fetch(initial.url)).text(), 'ready');
+});
