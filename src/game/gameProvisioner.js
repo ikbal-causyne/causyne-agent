@@ -187,6 +187,10 @@ async function fetchHttpsBounded(initialUrl, headers, limit, timeoutMs, signal, 
             await response.body?.cancel().catch(() => { });
             throw new Error(`Request failed with HTTP ${response.status}`);
         }
+        if (response.status === 206 || response.headers.has('content-range')) {
+            await response.body?.cancel().catch(() => { });
+            throw new Error('Causyne Game download returned a partial response');
+        }
         const declared = Number(response.headers.get('content-length') || 0);
         const encoding = response.headers.get('content-encoding');
         if (expectedSize !== undefined && declared > 0 && (!encoding || encoding.toLowerCase() === 'identity') && declared !== expectedSize) {

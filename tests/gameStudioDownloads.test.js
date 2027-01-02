@@ -22,3 +22,19 @@ test('only boolean confirmation permits a game archive download', async t => {
   assert.equal(result.requiresConsent, true);
   assert.equal(result.version, '1.2.3');
 });
+
+test('partial HTTP downloads are cancelled before parsing the game manifest', async t => {
+  let cancelled = 0;
+  const pending = [{ status: 206 }, { headers: { 'Content-Range': 'bytes 0-9/20' } }];
+  t.mock.method(globalThis, 'fetch', async () => new Response(new ReadableStream({
+    start(controller) { controller.enqueue(new TextEncoder().encode(manifest)); },
+    pull(controller) { controller.close(); },
+    cancel() { cancelled++; }
+  }), pending.shift()));
+  for (let i = 1; i <= 2; i++) {
+    const result = await installGameStudio({ manifestUrl, confirm: false });
+    assert.match(result.error ?? '', /partial/i);
+    assert.equal(result.requiresConsent, undefined);
+    assert.equal(cancelled, i);
+  }
+});
