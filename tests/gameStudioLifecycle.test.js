@@ -63,3 +63,16 @@ test('the launcher waits for a ready health response after a pending start', asy
   const count = Number(await (await fetch(launched.url)).text());
   assert.ok(count >= 2, 'should retry after HTTP 202');
 });
+
+test('a failed spawn reports the operating system error and releases the studio slot', async t => {
+  const options = fixture(t);
+  const executable = process.execPath;
+  try {
+    process.execPath = path.join(options.dir, 'missing-node-binary');
+    await assert.rejects(launchGameStudio(options), { code: 'ENOENT' });
+  } finally {
+    process.execPath = executable;
+  }
+  assert.equal(getGameStudioStatus().running, false);
+  assert.equal((await launchGameStudio(options)).reused, false);
+});

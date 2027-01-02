@@ -9,6 +9,7 @@
  */
 
 import fsSync from 'node:fs';
+import { once } from 'node:events';
 import net from 'node:net';
 import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -376,6 +377,9 @@ async function ensureGameStudio(options: LaunchGameStudioOptions, generation: nu
     });
 
     try {
+      // A failed spawn reports its OS error asynchronously, before health checks can run.
+      await once(child, 'spawn');
+      assertCurrentLaunch(generation);
       await waitForHealth(origin, child, () => stderrBuf, startupTimeoutMs);
       assertCurrentLaunch(generation);
       if (activeGame !== record || !isProcessAlive(child)) {
